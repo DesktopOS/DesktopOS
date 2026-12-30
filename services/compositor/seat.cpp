@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <icons/cursors.h>
+#include <utility>
 #include <window/drag.h>
 
 namespace desktop::compositor {
@@ -24,6 +25,9 @@ constexpr uint8_t kMotionRelative = 2;
 // drivers/pointer.capnp's ButtonAction, in declaration order.
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
+
+// drivers/keyboard.capnp's KeyAction for a key let go of.
+constexpr uint8_t kKeyRelease = 0;
 
 // The only button frames respond to. Dividers are dragged and caption buttons pressed with the left
 // button; other buttons over chrome would open a menu, and there is none.
@@ -142,7 +146,7 @@ const Placement *Seat::placementOf(uint32_t window) const {
 }
 
 uint32_t Seat::active() const {
-  auto window = focus_;
+  auto window = lender_ ? lender_ : focus_;
   for (size_t steps = 0; steps < windows_.size(); ++steps) {
     const auto *placement = placementOf(window);
     if (!placement || !placement->popupOwner || !placementOf(placement->popupOwner)) {
@@ -324,18 +328,38 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
   }
   blockedKeyboard_ = 0;
 
-  if (focus_) {
+  auto tell = [&into](uint32_t to, Input kind) {
     Event event;
-    event.kind = Input::kUnfocused;
-    into.push_back({focus_, event});
+    event.kind = kind;
+    into.push_back({to, event});
+  };
+
+  // One that borrows the keyboard leaves the window it borrows it from thinking it has the focus,
+  // which is true again once the borrower goes. It hears that it lost it only if another window has
+  // it then.
+  auto lent = std::exchange(lender_, 0);
+  const auto *next = placementOf(window);
+  if (focus_ && next && next->lender == focus_) {
+    lender_ = focus_;
+    for (auto code : held_) {
+      Event event;
+      event.kind = Input::kKey;
+      event.code = code;
+      event.action = kKeyRelease;
+      into.push_back({focus_, event});
+    }
+  } else if (focus_) {
+    tell(focus_, Input::kUnfocused);
+  }
+  if (lent && lent != window) {
+    tell(lent, Input::kUnfocused);
   }
 
+  held_.clear();
   focus_ = window;
 
-  if (focus_) {
-    Event event;
-    event.kind = Input::kFocused;
-    into.push_back({focus_, event});
+  if (focus_ && focus_ != lent) {
+    tell(focus_, Input::kFocused);
   }
 }
 
@@ -1005,6 +1029,12 @@ void Seat::focusOn(uint32_t window, std::vector<Delivery> &into) {
 void Seat::key(uint16_t code, uint8_t action, std::string_view text, std::vector<Delivery> &into) {
   if (!focus_) {
     return;
+  }
+
+  if (action == kKeyRelease) {
+    std::erase(held_, code);
+  } else if (std::ranges::find(held_, code) == held_.end()) {
+    held_.push_back(code);
   }
 
   Event event;

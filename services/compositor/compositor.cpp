@@ -1227,6 +1227,11 @@ public:
     uint32_t height = 0;
     // For kOver, the window it lies over.
     uint32_t over = 0;
+    // For kCaret, the window it types into, whose keyboard it borrows and without which it closes,
+    // or zero for none; and where that window's caret was as it opened, in the logical units every
+    // output shares, or empty. It stays there while what it types moves the caret.
+    uint32_t into = 0;
+    Rectangle caret = {};
 
     bool toast() const { return desktop::compositor::isToast(place); }
   };
@@ -1329,6 +1334,10 @@ public:
   // that window is gone or off screen.
   Rectangle hudArea(const Hud &hud, uint32_t key);
 
+  // Where a window last said its caret is (Window.setCaret), in the logical units every output
+  // shares, or empty if it has none in view.
+  Rectangle caretOf(uint32_t window);
+
   // Handles Window.setSize on a HUD surface: places it again at the new size, granted in `width`
   // and `height`. False for any other window.
   bool resizeHud(uint32_t window, uint32_t &width, uint32_t &height);
@@ -1415,6 +1424,12 @@ public:
 
   // Whether `window` is a popup `owner` opened, or a popup of one of its popups.
   bool ownsPopup(uint32_t owner, uint32_t window);
+
+  // Whether the focus is in a window, a dialog of its or a popup of either.
+  bool focusIsIn(uint32_t window) {
+    const auto *focused = entryFor(seat_.focus());
+    return focused && rootOf(focused->popupRoot ? focused->popupRoot : seat_.focus()) == window;
+  }
 
   // Whether an owner may open an interactive popup or menu: it has focus, or owns the popup that
   // has, as a menu with its submenu focused may replace that submenu.
@@ -4652,9 +4667,34 @@ Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
   auto bare =
       (shown && shown->fullScreen()) || hud.place == desktop::compositor::HudPlace::kLockedToast;
   auto top = bare ? 0u : reservedOn(key);
-  auto area = desktop::compositor::hudArea({0, 0, screen.width, screen.height}, top, hud.place,
-                                           hud.width, hud.height);
+  Rectangle output{0, 0, screen.width, screen.height};
+  Rectangle area;
+  if (hud.place == desktop::compositor::HudPlace::kCaret) {
+    auto caret = hud.caret;
+    caret.x -= screen.x;
+    caret.y -= screen.y;
+    area = desktop::compositor::caretArea(output, top, caret, hud.width, hud.height);
+  } else {
+    area = desktop::compositor::hudArea(output, top, hud.place, hud.width, hud.height);
+  }
   return {screen.x + area.x, screen.y + area.y, area.width, area.height};
+}
+
+Rectangle Screen::caretOf(uint32_t window) {
+  using desktop::compositor::logicalAt;
+  using desktop::compositor::logicalFor;
+  const auto *entry = entryFor(window);
+  if (!entry || entry->gone() || !visible(window)) {
+    return {};
+  }
+  const auto &content = entry->content;
+  auto caret = entry->service->caret().meet(
+      {0, 0, logicalFor(content.width, scale_), logicalFor(content.height, scale_)});
+  if (caret.empty()) {
+    return {};
+  }
+  return {logicalAt(content.x, scale_) + caret.x, logicalAt(content.y, scale_) + caret.y,
+          caret.width, caret.height};
 }
 
 Rectangle Screen::trustedArea(uint32_t width, uint32_t height, uint32_t key) const {
@@ -4689,8 +4729,21 @@ desktop::ChannelHandle Screen::openHud(std::string application, uint64_t session
           : placement == ::HudPlacement::OVER         ? HudPlace::kOver
           : placement == ::HudPlacement::TOAST        ? HudPlace::kToast
           : placement == ::HudPlacement::LOCKED_TOAST ? HudPlace::kLockedToast
+          : placement == ::HudPlacement::CARET        ? HudPlace::kCaret
                                                       : HudPlace::kLauncher,
           width, height, over};
+  // One beside the caret types into the current window, which has to have the focus to lend it: the
+  // panel or another of its surfaces may have it.
+  if (hud.place == HudPlace::kCaret && !locked_ && !trusted_) {
+    noticeCurrent();
+    if (current_ && !focusIsIn(current_)) {
+      focus(current_);
+    }
+    if (current_ && focusIsIn(current_)) {
+      hud.into = seat_.focus();
+      hud.caret = caretOf(hud.into);
+    }
+  }
   auto area = hudArea(hud, workspaces_.current());
   // Only over a window listed and on screen.
   if (hud.place == HudPlace::kOver) {
@@ -5690,7 +5743,9 @@ desktop::base::Task Screen::hideCursorPlane(Output &output) {
 void Screen::deliver(std::vector<Delivery> &deliveries) {
   auto focusing = false;
   for (const auto &delivery : deliveries) {
-    focusing = focusing || delivery.event.kind == desktop::compositor::Input::kFocused;
+    // A window that lent the keyboard gets it back without an event of its own (Seat::lender).
+    focusing = focusing || delivery.event.kind == desktop::compositor::Input::kFocused ||
+               delivery.event.kind == desktop::compositor::Input::kUnfocused;
     if (((delivery.window == trusted_) || (delivery.window == lockWindow_)) &&
         !passTrusted(delivery.window, delivery.event)) {
       continue;
@@ -9257,7 +9312,12 @@ desktop::SystemCallError Screen::insertText(std::string_view text) {
   desktop::compositor::Event event;
   event.kind = desktop::compositor::Input::kText;
   event.text = text;
-  insertInto(current_, std::move(event));
+  // A window lending the keyboard has the focus as far as it knows, so it has the text at once.
+  if (auto *lender = windowFor(seat_.lender())) {
+    lender->post(event);
+  } else {
+    insertInto(current_, std::move(event));
+  }
   return desktop::SystemCallError::kSuccess;
 }
 
@@ -9863,8 +9923,10 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     desktop::compositor::Bounds frame{toShared(output, sceneFrame), sceneFrame.shared};
     auto content = toShared(output, sceneContent);
 
-    // A HUD surface is its output's panel's, and closes with it.
-    if (entry.hud && !panelOn(key) && !entry.withdrawn) {
+    // A HUD surface is its output's panel's, and closes with it, and one that types into a window
+    // closes once that has gone or is off screen.
+    auto into = entry.hud ? entry.hudRequest.into : 0;
+    if (entry.hud && !entry.withdrawn && (!panelOn(key) || (into && !visible(into)))) {
       entry.withdrawn = true;
       entry.service->close();
     }
@@ -9966,7 +10028,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
                             dialogOf(identifier), entry.hud ? panelOn(key) : entry.popupOwner,
                             isDialog(identifier), entry.modeless, sharedArea(output),
-                            entry.hud && entry.hudRequest.toast(), isPanel(identifier)});
+                            entry.hud && entry.hudRequest.toast(), isPanel(identifier), into});
     }
   }
 

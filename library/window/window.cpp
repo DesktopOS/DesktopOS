@@ -740,6 +740,7 @@ base::Async<bool> Window::openHud(Window &hud, uint32_t width, uint32_t height,
                        : placement == HudPlacement::kOver        ? ::HudPlacement::OVER
                        : placement == HudPlacement::kToast       ? ::HudPlacement::TOAST
                        : placement == HudPlacement::kLockedToast ? ::HudPlacement::LOCKED_TOAST
+                       : placement == HudPlacement::kCaret       ? ::HudPlacement::CARET
                                                                  : ::HudPlacement::LAUNCHER);
   request.setInteractive(interactive);
   request.setOver(over);
@@ -1057,6 +1058,18 @@ base::Async<bool> Window::setCursor(std::string_view name) {
   request.setName(terminated.c_str());
   auto answer = co_await request.send();
   co_return answer.ok();
+}
+
+base::Async<bool> Window::setCaret(const Rectangle &caret) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.setCaretRequest();
+  request.setX(caret.x);
+  request.setY(caret.y);
+  request.setWidth(caret.width);
+  request.setHeight(caret.height);
+  co_return (co_await request.send()).ok();
 }
 
 base::Async<bool> Window::reconfigured() {

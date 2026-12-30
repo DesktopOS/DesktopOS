@@ -353,9 +353,10 @@ enum class PopupKind : uint8_t { Anchored, Dialog, Hud };
 
 // Where the compositor places a HUD surface: centered below the panel for the launcher, at the
 // right under it for a notification, over another window's content, at its size, for keyboard hints
-// (Popup::over), or where a notification goes for what interrupts a person: a toast, and one shown
-// only while the session is locked. See window::HudPlacement.
-enum class HudPlace : uint8_t { Launcher, Notification, Over, Toast, LockedToast };
+// (Popup::over), where a notification goes for what interrupts a person: a toast, and one shown
+// only while the session is locked; or beside the caret of the window in use, for what types into
+// it. See window::HudPlacement.
+enum class HudPlace : uint8_t { Launcher, Notification, Over, Toast, LockedToast, Caret };
 
 struct Colors;
 
@@ -1452,6 +1453,11 @@ public:
   // layers hiding the cursor over a film do. Pass it to window::Window::setCursor when it changes,
   // or hide the cursor for kHiddenCursor.
   std::string_view cursor() const;
+
+  // The caret of the control that has focus, as far as it is in view, in the tree's coordinates, or
+  // none if that edits no text, whether or not the window has the focus. Pass it to
+  // window::Window::setCaret when it changes.
+  std::optional<Rect> caret() const;
 
   void focusWindow(bool focused);
   const Id &focus() const { return focus_; }

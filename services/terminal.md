@@ -653,6 +653,10 @@ Text [inserted](windows.md#inserted-text) into the window without a key, such as
 the master end as Paste types it, but never marked as a paste, since a person chose it to be typed.
 With the find bar focused, it goes into the bar's field.
 
+The Terminal tells the compositor where its [caret](windows.md#the-caret) is once output pauses: the
+cursor's cell, whether or not the program shows the cursor, the find bar's caret while that has the
+keyboard, and none while the view is of older output.
+
 ## Dropping files
 
 Files dragged from another window, such as Files', and dropped on a Terminal are typed at the

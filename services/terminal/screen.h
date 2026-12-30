@@ -279,6 +279,11 @@ public:
   // draws a screen in several writes and the cursor would mark wherever each one happened to end.
   desktop::base::Async<bool> show(bool cursor);
 
+  // Where the caret of what is shown over the text, as the Find bar, is while it has the keyboard,
+  // in logical units, or empty for none: where show() tells the window typing goes to, in place of
+  // the cursor.
+  void setPanelCaret(const window::Rectangle &caret) { panelCaret_ = caret; }
+
   bool valid() const { return surface_ && text_; }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
@@ -895,6 +900,12 @@ private:
   bool cursorShown_ = false;
   uint32_t cursorX_ = 0;
   uint32_t cursorY_ = 0;
+
+  // Where typing goes, in logical units, for Window::setCaret, and what it was last told: the
+  // cursor's cell, whether or not the program shows it, or empty while the view is of older output.
+  window::Rectangle caret() const;
+  window::Rectangle caret_;
+  window::Rectangle panelCaret_;
 };
 
 } // namespace desktop::terminal

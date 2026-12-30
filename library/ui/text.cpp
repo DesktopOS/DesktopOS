@@ -397,6 +397,14 @@ public:
     return true;
   }
 
+  // As it is painted: a unit wide, 4 in from the field's top and bottom.
+  std::optional<Rect> caret(const Tree &tree, const Node &node) const override {
+    const auto &state = *stateOf<TextState>(node);
+    auto field = box(tree, node);
+    auto along = tree.measureText(asDrawn(state.editing.value, state.caret));
+    return Rect{field.x + 4 - state.offset + along, field.y + 4, 1,
+                std::max(0.0f, field.height - 8)};
+  }
   // Its selection for the clipboard, none in a secret field, and all of its value for
   // Super+Shift+O when nothing is selected, as an address bar's.
   std::optional<TextTarget> target(Tree &, Node &node) const override {

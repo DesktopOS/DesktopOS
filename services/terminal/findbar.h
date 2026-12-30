@@ -11,6 +11,7 @@
 #include <drawing/skia.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <ui/appearance.h>
 #include <ui/fonts.h>
@@ -71,6 +72,9 @@ public:
   // says whether it changed the text. The window must outlive the call.
   bool clipboardPending() const { return input_.clipboardPending(); }
   base::Async<bool> clipboard(window::Window &window);
+
+  // Its field's caret in the bar's units, while it has the keyboard.
+  std::optional<ui::Rect> caret() const { return focused() ? tree_.caret() : std::nullopt; }
 
   // Whether the text field has a selection of its own, which Super+C takes rather than the
   // screen's.

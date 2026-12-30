@@ -443,6 +443,13 @@ enum HudPlacement {
   # The same, shown only while the session is locked, above the lock screen, which keeps the
   # keyboard. Anyone can read it.
   lockedToast @4;
+
+  # Below the caret of the current window (Window.setCaret), or above it where below has no room, and
+  # where `launcher` goes if that window has none in view. It stays there as the caret moves. An
+  # interactive one types into that window, with Compositor.insertText: it borrows the keyboard, so
+  # the window is not told `unfocused` and keeps what a person is typing in as it is, and it closes
+  # once that window is gone or off screen. For the emoji picker.
+  caret @5;
 }
 
 # One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
@@ -1383,8 +1390,9 @@ interface Compositor {
   # kAccessDenied without `windows:automate`.
   closeWindow @58 (window :UInt32) -> ();
 
-  # Sends `text` to the window that was current when it was asked, as a `text` event, once that has
-  # the focus again, within a second, and to no other. kInvalid for text that is empty, longer than
+  # Sends `text` to the window that was current when it was asked, as a `text` event: at once where a
+  # surface beside its caret has the keyboard (HudPlacement.caret), and otherwise once that window
+  # has the focus again, within a second, and to no other. kInvalid for text that is empty, longer than
   # window::kMaximumInsertion or holds a control character or a line break, kIllegalSequence for
   # text that is not UTF-8, kNotFound with no current window, kNotReady while the session is locked
   # or a trusted window is open, and kAccessDenied without `windows:insert`. See
@@ -1794,7 +1802,8 @@ interface Window {
   # unasked, and takes focus only when pressed. A passive one is outside the seat, as a tooltip is:
   # pointer input and focus pass through it.
   #
-  # With `over` placement, it lies over the content of the window `over` names, as Compositor.windows
+  # With `caret` placement, an interactive one borrows the keyboard of the window it types into. With
+  # `over` placement, it lies over the content of the window `over` names, as Compositor.windows
   # numbers it, at that window's size rather than `width` and `height`, and setSize leaves it so.
   #
   # kNoCall for any window but the panel, kInvalid for a zero dimension, kNotFound for an `over`
@@ -2037,4 +2046,12 @@ interface Window {
   # it knows of none, as where it composes on the CPU, whose presents it does not see reach the
   # screen. See services/windows.md, Keeping in step with the refreshes.
   refreshed @36 () -> (refresh :UInt64, refreshMillihertz :UInt32);
+
+  # Says where the caret is that typing goes to, in logical units of this window's content, whether
+  # or not the window has the focus, replacing what it said before: what the desktop shows for typing
+  # there opens beside it (HudPlacement.caret). A zero width or height is none, as is one outside the
+  # content, and is what a window starts with. kNoCall for an embedded surface, and kInvalid for one
+  # farther from the content's corner, or larger, than a window can be. See services/windows.md,
+  # Inserted text.
+  setCaret @40 (x :Int32, y :Int32, width :UInt32, height :UInt32) -> ();
 }

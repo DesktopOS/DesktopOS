@@ -507,6 +507,9 @@ public:
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
 
+  // Where the window last said its caret is (Window.setCaret), or empty.
+  const Rectangle &caret() const { return caret_; }
+
   // The commands the window last gave with Window.setCommands, in its order.
   const std::vector<desktop::window::Command> &commands() const { return commands_; }
 
@@ -1877,6 +1880,25 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled setCaret(SetCaretContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    // Kept within what a window can be, so the arithmetic with it cannot overflow.
+    auto parameters = context.params();
+    constexpr auto kFarthest = static_cast<int32_t>(kMaximumExtent);
+    if (parameters.getX() < -kFarthest || parameters.getX() > kFarthest ||
+        parameters.getY() < -kFarthest || parameters.getY() > kFarthest ||
+        parameters.getWidth() > kMaximumExtent || parameters.getHeight() > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    caret_ = {parameters.getX(), parameters.getY(), parameters.getWidth(), parameters.getHeight()};
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setCursorImage(SetCursorImageContext context) override {
     auto parameters = context.params();
     auto width = parameters.getWidth();
@@ -2782,6 +2804,7 @@ private:
   PlacePopup placePopup_;
   ShowPopup showPopup_;
   Hud hud_;
+  Rectangle caret_;
   Targets targets_;
   Menu menu_;
   Fullscreen fullscreenRequest_;

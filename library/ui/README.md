@@ -771,6 +771,10 @@ around the pointer wanting another has it, as [layers](#layers) hide the cursor 
 its controls are hidden, which they say with `kHiddenCursor`. A caller passes it to `Window::setCursor` when it changes, or hides the cursor
 with `Window::setCursorImage` and no pixels; see [cursors](../../services/windows.md#cursors).
 
+`Tree::caret` is where the focused control's caret is (`Control::caret`), as far as it is in view. A
+[window host](#window-host) passes it to `Window::setCaret` after each frame that moved it; see
+[the caret](../../services/windows.md#the-caret).
+
 `Element::label` on an icon or a slider describes it rather than being drawn, and is its name to
 an [accessibility provider](#accessibility).
 

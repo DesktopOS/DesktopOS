@@ -313,6 +313,11 @@ struct Placement {
   // The panel, which focus passes on to only where no other window can take it.
   bool panel = false;
 
+  // The window it types into, or zero: taking the keyboard from that window, it borrows it. The
+  // window hears the keys it holds let go of and not that it lost the focus, so what a person was
+  // typing in stays as it was, and gets the keyboard back without hearing that either.
+  uint32_t lender = 0;
+
   // Whether a press on it leaves focus where it is.
   bool aside() const { return keyless || quiet; }
 
@@ -427,9 +432,13 @@ public:
   uint32_t focus() const { return focus_; }
   uint32_t over() const { return over_; }
 
+  // The window the focused one borrowed the keyboard from (Placement::lender), or zero.
+  uint32_t lender() const { return lender_; }
+
   // The window whose caption is active: the window the focused popup's chain belongs to, as far up
-  // as its owners are placed, or the focus itself. Dialogs activate their own caption; popup
-  // ownership does not propagate through modality.
+  // as its owners are placed, or the focus itself; and while the focus borrows the keyboard, the
+  // same of the window it borrowed it from. Dialogs activate their own caption; popup ownership
+  // does not propagate through modality.
   uint32_t active() const;
 
   // The window whose frame is under the pointer, which includes its caption even though the client
@@ -564,6 +573,9 @@ private:
 
   std::vector<Placement> windows_;
   uint32_t focus_ = 0;
+  uint32_t lender_ = 0;
+  // The keys the focused window heard pressed and not yet let go of.
+  std::vector<uint16_t> held_;
   uint32_t relativeOwner_ = 0;
   uint32_t blockedCapture_ = 0;
   uint32_t keyboardOwner_ = 0;

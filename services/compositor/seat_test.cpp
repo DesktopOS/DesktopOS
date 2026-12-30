@@ -215,11 +215,70 @@ int main() {
           hudArea(screen, 0, HudPlace::kNotification, 200, 60) == Rectangle{792, 8, 200, 60});
     check("a toast is where a notification is",
           hudArea(screen, 29, HudPlace::kToast, 200, 60) == Rectangle{792, 37, 200, 60});
+
+    using desktop::compositor::caretArea;
+    check("a surface beside a caret is a gap below it",
+          caretArea(screen, 29, {300, 100, 1, 16}, 400, 300) == Rectangle{300, 120, 400, 300});
+    check("and above it where below has no room, and held inside the output",
+          caretArea(screen, 29, {900, 500, 1, 16}, 400, 300) == Rectangle{600, 196, 400, 300});
+    check("with room on neither side it takes the larger, below the panel",
+          caretArea(screen, 29, {300, 400, 1, 16}, 400, 550) == Rectangle{300, 29, 400, 367});
+    check("without a caret in view it goes where the launcher does",
+          caretArea(screen, 29, {}, 500, 300) == Rectangle{250, 120, 500, 300} &&
+              caretArea(screen, 29, {1200, 100, 1, 16}, 500, 300) == Rectangle{250, 120, 500, 300});
   }
 
   using desktop::compositor::Placement;
   using desktop::compositor::Rectangle;
   using desktop::compositor::Seat;
+
+  // A surface that types into a window borrows its keyboard: the window lets go of its keys and
+  // hears nothing of the focus, going or coming back, unless another window takes it.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    std::vector<Delivery> out;
+    Placement typed{1, {0, 0, 200, 300}, {0, 0, 200, 300}, 120};
+    Placement other{2, {200, 0, 200, 300}, {200, 0, 200, 300}, 120};
+    Placement borrower{3, {50, 50, 100, 100}, {50, 50, 100, 100}, 120};
+    borrower.lender = 1;
+    seat.place({typed, other}, out, 1);
+    seat.key(29, kPress, "", out);
+    seat.key(30, kPress, "a", out);
+    seat.key(30, kRelease, "", out);
+    out.clear();
+    seat.place({typed, other, borrower}, out);
+    seat.focusOn(3, out);
+    check("the lender lets go of the key it holds, and the borrower is focused", out.size() == 2);
+    checkDelivery("a key is let go", out, 0, 1, Input::kKey);
+    checkDelivery("the borrower is focused", out, 1, 3, Input::kFocused);
+    check("it is the key held",
+          !out.empty() && out[0].event.code == 29 && out[0].event.action == kRelease);
+    check("the lender's caption stays active",
+          seat.focus() == 3 && seat.lender() == 1 && seat.active() == 1);
+    out.clear();
+    seat.key(31, kPress, "s", out);
+    check("keys go to the borrower alone", out.size() == 1 && out[0].window == 3);
+    out.clear();
+    seat.place({typed, other}, out, 1);
+    check("the lender gets the keyboard back without hearing it",
+          out.size() == 1 && seat.focus() == 1 && seat.lender() == 0);
+    checkDelivery("the borrower loses it", out, 0, 3, Input::kUnfocused);
+    out.clear();
+    seat.place({typed, other, borrower}, out);
+    seat.focusOn(3, out);
+    out.clear();
+    seat.focusOn(2, out);
+    check("another window taking it tells both", out.size() == 3 && seat.lender() == 0);
+    checkDelivery("the borrower hears it", out, 0, 3, Input::kUnfocused);
+    checkDelivery("and the lender", out, 1, 1, Input::kUnfocused);
+    checkDelivery("before the other window", out, 2, 2, Input::kFocused);
+    out.clear();
+    seat.focusOn(3, out);
+    check("one that is not its lender hears it lost the focus",
+          seat.lender() == 0 && out.size() == 2);
+    checkDelivery("as any window does", out, 0, 2, Input::kUnfocused);
+  }
 
   // Popup keyboard focus keeps its owner's caption active, including a dialog owner.
   {

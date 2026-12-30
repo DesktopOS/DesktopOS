@@ -133,6 +133,42 @@ public:
     result.plumbed = result.selected.empty() ? around(session) : result.selected;
     return result;
   }
+  // The caret on its row, or in the status line while a prompt is open there.
+  std::optional<Rect> caret(const Tree &tree, const Node &node) const override {
+    auto document = document_.lock();
+    if (!document) {
+      return std::nullopt;
+    }
+    auto &session = bind(node, *document).session;
+    const auto &view = session.view;
+    if (session.prompt) {
+      return promptPlace(session, tree.measureText(ruler(session))).caret;
+    }
+    auto wanted = session.placeOf(session.selection.caret);
+    auto place = session.top;
+    for (size_t row = 0; row < view.rows; ++row) {
+      if (place == wanted) {
+        auto laid = session.line(place.line);
+        auto starts = laid->rows(view.wrap);
+        auto first = starts[std::min(place.row, starts.size() - 1)];
+        auto origin = view.wrap ? laid->columns[first] : session.left;
+        auto column = laid->column(session.selection.caret - session.lineStart(place.line));
+        auto x = view.text.x +
+                 (static_cast<float>(column) - static_cast<float>(origin)) * view.cell.width;
+        auto y = view.text.y + static_cast<float>(row) * view.cell.height;
+        if (x < view.text.x || x > view.text.x + view.text.width) {
+          return std::nullopt;
+        }
+        return Rect{x, y, 1, view.cell.height};
+      }
+      auto next = session.down(place, 1);
+      if (next == place) {
+        break;
+      }
+      place = next;
+    }
+    return std::nullopt;
+  }
   // The status line's prompt has no selection, so Super+A does nothing while one is open.
   bool selectAll(Tree &tree, Node &node) const override {
     return run(tree, node, false, [](Session &session) {
@@ -658,6 +694,41 @@ private:
         .contains(tree.pointerX(), tree.pointerY());
   }
 
+  // What the end of the status line says of where the caret is, and where that starts, given its
+  // width.
+  static std::string ruler(Session &session) {
+    auto [line, column] = session.place();
+    return "Ln " + std::to_string(line) + ", Col " + std::to_string(column);
+  }
+  static float rulerLeft(const View &view, float width) {
+    return view.status.x + view.status.width - 4 - ScrollBar::kWidth - width;
+  }
+
+  // Where the open prompt is in the status line, given the ruler's width: where what is typed
+  // starts, how many of its columns are scrolled off the left to keep the caret in view, and the
+  // caret.
+  struct PromptPlace {
+    float text = 0;
+    uint32_t shift = 0;
+    Rect caret;
+  };
+  static PromptPlace promptPlace(Session &session, float rulerWidth) {
+    const auto &view = session.view;
+    const auto &prompt = *session.prompt;
+    const float cw = view.cell.width;
+    auto label = session.layout.line(prompt.label, session.options.tabWidth);
+    auto typed = session.layout.line(prompt.text, session.options.tabWidth);
+    PromptPlace placed;
+    placed.text = view.status.x + 4 + static_cast<float>(label->width()) * cw;
+    auto column = typed->column(prompt.caret);
+    auto room =
+        static_cast<uint32_t>(std::max(1.0f, (rulerLeft(view, rulerWidth) - placed.text) / cw - 2));
+    placed.shift = column > room ? column - room : 0;
+    placed.caret = {placed.text + static_cast<float>(column - placed.shift) * cw, view.status.y + 2,
+                    1, view.cell.height};
+    return placed;
+  }
+
   void paintRows(Painter &p, Session &session, const EditorState &state, bool focused,
                  bool active) const;
   void paintStatus(Painter &p, Session &session, bool focused) const;
@@ -946,30 +1017,25 @@ void EditorControl::paintStatus(Painter &p, Session &session, bool focused) cons
   float top = bar.y + 2;
   float x = bar.x + 4;
   const float cw = view.cell.width;
-  auto [line, column] = session.place();
-  auto ruler = "Ln " + std::to_string(line) + ", Col " + std::to_string(column);
-  float rulerX = bar.x + bar.width - 4 - ScrollBar::kWidth - p.width(ruler);
+  auto ruler = this->ruler(session);
+  float rulerX = rulerLeft(view, p.width(ruler));
   SkAutoCanvasRestore restore(&p.canvas, true);
   p.canvas.clipRect(rect({bar.x, bar.y, bar.width, bar.height}));
   if (session.prompt) {
     const auto &prompt = *session.prompt;
-    auto label = session.layout.line(prompt.label, session.options.tabWidth);
     auto typed = session.layout.line(prompt.text, session.options.tabWidth);
+    auto placed = promptPlace(session, p.width(ruler));
     cells.draw(prompt.label, x, top, colors.text);
-    float textX = x + static_cast<float>(label->width()) * cw;
-    // Long text scrolls left to keep the caret in view.
-    auto caretColumn = typed->column(prompt.caret);
-    auto room = static_cast<uint32_t>(std::max(1.0f, (rulerX - textX) / cw - 2));
-    uint32_t shift = caretColumn > room ? caretColumn - room : 0;
     {
       SkAutoCanvasRestore clip(&p.canvas, true);
-      p.canvas.clipRect(rect({textX, bar.y, std::max(0.0f, rulerX - textX - cw), bar.height}));
-      cells.draw(prompt.text.substr(typed->at(shift)), textX, top, colors.text);
+      p.canvas.clipRect(
+          rect({placed.text, bar.y, std::max(0.0f, rulerX - placed.text - cw), bar.height}));
+      cells.draw(prompt.text.substr(typed->at(placed.shift)), placed.text, top, colors.text);
     }
     if (focused) {
       drawing::PixelGrid grid(p.canvas);
-      float cx = textX + static_cast<float>(caretColumn - shift) * cw;
-      p.box({grid.x(cx), top, std::max(grid.width(), 1.0f), view.cell.height}, colors.text);
+      p.box({grid.x(placed.caret.x), top, std::max(grid.width(), 1.0f), view.cell.height},
+            colors.text);
     }
   } else {
     auto said = !session.message.empty() ? session.message : session.keymap->mode(session);

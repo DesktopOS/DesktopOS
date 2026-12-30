@@ -60,6 +60,11 @@ enum class HudPlacement : uint8_t {
   // lock screen.
   kToast,
   kLockedToast,
+
+  // Below the caret of the current window, or above it, or where the launcher goes if none is in
+  // view. An interactive one types into that window (Compositor.insertText), which keeps the focus
+  // as far as it knows. For the emoji picker.
+  kCaret,
 };
 
 // How a tiled window asks to open: in its place in the layout, fullscreen, or floating. See
@@ -728,6 +733,11 @@ public:
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
   // the compositor has no cursor by that name, leaving the previous one.
   base::Async<bool> setCursor(std::string_view name);
+  // Says where the caret is that typing goes to, in logical units of the content, whether or not
+  // the window has the focus, so that what the desktop shows for typing there, as the emoji picker,
+  // opens beside it. Empty for none, as at first. Call it when that changes. False on refusal. See
+  // services/windows.md, Inserted text.
+  base::Async<bool> setCaret(const Rectangle &caret);
   // Sets the cursor over this window's content to a picture instead: `width` by `height`
   // premultiplied pixels (0xAARRGGBB), rows packed, the hotspot in its own pixels, and `scale` how
   // many of its pixels make a logical unit, in 120ths, as a frame's. The compositor resamples it to

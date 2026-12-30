@@ -27,6 +27,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
@@ -495,6 +496,13 @@ private:
     if (auto *canvas = screen_.showPanel(logicalWidth, findBar_.height())) {
       findBar_.paint(*canvas, logicalWidth);
     }
+    desktop::window::Rectangle typing;
+    if (auto caret = findBar_.caret()) {
+      typing = {static_cast<int32_t>(std::floor(screen_.panelX() + caret->x)),
+                static_cast<int32_t>(std::floor(screen_.panelY() + caret->y)), 1,
+                static_cast<uint32_t>(std::ceil(caret->height))};
+    }
+    screen_.setPanelCaret(typing);
   }
 
   // Shows the bar, or moves the keyboard back to it. What was found is searched for again, for any

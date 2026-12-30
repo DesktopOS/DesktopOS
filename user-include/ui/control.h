@@ -260,6 +260,10 @@ public:
   // (Tree::textTarget). None, unless overridden: it edits no text.
   virtual std::optional<TextTarget> target(Tree &tree, Node &node) const;
 
+  // Where the caret typing goes to is, in the tree's coordinates, while it has focus in the tree,
+  // whether or not the window has the focus. None, unless overridden: it edits no text.
+  virtual std::optional<Rect> caret(const Tree &tree, const Node &node) const;
+
   // The end of a clipboard edit on the target it gave, which the tree has checked still matches: a
   // Cut whose copy was written deletes the selection, and a Paste replaces it with `text`, or with
   // nothing when the clipboard held no text. Whether it changed anything.

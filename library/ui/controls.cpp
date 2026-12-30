@@ -830,6 +830,18 @@ std::optional<TextTarget> Tree::textTarget() {
   }
   return node->element.control->target(*this, *node);
 }
+std::optional<Rect> Tree::caret() const {
+  const auto *node = focus_.empty() ? nullptr : find(focus_);
+  if (!node || !enabled(node->element) || !node->element.control) {
+    return std::nullopt;
+  }
+  auto caret = node->element.control->caret(*this, *node);
+  if (!caret) {
+    return std::nullopt;
+  }
+  auto shown = intersect(*caret, node->clip);
+  return shown.width > 0 && shown.height > 0 ? std::optional(shown) : std::nullopt;
+}
 bool Tree::matches(const TextTarget &target) {
   auto current = textTarget();
   return current && current->id == target.id && current->identity == target.identity &&

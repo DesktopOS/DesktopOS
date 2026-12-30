@@ -649,7 +649,10 @@ SkCanvas *Screen::showPanel(float width, float height) {
   return canvas;
 }
 
-void Screen::hidePanel() { removeOverlay(panel_); }
+void Screen::hidePanel() {
+  panelCaret_ = {};
+  removeOverlay(panel_);
+}
 
 bool Screen::overPanel(float x, float y) const {
   if (!panel_.width) {
@@ -2283,7 +2286,28 @@ desktop::base::Async<bool> Screen::show(bool cursor) {
   } else {
     lift();
   }
-  co_return co_await flush();
+  auto shown = co_await flush();
+  // Once output pauses, like the cursor, so a program drawing a screen moves it once.
+  if (auto at = caret(); shown && cursor && at != caret_) {
+    caret_ = at;
+    (void)co_await window_->setCaret(at);
+  }
+  co_return shown;
+}
+
+window::Rectangle Screen::caret() const {
+  if (!panelCaret_.empty()) {
+    return panelCaret_;
+  }
+  if (viewOffset_) {
+    return {};
+  }
+  using desktop::window::logicalFor;
+  auto scale = window_->configuration().scale;
+  auto edge = [scale](uint32_t pixels) { return static_cast<int32_t>(logicalFor(pixels, scale)); };
+  auto x = edge(x_ * cellWidth()), y = edge(y_ * cellHeight());
+  return {x, y, static_cast<uint32_t>(edge((x_ + 1) * cellWidth()) - x),
+          static_cast<uint32_t>(edge((y_ + 1) * cellHeight()) - y)};
 }
 
 bool Screen::resize() {

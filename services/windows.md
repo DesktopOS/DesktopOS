@@ -1718,9 +1718,11 @@ flag, and arrives whole, in order with other input. The toolkit gives it to the 
 [from their window bridge](vms/bridge.md#input). A program with no use for it ignores it.
 
 `Compositor.insertText` sends one to the window that was [current](#the-current-window) when it was
-asked, once that has the focus again and within a second, so the surface that asks can close first;
-if the focus goes to another window, the text goes nowhere. The clipboard is not involved. It is the
-one way to type into another program's window, so it is held to what choosing text needs:
+asked. A window whose keyboard a [surface beside its caret](#hud-surfaces) has borrowed hears it at
+once. Any other hears it once it has the focus again and within a second, so the surface that asks
+can close first; if the focus goes to another window, the text goes nowhere. The clipboard is not
+involved. It is the one way to type into another program's window, so it is held to what choosing
+text needs:
 
 - It needs `windows:insert`, which only the Shell declares, for its
   [emoji picker](../apps/shell/emoji.md); no bundle may, and full access does not cover it.
@@ -1733,6 +1735,19 @@ one way to type into another program's window, so it is held to what choosing te
 
 The suite's `useInsertedText` checks what is delivered and what is refused, `useLockedSession` the
 refusal while locked, and `useDeclaredUse` the scope.
+
+### The caret
+
+`Window.setCaret` says where the caret is that typing goes to, in logical units of the window's
+content, whether or not the window has the focus: a rectangle, or an empty one for none. The
+compositor keeps the last one and tells no other program. It is what the
+[emoji picker](../apps/shell/emoji.md) opens beside. A client calls it when the caret moves:
+
+- The toolkit's window host, after each frame, with the focused control's caret as far as it is in
+  view (`Tree::caret`): a text field's, a spin box's, an [editor](../library/ui/editor.md)'s or its
+  prompt's.
+- The [Terminal](terminal.md#inserted-text), with the cursor's cell once output pauses.
+- [Linux's window bridge](vms/bridge.md#input), for the Wayland programs that say where theirs is.
 
 ### Clipboard
 
@@ -2849,8 +2864,8 @@ notifications, and the [toast](status.md#the-toast). Only the panel may open one
 - **Placement is the compositor's.** The client gives a content size and a placement:
   `launcher`, centered across with its top edge a fifth of the way down and below the panel, so a
   list that grows or shrinks keeps its top, and one too tall for the room below is shortened to end
-  eight units above the bottom, as long as that leaves it a third of the output's height; or
-  `notification`, eight units in from the right edge and under the panel. `toast` goes where a
+  eight units above the bottom, as long as that leaves it a third of the output's height;
+  `notification`, eight units in from the right edge and under the panel; or `caret`, below. `toast` goes where a
   notification does, and so does `lockedToast`, which shows only while the session is
   [locked](#the-locked-session). Each is held inside the output, moved up before it is shrunk
   (`hudArea` in [popup.h](compositor/popup.h), tested on the build machine). `setSize` changes
@@ -2861,6 +2876,11 @@ notifications, and the [toast](status.md#the-toast). Only the panel may open one
   [keyboard hints](../apps/shell/README.md#keyboard-hints). Every arrangement places it again over
   the window, and it is sent `close` once the window goes or leaves the screen. A window not listed
   or not on screen is `kNotFound`.
+- **Or beside the caret.** `caret` puts it four units below the [caret](#the-caret) of the
+  [current window](#the-current-window), or above it where below has no room, starting at the caret
+  across and shortened if neither side has room for it (`caretArea` in
+  [popup.h](compositor/popup.h)). It goes where `launcher` does if that window has no caret in view
+  or is on another output. It keeps the place it opened at while the caret moves.
 - **Above everything.** HUD surfaces belong to no workspace, a fullscreen window does not hide
   them, and they are drawn and pointed at above other overlays.
 - **Interactive** ones take keyboard focus as they open, whether or not the panel has it, without
@@ -2870,13 +2890,20 @@ notifications, and the [toast](status.md#the-toast). Only the panel may open one
   when it opened, if that is still open and shown; otherwise the usual successor rule applies.
   Dismissal is the client's, as for an independently positioned overlay: it is told `unfocused`
   when a press elsewhere or a workspace change moves focus.
+- **Borrowing the keyboard.** An interactive one beside the caret types into the window it opened
+  over, which is not told that it lost the focus: it hears the keys it holds let go of, its caption
+  stays active, and a field being edited in it goes on being edited. It gets the keyboard back
+  without an event, and hears `unfocused` only if another window takes the focus instead. Until then
+  keys, the [clipboard](#clipboard) and captures are the surface's, as with any other. The surface is
+  sent `close` once the window goes or leaves the screen. `Seat::lender` in
+  [seat.h](compositor/seat.h) is that window, tested on the build machine.
 - **Passive** ones are outside the seat, like [tooltips](#anchored-popups): pointer input and
   focus pass through them.
 - **They close with the panel**, which sends each `close`.
 
 They count against the overlay limit. The suite's `useHud` checks who may open one, placement,
 resizing, focus taken and given back, focus left alone by a passive surface and by a toast until it is
-activated, and closing with the panel.
+activated, and closing with the panel, and `useInsertedText` one beside the caret.
 
 ## The trusted path
 

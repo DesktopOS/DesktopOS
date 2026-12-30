@@ -601,6 +601,7 @@ base::Task WindowHost::openPopup(Session &session) {
           : popup.place == HudPlace::Over        ? window::HudPlacement::kOver
           : popup.place == HudPlace::Toast       ? window::HudPlacement::kToast
           : popup.place == HudPlace::LockedToast ? window::HudPlacement::kLockedToast
+          : popup.place == HudPlace::Caret       ? window::HudPlacement::kCaret
                                                  : window::HudPlacement::kLauncher,
           popup.interactive, nullptr, popup.over);
     } else {
@@ -995,6 +996,23 @@ base::Async<bool> WindowHost::followCursor() {
   co_return true;
 }
 
+base::Async<bool> WindowHost::followCaret() {
+  // In whole units, around all of it.
+  window::Rectangle wanted;
+  if (auto caret = tree_.caret()) {
+    auto left = std::floor(caret->x), top = std::floor(caret->y);
+    wanted = {static_cast<int32_t>(left), static_cast<int32_t>(top),
+              static_cast<uint32_t>(std::ceil(caret->x + caret->width) - left),
+              static_cast<uint32_t>(std::ceil(caret->y + caret->height) - top)};
+  }
+  if (wanted == caret_) {
+    co_return false;
+  }
+  caret_ = wanted;
+  (void)co_await window_.setCaret(wanted);
+  co_return true;
+}
+
 void WindowHost::startDrag(DragOut out) {
   if (!running_) {
     tree_.dragEnded();
@@ -1364,8 +1382,13 @@ base::Task WindowHost::render() {
     if (options_.presented) {
       options_.presented();
     }
-    // A declaration rebuilt without input may want another cursor, as one hiding it does.
+    // A declaration rebuilt without input may want another cursor, as one hiding it does. The caret
+    // moves only with what is drawn.
     (void)co_await followCursor();
+    if (!running_) {
+      break;
+    }
+    (void)co_await followCaret();
     if (!running_) {
       break;
     }

@@ -227,6 +227,9 @@ private:
   // Shows the cursor the tree wants (Tree::cursor), or hides it, if that is not what it shows:
   // whether it asked.
   base::Async<bool> followCursor();
+  // Says where the tree's caret is (Tree::caret), if that is not what was last said: whether it
+  // did.
+  base::Async<bool> followCaret();
   base::Task configure();
   base::Task repeat();
   void exportCommands();
@@ -287,6 +290,7 @@ private:
   std::coroutine_handle<> waiter_, drainWaiter_;
   std::vector<std::coroutine_handle<>> presentWaiters_;
   std::string_view cursor_;
+  window::Rectangle caret_;
   unsigned work_ = 0, frames_ = 0;
   bool running_ = true, started_ = false, dirty_ = true, held_ = false;
   bool repeatHeld_ = false, repeatWaiting_ = false, idled_ = false;

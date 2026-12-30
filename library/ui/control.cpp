@@ -38,6 +38,7 @@ bool Control::selectAll(Tree &, Node &) const { return false; }
 bool Control::undo(Tree &, Node &, bool) const { return false; }
 bool Control::search(Tree &, Node &, Tree::Search) const { return false; }
 std::optional<TextTarget> Control::target(Tree &, Node &) const { return std::nullopt; }
+std::optional<Rect> Control::caret(const Tree &, const Node &) const { return std::nullopt; }
 bool Control::edit(Tree &, Node &, Tree::Edit, std::optional<std::string>) const { return false; }
 void Control::activate(Tree &, Node &node) const {
   auto action = node.element.action;

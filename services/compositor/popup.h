@@ -57,9 +57,10 @@ inline Rectangle besideArea(Rectangle output, int32_t x, int32_t y, uint32_t anc
   return {static_cast<int32_t>(start), static_cast<int32_t>(top), width, height};
 }
 
-// Where the compositor places a HUD surface, as Window.hud's placement names it. hudArea places the
-// all but one over a window, which is that window's content.
-enum class HudPlace : uint8_t { kLauncher, kNotification, kOver, kToast, kLockedToast };
+// Where the compositor places a HUD surface, as Window.hud's placement names it. hudArea places all
+// but one over a window, which is that window's content, and one beside a caret, which caretArea
+// places.
+enum class HudPlace : uint8_t { kLauncher, kNotification, kOver, kToast, kLockedToast, kCaret };
 
 // Whether a surface placed so is what interrupts a person, which takes presses without the
 // keyboard.
@@ -93,6 +94,25 @@ inline Rectangle hudArea(Rectangle output, uint32_t top, HudPlace place, uint32_
   }
   y = std::min<uint64_t>(y, output.height - height);
   return {static_cast<int32_t>(x), static_cast<int32_t>(y), width, height};
+}
+
+// The area of a HUD surface beside a caret in logical output coordinates, for content `width` by
+// `height`, with `top` as hudArea has it: a gap below the caret, or above it, as a popup goes
+// beside its anchor, in the part of the output from `top` down. Where the launcher goes for an
+// empty caret, or one that is not in that part.
+inline Rectangle caretArea(Rectangle output, uint32_t top, Rectangle caret, uint32_t width,
+                           uint32_t height) {
+  constexpr uint32_t kGap = 4;
+  top = std::min(top, output.height);
+  Rectangle part{0, 0, output.width, output.height - top};
+  caret.y -= static_cast<int32_t>(top);
+  if (caret.meet(part).empty()) {
+    return hudArea(output, top, HudPlace::kLauncher, width, height);
+  }
+  auto area = popupArea(part, caret.x, caret.y - static_cast<int32_t>(kGap),
+                        caret.height + 2 * kGap, width, height);
+  area.y += static_cast<int32_t>(top);
+  return area;
 }
 
 // A trusted window's area in logical output coordinates, for content `width` by `height`: centered

@@ -22781,8 +22781,9 @@ static int useClipboardHistory() {
 }
 
 // Text typed into the current window without a key, as the desktop's emoji picker does: it arrives
-// whole, in order, and leaves the clipboard alone, and text that could press a key is refused. See
-// services/windows.md, Inserted text.
+// whole, in order, and leaves the clipboard alone, and text that could press a key is refused. A
+// surface of the panel's opened beside the window's caret types into it while it has the keyboard,
+// and the window hears nothing of the focus. See services/windows.md, Inserted text.
 static int useInsertedText() {
   debugf("Inserting text into a window:\n");
   desktop::base::Executor executor;
@@ -22802,9 +22803,15 @@ static int useInsertedText() {
       }
     };
     std::vector<desktop::window::Event> events;
-    // The text of the next `text` event, or nothing if none comes.
+    // The text of the next `text` event, or nothing if none comes, and whether the window heard
+    // anything of the focus before it.
+    bool told = false;
     auto inserted = [&]() -> desktop::base::Async<std::string> {
+      told = false;
       for (int reads = 0; reads < 16 && co_await window.input(events); ++reads) {
+        told = told || std::ranges::any_of(events, [](const auto &event) {
+                 return event.kind == Input::kFocused || event.kind == Input::kUnfocused;
+               });
         auto found = std::ranges::find(events, Input::kText, &desktop::window::Event::kind);
         if (found != events.end()) {
           co_return found->text;
@@ -22867,6 +22874,53 @@ static int useInsertedText() {
           "text refused reached the window");
 
     (void)co_await window.writeClipboard("");
+
+    // Beside the caret, wherever in the window that is: a client is not told where its window is,
+    // so the places two carets give are compared.
+    using desktop::window::HudPlacement;
+    using desktop::window::PopupArea;
+    using desktop::window::Window;
+    Window panel(executor), picker(executor);
+    PopupArea first, second, without;
+    auto closing = [&]() -> desktop::base::Async<bool> {
+      for (int reads = 0; reads < 16 && co_await picker.input(events); ++reads) {
+        if (std::ranges::contains(events, Input::kClose, &desktop::window::Event::kind)) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    check(!co_await window.setCaret({0, 0, 1u << 30, 16}), "a caret past any window was taken");
+    if (co_await panel.open("Panel", desktop::window::Role::kPanel) &&
+        co_await window.setCaret({40, 60, 1, 16}) &&
+        co_await panel.openHud(picker, 100, 50, HudPlacement::kCaret, true, &first)) {
+      check(co_await insert("one") == SystemCallError::kSuccess && co_await inserted() == "one" &&
+                !told,
+            "text was not typed into the window while the surface beside its caret was open");
+      check(co_await insert(flag) == SystemCallError::kSuccess && co_await inserted() == flag &&
+                !told,
+            "a second text was not typed while it was still open");
+      picker.close();
+      check(co_await insert("closed") == SystemCallError::kSuccess &&
+                co_await inserted() == "closed" && !told,
+            "closing that surface did not leave the window as it was");
+      check(co_await window.setCaret({90, 80, 1, 16}) &&
+                co_await panel.openHud(picker, 100, 50, HudPlacement::kCaret, true, &second) &&
+                second.x == first.x + 50 && second.y == first.y + 20,
+            "the surface did not open beside the caret");
+      picker.close();
+      check(co_await window.setCaret({}) &&
+                co_await panel.openHud(picker, 100, 50, HudPlacement::kCaret, true, &without) &&
+                without.x == static_cast<int32_t>((panel.configuration().width - 100) / 2),
+            "without a caret it did not open where the launcher does");
+      window.close();
+      check(co_await closing(), "it did not close with the window it types into");
+      picker.close();
+    } else {
+      check(false, "a surface beside the caret could not be opened");
+    }
+    panel.close();
+
     window.close();
     transport.close();
     executor.stop();
