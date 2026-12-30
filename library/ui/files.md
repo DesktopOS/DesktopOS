@@ -182,9 +182,10 @@ press selects the row under it first, unless it is among several selected, or no
 rows, where only Paste and New Folder are offered; with several selected, the menu offers Preview,
 Cut, Copy, Paste, Delete and New Folder, and Paste Into Folder, Rename and opening are left out.
 Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, Delete moving
-to [the Trash](#the-trash), Shift+Delete deleting for good, and Super+Z and Super+Shift+Z
-[undoing and redoing](#undo), while the table has focus, as the owner says; in the address bar or a
-dialog's File name field they edit its text as usual.
+to [the Trash](#the-trash) and Shift+Delete deleting for good, while the table has focus, as the
+owner says, and `Organizer::history` gives Super+Z and Super+Shift+Z [undoing and redoing](#undo),
+unless text is being edited; in the address bar or a dialog's File name field they edit its text as
+usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
 the selected folder. Cut, Copy and Delete take every entry selected (`selectedPaths`).
@@ -252,7 +253,8 @@ folders numbered from 0, beside a record of the same name:
 1798646400/1/b.txt
 ```
 
-`from` is where each item was, by its path on the volume, so it is right wherever the volume is
+[Files' Trash](../../apps/files/README.md#the-trash) lists it (`trashed`), puts items back and
+empties it. `from` is where each item was, by its path on the volume, so it is right wherever the volume is
 mounted. The record is written before anything moves, and is removed with the last of its items. The
 Trash is found through the namespace's mounts (`trashPlaces`), as each request begins.
 

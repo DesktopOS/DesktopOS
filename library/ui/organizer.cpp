@@ -64,9 +64,10 @@ size_t extensionAt(std::string_view name, bool folder) {
 } // namespace
 
 Organizer::Organizer(base::Executor &executor, WindowHost &host, Browser &browser,
-                     const Lifetime &owner, std::function<void(window::Status)> status)
+                     const Lifetime &owner, std::function<void(window::Status)> status,
+                     std::function<void()> changed)
     : executor_(executor), host_(host), browser_(browser), owner_(owner), transfers_(executor),
-      edits_(executor), status_(std::move(status)) {}
+      edits_(executor), status_(std::move(status)), changed_(std::move(changed)) {}
 
 void Organizer::readClipboard() {
   host_.perform([this] { return readHeld(); });
@@ -86,11 +87,8 @@ void Organizer::observe(const window::Event &event) {
   }
 }
 
-std::vector<Command> Organizer::commands(bool focused, bool asked) {
-  bool free = !asked && !asking();
-  focused = focused && free;
-  bool selected = focused && !browser_.selectedPaths().empty();
-  bool still = focused && !undoing_ && !busy();
+std::vector<Command> Organizer::history(bool free, bool asked) {
+  bool still = free && !asked && !asking() && !undoing_ && !busy();
   std::vector<Command> commands;
   commands.push_back({.id = "undo",
                       .title = done_.empty() ? std::string("Undo") : "Undo " + done_.back().what,
@@ -106,6 +104,14 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
        .chord = Chord::parse("Super+Shift+Z").value_or(Chord()),
        .enabled = still && !undone_.empty(),
        .run = [this] { undo(true); }});
+  return commands;
+}
+
+std::vector<Command> Organizer::commands(bool focused, bool asked) {
+  bool free = !asked && !asking();
+  focused = focused && free;
+  bool selected = focused && !browser_.selectedPaths().empty();
+  std::vector<Command> commands;
   commands.push_back({.id = "cut",
                       .title = "Cut",
                       .separated = true,
@@ -567,6 +573,9 @@ void Organizer::ended(const Operations::Result &done) {
   say();
   tell();
   browser_.refresh();
+  if (changed_) {
+    changed_();
+  }
   host_.invalidate();
 }
 
@@ -709,10 +718,18 @@ void Organizer::remove(std::vector<std::string> paths, bool permanently) {
     host_.perform([this, paths = std::move(paths)] { return weighRemoval(paths); });
     return;
   }
-  deletingFolders_ = std::ranges::any_of(paths, [this](const std::string &path) {
+  bool folders = std::ranges::any_of(paths, [this](const std::string &path) {
     auto shown = std::ranges::find(browser_.shown(), path, &Item::path);
     return shown != browser_.shown().end() && shown->folder;
   });
+  erase(std::move(paths), folders);
+}
+
+void Organizer::erase(std::vector<std::string> paths, bool folders) {
+  if (paths.empty() || asking()) {
+    return;
+  }
+  deletingFolders_ = folders;
   deletingToUndo_ = false;
   deleting_ = std::move(paths);
 }

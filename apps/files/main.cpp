@@ -1,5 +1,6 @@
 #include "shares.h"
 #include "sidebar.h"
+#include "trashview.h"
 #include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
@@ -130,11 +131,13 @@ public:
       if (running_) {
         browser_.conventions(region_->locale());
         preview_.conventions(region_->locale());
+        trash_.conventions(region_->locale());
         placeVolumes();
       }
     });
     browser_.conventions(region_->locale());
     preview_.conventions(region_->locale());
+    trash_.conventions(region_->locale());
     loadLayout();
     if (!host.start()) {
       co_return;
@@ -153,6 +156,8 @@ public:
     running_ = false;
     lifetime_.cancel();
     organizer_.stop();
+    trashing_.stop();
+    trashWatches_.clear();
     previewer_.stop();
     media_.stop();
     folders_.stop();
@@ -165,7 +170,9 @@ public:
     stopIfIdle();
   }
   void close() { host.close(); }
-  bool drained() const { return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy(); }
+  bool drained() const {
+    return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy() && !trashing_.busy();
+  }
 
 private:
   // Around the window's contents.
@@ -195,7 +202,7 @@ private:
         host.invalidate();
         return true;
       }
-      if (shortcuts_.accept(browser_, host.tree(), event)) {
+      if (!trash_.shown() && shortcuts_.accept(browser_, host.tree(), event)) {
         host.invalidate();
         return true;
       }
@@ -231,11 +238,16 @@ private:
     return options;
   }
 
-  // Puts the keyboard in the folder shown.
+  // Puts the keyboard in the folder shown, or in the Trash.
   void focusEntries() {
-    if (const auto *table = host.tree().find(browser_.keyboard())) {
+    if (const auto *table = host.tree().find(contents())) {
       host.tree().focusOn(table->id);
     }
+  }
+
+  // The key of the table of what is shown.
+  std::string contents() const {
+    return trash_.shown() ? std::string(files::TrashView::kTable) : browser_.keyboard();
   }
 
   // Keeps the view just chosen for every window opened after, with the keyboard in it.
@@ -249,11 +261,20 @@ private:
   // folder is shown in; previewing
   // the selected entry, and cutting, copying, pasting, renaming and deleting the selected entries
   // while the table has focus, and making a folder, as its context menu does; connecting to and
-  // disconnecting from shares; and whether hidden files show. See apps/files/README.md#commands.
+  // disconnecting from shares; and whether hidden files show. While the Trash is shown, putting
+  // back and deleting what is selected in it take the place of the folder's. See
+  // apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
-    bool table = ui::names(host.tree().focus(), browser_.keyboard());
+    bool table = ui::names(host.tree().focus(), contents());
     bool asked = choosing_ || shares_.asking();
+    if (trash_.shown()) {
+      for (auto &command : commands) {
+        command.enabled = command.id == "back" || command.id == "refresh";
+        command.run = command.id == "back" ? std::function<void()>([this] { leaveTrash(); })
+                                           : [this] { readTrash(); };
+      }
+    }
     for (size_t index = 0; index < std::size(kViews); ++index) {
       const auto &view = kViews[index];
       commands.push_back(
@@ -262,16 +283,49 @@ private:
            .separated = index == 0,
            .keywords = {"view", "icons", "details", "list", "columns"},
            .chord = ui::Chord::parse("Ctrl+" + std::to_string(index + 1)).value_or(ui::Chord()),
+           .enabled = !trash_.shown(),
            .checked = browser_.viewAs() == view.view,
            .run = [this, view = view.view] {
              browser_.viewAs(view);
              viewed();
            }});
     }
-    commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
-    commands.back().separated = true;
-    std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
+    commands.push_back({.id = "trash",
+                        .title = "Trash",
+                        .separated = true,
+                        .keywords = {"deleted", "restore", "recycle", "bin"},
+                        .enabled = !trash_.shown(),
+                        .run = [this] { visit(std::string(files::Sidebar::kTrash)); }});
+    if (trash_.shown()) {
+      std::ranges::move(organizer_.history(!host.tree().textTarget(), asked),
+                        std::back_inserter(commands));
+      bool chosen = table && !asked && !organizer_.asking() && !trash_.selected().empty();
+      commands.push_back({.id = "put-back",
+                          .title = "Put Back",
+                          .separated = true,
+                          .keywords = {"restore", "undelete"},
+                          .enabled = chosen,
+                          .run = [this] { organizer_.putBack(trash_.selected()); }});
+      commands.push_back({.id = "delete-permanently",
+                          .title = "Delete Permanently\u2026",
+                          .keywords = {"remove", "erase"},
+                          .chord = chord("Delete"),
+                          .enabled = chosen,
+                          .run = [this] { erase(trash_.selected()); }});
+    } else {
+      commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
+      commands.back().separated = true;
+      std::ranges::move(organizer_.history(!host.tree().textTarget(), asked),
+                        std::back_inserter(commands));
+      std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
+    }
+    commands.push_back(
+        {.id = "empty-trash",
+         .title = "Empty Trash\u2026",
+         .keywords = {"delete", "erase"},
+         .enabled = trash_.shown() && !trash_.items().empty() && !asked && !organizer_.asking(),
+         .run = [this] { erase(trash_.items()); }});
     commands.push_back({.id = "connect",
                         .title = "Connect to Server\u2026",
                         .separated = true,
@@ -360,7 +414,7 @@ private:
     if (auto playback = preview_.pane().media()) {
       media_.report(*playback);
     }
-    auto root = browser_.view("browser", lifetime_);
+    auto root = trash_.shown() ? trashed("browser") : browser_.view("browser", lifetime_);
     if (preview_.ready()) {
       root.popups.push_back(preview_.popup(lifetime_));
     }
@@ -382,7 +436,90 @@ private:
     auto room = static_cast<float>(host.window().configuration().width) - 2 * kPadding;
     // The folder on its way takes the selection once it is listed, or gives it back.
     bool chosen = browser_.loading() || ui::names(host.tree().focus(), "places");
-    return sidebar_.view(browser_.folder(), chosen, room, lifetime_);
+    auto folder = trash_.shown() ? std::string(files::Sidebar::kTrash) : browser_.folder();
+    return sidebar_.view(folder, chosen, room, lifetime_);
+  }
+
+  // The Trash in place of the folder shown, laid out as the browser lays that out.
+  ui::Element trashed(std::string key) {
+    auto across = sidebar();
+    auto table = trash_.table(lifetime_);
+    table.width = ui::fill();
+    across.push_back(std::move(table));
+    auto body = ui::row("body", std::move(across), {.gap = 0});
+    body.height = ui::fill();
+    std::vector<ui::Element> parts{trash_.toolbar("toolbar", lifetime_), std::move(body)};
+    if (auto notice = organizer_.notice()) {
+      parts.push_back(std::move(*notice));
+    }
+    parts.push_back(ui::label("status", trash_.status(), ui::LabelStyle::Secondary));
+    return ui::column(std::move(key), std::move(parts));
+  }
+  void leaveTrash() {
+    trash_.show(false);
+    titled();
+    host.invalidate();
+    focusEntries();
+  }
+
+  // Lists what is in the Trash, and then measures the folders in it, on a thread apart from the
+  // one that moves and deletes files.
+  void readTrash() {
+    if (running_ && trash_.shown()) {
+      host.perform([this] { return listTrash(); });
+    }
+  }
+  base::Async<bool> listTrash() {
+    auto places = co_await ui::files::trashPlaces(executor_);
+    if (!running_ || !trash_.shown()) {
+      co_return false;
+    }
+    watchTrash(places);
+    trashing_.trashed(std::move(places), [this](std::vector<ui::files::Trashed> items) {
+      trash_.hold(std::move(items));
+      host.invalidate();
+      if (auto folders = trash_.unmeasured(); !folders.empty()) {
+        std::vector<std::string> paths;
+        for (const auto &folder : folders) {
+          paths.push_back(folder.held);
+        }
+        trashing_.measure(std::move(paths), [this](std::map<std::string, uint64_t> sizes) {
+          trash_.measured(sizes);
+          host.invalidate();
+        });
+      }
+    });
+    co_return true;
+  }
+  // Follows the Trash of each volume, which other windows and programs change too.
+  void watchTrash(const ui::files::TrashPlaces &places) {
+    std::vector<std::string> folders;
+    for (const auto &place : places) {
+      folders.push_back(place.folder);
+    }
+    if (folders == watched_) {
+      return;
+    }
+    watched_ = std::move(folders);
+    trashWatches_.clear();
+    for (const auto &folder : watched_) {
+      trashWatches_.push_back(std::make_unique<vfs::PathWatch>(
+          executor_, folder, [this] { readTrash(); }, ui::files::FolderWatch::kSettle,
+          vfs::PathWatch::Scope::kContents));
+    }
+  }
+  // Asks whether to delete items in the Trash for good.
+  void erase(const files::TrashView::Items &items) {
+    std::vector<std::string> paths;
+    bool folders = false;
+    for (const auto &item : items) {
+      paths.push_back(item.held);
+      folders = folders || item.folder;
+    }
+    // Which the question gives the keyboard back to.
+    focusEntries();
+    organizer_.erase(std::move(paths), folders);
+    host.invalidate();
   }
   void placeVolumes() {
     std::vector<files::Sidebar::Volume> volumes;
@@ -394,9 +531,17 @@ private:
   }
   // Shows a place opened from the sidebar, with the keyboard in its contents.
   void visit(const std::string &path) {
-    browser_.go(path);
-    focusEntries();
+    if (path == files::Sidebar::kTrash) {
+      trash_.show(true);
+      preview_.close();
+      titled();
+      readTrash();
+    } else {
+      trash_.show(false);
+      browser_.go(path);
+    }
     host.invalidate();
+    focusEntries();
   }
   // Adds the folders among files dropped on the sidebar to the favorites.
   base::Async<bool> addDropped(std::vector<std::string> paths, size_t at) {
@@ -511,10 +656,7 @@ private:
   }
 
   // Shows a share once Connect to Server connected it, and leaves one disconnected.
-  void connected(const std::string &target) {
-    browser_.go(target);
-    host.invalidate();
-  }
+  void connected(const std::string &target) { visit(target); }
   void disconnected(const std::string &target, const std::string &failure) {
     if (!failure.empty()) {
       browser_.report(failure);
@@ -775,13 +917,17 @@ private:
 
   // The window is titled with the folder it shows, which is what it comes back to.
   void titled() {
-    const auto &folder = browser_.folder();
+    auto folder = trash_.shown() ? std::string(files::Sidebar::kTrash) : browser_.folder();
     if (folder.empty() || folder == title_) {
       return;
     }
-    host.setRestore({.files = {{folder}}});
+    if (!trash_.shown()) {
+      host.setRestore({.files = {{folder}}});
+    }
     title_ = folder;
-    auto name = folder == "/" ? std::string("/") : ui::files::leaf(folder);
+    auto name = trash_.shown()  ? std::string("Trash")
+                : folder == "/" ? folder
+                                : ui::files::leaf(folder);
     host.perform([this, name = std::move(name)] { return host.window().setTitle(name); });
   }
 
@@ -834,6 +980,11 @@ private:
   // The favorites and volumes left of the folder shown.
   files::Sidebar sidebar_{
       {.opened = [this](const std::string &path) { visit(path); },
+       .trashed =
+           [this](std::vector<std::string> paths) {
+             organizer_.remove(std::move(paths), false);
+             host.invalidate();
+           },
        .changed = [this] { saveFavorites(); },
        .dropped =
            [this](std::vector<std::string> paths, size_t at) {
@@ -858,6 +1009,18 @@ private:
            },
        .resized = [this] { saveSidebar(); }}};
   ui::files::Browser browser_;
+  // What is in the Trash, in place of the folder while it is shown; the thread listing and
+  // measuring it; and the folders followed for it.
+  files::TrashView trash_{{.putBack =
+                               [this](const files::TrashView::Items &items) {
+                                 organizer_.putBack(items);
+                                 focusEntries();
+                               },
+                           .erase = [this](const files::TrashView::Items &items) { erase(items); },
+                           .back = [this] { leaveTrash(); }}};
+  ui::files::Operations trashing_{executor_};
+  std::vector<std::string> watched_;
+  std::vector<std::unique_ptr<vfs::PathWatch>> trashWatches_;
   ui::files::PreviewWindow preview_{
       {.decode =
            [this](std::string path, ui::files::Decoding decoding, uint64_t request) {
@@ -883,8 +1046,12 @@ private:
                                 }
                               }};
   // Cuts, copies, pastes and deletes what the browser shows.
-  ui::files::Organizer organizer_{executor_, host, browser_, lifetime_,
-                                  [this](window::Status status) { host.setStatus(status); }};
+  ui::files::Organizer organizer_{executor_,
+                                  host,
+                                  browser_,
+                                  lifetime_,
+                                  [this](window::Status status) { host.setStatus(status); },
+                                  [this] { readTrash(); }};
   files::Shares shares_{
       executor_,
       host,

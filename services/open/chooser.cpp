@@ -173,6 +173,8 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
     bool table = ui::names(host.tree().focus(), "files");
     commands.push_back(dialog_.preview().command(
         dialog_.browser(), table && !dialog_.confirming() && !organizer_.asking()));
+    std::ranges::move(organizer_.history(!host.tree().textTarget(), dialog_.confirming()),
+                      std::back_inserter(commands));
     std::ranges::move(organizer_.commands(table, dialog_.confirming()),
                       std::back_inserter(commands));
     return commands;

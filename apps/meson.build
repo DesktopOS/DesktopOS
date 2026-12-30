@@ -1360,6 +1360,7 @@ ui_test = executable(
   files(
     'settings/controls_test.cpp',
     'files/sidebar.cpp',
+    'files/trashview.cpp',
     '../library/ui/editor/control.cpp',
     '../library/ui/editor/document.cpp',
     '../library/ui/editor/emacs.cpp',
@@ -1578,6 +1579,7 @@ program_sources += {
     'files/main.cpp',
     'files/shares.cpp',
     'files/sidebar.cpp',
+    'files/trashview.cpp',
   ),
 }
 program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}

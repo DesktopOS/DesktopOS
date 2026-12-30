@@ -43,9 +43,10 @@ class Export Organizer {
 public:
   // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. `status`
   // takes the window's status (services/status.md), for a window that can have one, which a dialog
-  // cannot. Neither the host nor the browser is used before readClipboard or an action.
+  // cannot, and `changed` hears each request end, as the browser's folder is listed again. Neither
+  // the host nor the browser is used before readClipboard or an action.
   Organizer(base::Executor &executor, WindowHost &host, Browser &browser, const Lifetime &owner,
-            std::function<void(window::Status)> status = {});
+            std::function<void(window::Status)> status = {}, std::function<void()> changed = {});
   Organizer(const Organizer &) = delete;
   Organizer &operator=(const Organizer &) = delete;
 
@@ -55,11 +56,15 @@ public:
   void readClipboard();
   void observe(const window::Event &event);
 
-  // Undo and Redo, on Super+Z and Super+Shift+Z, naming what they do; Cut, Copy, Paste, Rename,
-  // Delete and Delete Permanently, on Super+X, Super+C, Super+V, F2, Delete and Shift+Delete,
-  // enabled while the browser's table has the keyboard (`focused`), as Undo and Redo are; and New
-  // Folder, on Control+Shift+N, enabled while a folder is shown; none of them while the owner asks
-  // something else (`asked`) or this asks something. Undo comes after a separator.
+  // Undo and Redo, on Super+Z and Super+Shift+Z, naming what they do, enabled while no text is
+  // being edited (`free`), and not while the owner asks something else (`asked`), this asks
+  // something, or a request is under way. Undo comes after a separator.
+  std::vector<Command> history(bool free, bool asked = false);
+
+  // Cut, Copy, Paste, Rename, Delete and Delete Permanently, on Super+X, Super+C, Super+V, F2,
+  // Delete and Shift+Delete, enabled while the browser's table has the keyboard, and New Folder, on
+  // Control+Shift+N, enabled while a folder is shown; none of them while something is asked. Cut
+  // comes after a separator.
   std::vector<Command> commands(bool focused, bool asked = false);
 
   // The context menu's items for what the browser has selected: Cut, Copy, Paste, Paste Into
@@ -97,6 +102,8 @@ public:
   void remove(bool permanently);
   // The same for `paths`, whatever is selected.
   void remove(std::vector<std::string> paths, bool permanently);
+  // Asks whether to delete `paths` for good. `folders` is whether folders are among them.
+  void erase(std::vector<std::string> paths, bool folders);
   // Puts back what was moved to the Trash, by where each is there and where it was.
   void putBack(const std::vector<Trashed> &items);
 
@@ -221,6 +228,7 @@ private:
   // For the window's status: where it goes, whether a person is looking at the window, and what
   // ended since one last did, of which only what the notice showed is said to have finished.
   std::function<void(window::Status)> status_;
+  std::function<void()> changed_;
   bool looking_ = false;
   std::vector<std::string> finished_;
   Failures unseen_;

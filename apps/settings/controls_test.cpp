@@ -1,4 +1,5 @@
 #include "../files/sidebar.h"
+#include "../files/trashview.h"
 #include "../shell/model.h"
 #include "../shell/toasts.h"
 #include "arrangement.h"
@@ -4023,8 +4024,10 @@ void sidebar() {
   namespace files = ui::files;
   std::vector<std::string> opened;
   std::vector<std::pair<std::vector<std::string>, size_t>> dropped;
+  std::vector<std::string> trashed;
   int changes = 0, resizes = 0;
   Sidebar places({.opened = [&](const std::string &path) { opened.push_back(path); },
+                  .trashed = [&](std::vector<std::string> paths) { trashed = std::move(paths); },
                   .changed = [&] { ++changes; },
                   .dropped = [&](std::vector<std::string> paths,
                                  size_t at) { dropped.emplace_back(std::move(paths), at); },
@@ -4055,7 +4058,7 @@ void sidebar() {
     tree.layout(600, 300, 0);
   };
   show();
-  // Favorites, Home, /, User, Volumes, Media, Work.
+  // Favorites, Home, /, User, Volumes, Media, Work, Trash.
   auto names = [&] {
     std::string result;
     const auto &list = *tree.find("places");
@@ -4064,7 +4067,7 @@ void sidebar() {
     }
     return result;
   };
-  check(names() == "Favorites,Home*,/,User,Volumes,Media,Work,",
+  check(names() == "Favorites,Home*,/,User,Volumes,Media,Work,Trash,",
         "favorites come first, then volumes by name, with the folder shown selected");
   auto y = [&](size_t index) {
     return ui::TableGeometry::of(*tree.find("places")).row(index).y + 9;
@@ -4073,7 +4076,14 @@ void sidebar() {
   check(opened == Paths{"/Volumes/Work"}, "a press on a volume opens it");
   shown = "/Volumes/Work";
   show();
-  check(names() == "Favorites,Home,/,User,Volumes,Media,Work*,", "which is then selected");
+  check(names() == "Favorites,Home,/,User,Volumes,Media,Work*,Trash,", "which is then selected");
+  click(tree, 40, y(7));
+  shown = Sidebar::kTrash;
+  show();
+  check(opened.back() == Sidebar::kTrash && names().ends_with("Trash*,"),
+        "the Trash comes last, and is opened as a place is");
+  shown = "/Volumes/Work";
+  show();
   focused = true;
   tree.key(ui::Key::Up);
   show();
@@ -4127,6 +4137,14 @@ void sidebar() {
   tree.drop(40, y(5), kDragLink, files::dragItems({"/Home/Music"}));
   check(dropped.size() == 2 && dropped[1].second == 3,
         "and those dropped among the volumes after the last favorite");
+  // The Trash is after a volume or two, whichever favorites there are.
+  auto last = [&] {
+    return y(tree.find("places")->element.control->rows(tree, *tree.find("places"), 0, 100).size() -
+             1);
+  };
+  check(tree.dragOver(40, last(), offer, changed) == kDragMove, "files move to the Trash");
+  tree.drop(40, last(), kDragMove, files::dragItems({"/Home/a.txt"}));
+  check(trashed == Paths{"/Home/a.txt"} && dropped.size() == 2, "and are given to go there");
   auto own = files::dragItems({"/Home/a.txt"});
   offer.own = &own;
   check(tree.dragOver(40, y(1), offer, changed) == kDragNone, "a file is no favorite");
@@ -4169,6 +4187,73 @@ void sidebar() {
   check(narrow[0].width == ui::fixed(300 - ui::kSplitterWidth - Sidebar::kLeastBeside) &&
             places.width() == Sidebar::kWidth + 30,
         "a narrow window shows it narrower and keeps the width");
+}
+
+// Files' Trash: what is in it, sorted, put back or deleted by the rows selected, and measured.
+void trashView() {
+  using desktop::files::TrashView;
+  TrashView::Items restored, erased;
+  int left = 0;
+  TrashView trash({.putBack = [&](const TrashView::Items &items) { restored = items; },
+                   .erase = [&](const TrashView::Items &items) { erased = items; },
+                   .back = [&] { ++left; }});
+  TrashView::Items items{{"/T/3/0/set", "/Home/set", 300, true, 0},
+                         {"/T/2/0/b.txt", "/Home/Notes/b.txt", 200, false, 2048},
+                         {"/T/1/0/a.txt", "/Home/a.txt", 100, false, 1024}};
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto show = [&] {
+    std::vector<ui::Element> parts{trash.toolbar("toolbar", owner), trash.table(owner)};
+    check(tree.update(ui::column("browser", std::move(parts))), "the Trash declares");
+    tree.layout(700, 300, 0);
+  };
+  auto names = [&] {
+    std::string result;
+    const auto &list = *tree.find(TrashView::kTable);
+    for (const auto &row : list.element.control->rows(tree, list, 0, 100)) {
+      result += row.cells[0] + (row.selected ? "*," : ",");
+    }
+    return result;
+  };
+  show();
+  check(!tree.find("toolbar/empty")->element.enabled && trash.status() == "0 items",
+        "an empty Trash cannot be emptied");
+  trash.hold(items);
+  show();
+  check(names() == "set,b.txt,a.txt," && trash.status() == "3 items",
+        "the last deleted comes first, and folders are not counted until measured");
+  check(trash.unmeasured().size() == 1 && trash.unmeasured()[0].held == "/T/3/0/set",
+        "folders are to be measured");
+  trash.measured({{"/T/3/0/set", 1024}});
+  check(trash.unmeasured().empty() &&
+            trash.status() == "3 items, " + ui::files::formatSize(4096, {}),
+        "and then counted");
+
+  auto y = [&](size_t index) {
+    return ui::TableGeometry::of(*tree.find(TrashView::kTable)).row(index).y + 9;
+  };
+  click(tree, 40, y(1));
+  show();
+  check(trash.selected().size() == 1 && tree.find("toolbar/put-back")->element.enabled,
+        "a row is selected");
+  tree.find("toolbar/put-back")->element.action.invoke();
+  check(restored.size() == 1 && restored[0].from == "/Home/Notes/b.txt", "and put back");
+  items.push_back({"/T/4/0/new.txt", "/Home/new.txt", 400, false, 10});
+  trash.hold(items);
+  show();
+  check(names() == "new.txt,set,b.txt*,a.txt," && trash.unmeasured().empty(),
+        "what else is deleted leaves the selection and what was measured");
+  tree.find("toolbar/erase")->element.action.invoke();
+  check(erased.size() == 1 && erased[0].held == "/T/2/0/b.txt", "the selection is deleted alone");
+  tree.find("toolbar/empty")->element.action.invoke();
+  check(erased.size() == 4, "and emptying deletes everything");
+
+  const auto &list = *tree.find(TrashView::kTable);
+  click(tree, ui::TableGeometry::of(list).columns[0].x + 20, list.bounds.y + 9);
+  show();
+  check(names() == "a.txt,b.txt*,new.txt,set,", "a header sorts it, keeping the selection");
+  tree.find("toolbar/back")->element.action.invoke();
+  check(left == 1, "Back leaves it");
 }
 
 // A table that selects more than one row: Control with a press adds a row or takes it away,
@@ -6618,6 +6703,7 @@ int tests(const char *output) {
   tableDrags();
   tablePlaces();
   sidebar();
+  trashView();
   tableSelections();
   browsing();
   browserViews();

@@ -23,6 +23,7 @@
     "folder": { "source": "controls/folder.svg" },
     "file": { "source": "controls/file.svg" },
     "share": { "source": "controls/share.svg" },
+    "trash": { "source": "controls/trash.svg" },
     "folder-large": { "source": "controls/folder-large.svg" },
     "file-large": { "source": "controls/file-large.svg" },
     "share-large": { "source": "controls/share-large.svg" },

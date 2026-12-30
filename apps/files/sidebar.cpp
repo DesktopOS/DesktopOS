@@ -117,11 +117,14 @@ void Sidebar::change(std::vector<std::string> favorites) {
 
 void Sidebar::width(float width) { width_.set(std::clamp(std::round(width), kNarrowest, kWidest)); }
 
-// The rows: Favorites, each of them, and then Volumes and each of those, where there are any.
+// The rows: Favorites, each of them, Volumes and each of those, where there are any, and the Trash.
 size_t Sidebar::count() const {
-  return 1 + favorites_.size() + (volumes_.empty() ? 0 : 1 + volumes_.size());
+  return 1 + favorites_.size() + (volumes_.empty() ? 0 : 1 + volumes_.size()) + 1;
 }
 Sidebar::Place Sidebar::place(size_t row) const {
+  if (row + 1 == count()) {
+    return {Place::Kind::Trash};
+  }
   auto volumes = 1 + favorites_.size();
   if (row == 0 || row == volumes) {
     return {};
@@ -137,10 +140,14 @@ std::string Sidebar::pathOf(size_t row) const {
   auto at = place(row);
   return at.kind == Place::Kind::Favorite ? favorites_[at.index]
          : at.kind == Place::Kind::Volume ? volumes_[at.index].path
+         : at.kind == Place::Kind::Trash  ? std::string(kTrash)
                                           : std::string();
 }
 
 std::optional<size_t> Sidebar::rowOf(std::string_view path) const {
+  if (path == kTrash) {
+    return count() - 1;
+  }
   for (size_t row = 0; row < count(); ++row) {
     if (place(row).kind != Place::Kind::Heading && same(pathOf(row), path)) {
       return row;
@@ -166,6 +173,9 @@ ui::TableRow Sidebar::row(size_t index) const {
     auto title = index == 0 ? "Favorites" : "Volumes";
     return {.cells = {title}, .identity = title, .heading = true};
   }
+  if (at.kind == Place::Kind::Trash) {
+    return {.icon = ui::Icon::Trash, .cells = {"Trash"}, .identity = std::string(kTrash)};
+  }
   // A folder can be both a favorite and a volume. Each is beneath its heading, as a window read as
   // text indents it.
   auto path = pathOf(index);
@@ -185,6 +195,9 @@ std::vector<ui::Element> Sidebar::menu(std::optional<size_t> row, const ui::Life
                                                     options_.opened(path);
                                                   }
                                                 }}));
+  if (at.kind == Place::Kind::Trash) {
+    return items;
+  }
   items.push_back(ui::separator("opening"));
   if (holds(path)) {
     items.push_back(ui::menuItem("remove-favorite", "Remove from Favorites",
@@ -220,8 +233,12 @@ size_t Sidebar::landing(size_t gap) const {
 
 // A favorite moves among the favorites, and files are linked to, or copied where the drag offers
 // no link: either way they stay where they are. A drop anywhere in the list adds to the favorites,
-// after the last from below them.
+// after the last from below them, but for files on the Trash, which go there.
 ui::TableDrop Sidebar::dropping(const ui::TableSpot &at, const ui::DragOffer &offer) const {
+  if (at.row && *at.row < count() && place(*at.row).kind == Place::Kind::Trash) {
+    bool files = offer.holds(ui::files::kClipboardFiles) && offer.actions & window::kDragMove;
+    return files ? ui::TableDrop{.action = window::kDragMove, .row = at.row} : ui::TableDrop{};
+  }
   auto to = landing(at.gap);
   uint8_t action = window::kDragNone;
   if (offer.holds(kFavorite)) {
@@ -248,6 +265,13 @@ ui::TableDrop Sidebar::dropping(const ui::TableSpot &at, const ui::DragOffer &of
 }
 
 void Sidebar::drop(const ui::TableSpot &at, std::vector<window::ClipboardItem> items) {
+  if (at.row && *at.row < count() && place(*at.row).kind == Place::Kind::Trash) {
+    if (auto files = carried(items, ui::files::kClipboardFiles);
+        !files.empty() && options_.trashed) {
+      options_.trashed(std::move(files));
+    }
+    return;
+  }
   auto to = landing(at.gap);
   if (auto favorite = carried(items, kFavorite); !favorite.empty()) {
     add(favorite, to);

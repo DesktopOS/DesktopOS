@@ -5,6 +5,7 @@
 #include <memory>
 #include <string>
 #include <system_error>
+#include <ui/files/trashed.h>
 #include <vector>
 
 // The Trash: where deleting in Files and the file dialogs puts what it deletes, on the volume it
@@ -48,15 +49,6 @@ private:
   TrashPlace place_;
   std::vector<std::string> paths_;
   std::string folder_; // of this request, or empty until something is put in it
-};
-
-// Something in a Trash: where it is there, where it was, and when it was deleted, in Unix seconds.
-struct Trashed {
-  std::string held;
-  std::string from;
-  uint64_t deleted = 0;
-  bool folder = false;
-  uint64_t size = 0; // bytes; nothing for a folder
 };
 
 // All there is in every Trash, the last deleted first.

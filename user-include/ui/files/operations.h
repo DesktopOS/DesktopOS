@@ -141,6 +141,10 @@ public:
   // All there is in the Trash (files::trashed).
   void trashed(TrashPlaces places, std::function<void(std::vector<Trashed>)> done);
 
+  // How many bytes the files in each of `folders` have, by its path.
+  void measure(std::vector<std::string> folders,
+               std::function<void(std::map<std::string, uint64_t>)> done);
+
   // Deletes files and folders for good, with everything in them, going on past what cannot be
   // deleted.
   std::shared_ptr<Job> remove(std::vector<std::string> paths, Done done);

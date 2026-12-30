@@ -35,9 +35,9 @@ the column the entries are sorted by and which way in `Sort.json`, and the sideb
 ## The sidebar
 
 The sidebar ([sidebar.h](sidebar.h)) lists the folders a person keeps as **Favorites**, at first
-`/Home`, `/` and `/User`, and then the **Volumes** mounted under `/Volumes`, by name, a share drawn
-as a network drive and any other as a disk. A click on one shows it and gives the table the
-keyboard. In the list, Up and Down move the selection and Enter shows the one selected. The folder
+`/Home`, `/` and `/User`, then the **Volumes** mounted under `/Volumes`, by name, a share drawn
+as a network drive and any other as a disk, and then [the **Trash**](#the-trash). A click on one shows
+it and gives the table the keyboard. In the list, Up and Down move the selection and Enter shows the one selected. The folder
 shown is the one selected, where it is in the list. The splitter beside the sidebar makes it wider or
 narrower, and in a narrow window it gives way to the table.
 
@@ -46,6 +46,7 @@ narrower, and in a narrow window it gives way to the table.
   **Add to Favorites** in the table's context menu adds the folders selected after the last
   favorite, and with nothing selected **Add This Folder to Favorites** adds the folder shown. A
   volume's context menu in the sidebar has it too. Only folders can be favorites.
+- **Deleting.** Files dragged onto the Trash are deleted, as Delete deletes them.
 - **Removing.** **Remove from Favorites** in a favorite's context menu, and in the table's when every
   folder selected is a favorite.
 - **Moving.** A favorite dragged within the list goes where the line shows. It carries only its place
@@ -59,6 +60,23 @@ The volumes are the namespace's mounts (`Vfs.mounts`) directly under `/Volumes`,
 window opens and again whenever a name in `/Volumes` changes. **Disconnect** in a share's context
 menu disconnects it ([Shares](#shares)).
 
+## The Trash
+
+**Trash** in the sidebar and the window's menu shows what is in [the
+Trash](../../library/ui/files.md#the-trash) of every volume in place of a folder
+([trashview.h](trashview.h)): each item's name, the folder it was in, its size and when it was
+deleted, the last deleted first until a header sorts them otherwise. The status line says how many
+there are and how much they hold, once the folders among them have been measured, on a thread of its
+own. The list follows what other windows and programs do to the Trash. Back, or anything in the
+sidebar, leaves it.
+
+- **Put Back** moves the items selected to where they were, making the folder they were in if it has
+  gone. One whose name something else has by now stays in the Trash, and the notice says so.
+- **Delete…** asks whether to delete the items selected for good.
+- **Empty Trash…** asks whether to delete everything listed for good.
+
+Undo and Redo work as they do in a folder, so putting back is undone by deleting again.
+
 ## Commands
 
 The window's [commands](../../library/ui/commands.md), which its menu, from the caption icon or
@@ -69,16 +87,22 @@ Super+M, lists in this order and its keys run:
 | Back, Forward, Up | `back`, `forward`, `up` | Super+[, Super+], Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
 | View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one in use is checked |
+| Trash | `trash` | | Show [the Trash](#the-trash) |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
-| Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, while the table has focus; see [undo](../../library/ui/files.md#undo) |
+| Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, unless text is being edited; see [undo](../../library/ui/files.md#undo) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Rename… | `rename` | F2 | Ask for another name for the one entry selected, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
 | Delete | `delete` | Delete | Move the selected entries to [the Trash](../../library/ui/files.md#the-trash), or ask to delete them where there is none, while the table has focus |
-| Delete Permanently… | `delete-permanently` | Shift+Delete | Ask to delete the selected entries for good, while the table has focus |
+| Delete Permanently… | `delete-permanently` | Shift+Delete | Ask to delete the selected entries for good, while the table has focus. In the Trash its key is Delete |
+| Put Back | `put-back` | | In the Trash, move the selected items back to where they were |
 | New Folder… | `new-folder` | Ctrl+Shift+N | Ask for the name of a folder to make beside the selection, or in the folder shown |
+| Empty Trash… | `empty-trash` | | In the Trash, ask to delete everything in it for good |
 | Connect to Server… | `connect` | Super+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
+
+While the Trash is shown, the commands that act on a folder are disabled or left out, and Back leaves
+it.
 
 A mouse's side buttons, a two-finger swipe across a touchpad, and Alt+Left and Alt+Right outside the
 address bar also go back and forward ([standard ids](../../library/ui/commands.md#standard-ids)), as they do in the file dialogs the

@@ -15,9 +15,9 @@
 #include <ui/controls.h>
 #include <vector>
 
-// Files' sidebar: the folders a person keeps as favorites, then the volumes under /Volumes, to the
-// left of the folder shown. It reads and saves nothing itself, so the build machine's tests run it;
-// its owner gives it both lists and saves the favorites as they change. See
+// Files' sidebar: the folders a person keeps as favorites, then the volumes under /Volumes, then
+// the Trash, to the left of the folder shown. It reads and saves nothing itself, so the build
+// machine's tests run it; its owner gives it both lists and saves the favorites as they change. See
 // apps/files/README.md#the-sidebar.
 namespace desktop::files {
 
@@ -33,6 +33,9 @@ public:
   // dragging one never moves the folder.
   static constexpr std::string_view kFavorite = "application/x-desktop-favorite";
 
+  // What the Trash is opened as and shown as, in place of a folder's path.
+  static constexpr std::string_view kTrash = "trash:";
+
   struct Volume {
     std::string path;
     bool share = false; // Another machine serves it.
@@ -40,8 +43,11 @@ public:
   };
 
   struct Options {
-    // A favorite or volume was opened.
+    // A favorite or volume was opened, or the Trash (kTrash).
     std::function<void(const std::string &path)> opened;
+
+    // Files were dropped on the Trash.
+    std::function<void(std::vector<std::string> paths)> trashed;
 
     // A person added, removed or moved a favorite (favorites()).
     std::function<void()> changed;
@@ -86,15 +92,15 @@ public:
   void width(float width);
 
   // The list, and the splitter after it, for the left of a row `room` units wide. `folder` is the
-  // folder shown, whose row is selected, except while the list is `focused` and a person moves the
-  // selection. `owner` guards the actions declared.
+  // folder shown, or kTrash, whose row is selected, except while the list is `focused` and a person
+  // moves the selection. `owner` guards the actions declared.
   std::vector<ui::Element> view(const std::string &folder, bool focused, float room,
                                 const ui::Lifetime &owner);
 
 private:
-  // What a row of the list is: a heading, or the favorite or volume at an index.
+  // What a row of the list is: a heading, the favorite or volume at an index, or the Trash.
   struct Place {
-    enum class Kind : uint8_t { Heading, Favorite, Volume } kind = Kind::Heading;
+    enum class Kind : uint8_t { Heading, Favorite, Volume, Trash } kind = Kind::Heading;
     size_t index = 0;
   };
   size_t count() const;

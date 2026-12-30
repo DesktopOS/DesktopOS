@@ -241,11 +241,13 @@ enum class Icon : uint8_t {
   BluetoothOff,
 
   // A folder and a page, for the rows of a table of files, a disk drive, for a volume, and a
-  // network drive, for a share another machine serves mounted as a folder.
+  // network drive, for a share another machine serves mounted as a folder; and a bin, for the
+  // Trash.
   Folder,
   File,
   Disk,
   Share,
+  Trash,
 
   // Block arrows for going back, forward and up a level, as a file browser's toolbar does.
   Back,
