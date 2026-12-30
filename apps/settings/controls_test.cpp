@@ -4189,6 +4189,123 @@ void sidebar() {
         "a narrow window shows it narrower and keeps the width");
 }
 
+// A name edited where it is shown: a field over it with the name but its extension selected, taken
+// by Enter or leaving it, left alone by Escape, and kept with the reason when it is refused, in
+// each view.
+void editingNames() {
+  namespace files = ui::files;
+  std::vector<files::Entry> entries{{"folder.d", true, 0, 0, 0, "Folder"},
+                                    {"notes.txt", false, 5, 0, 0, "Text"},
+                                    {"taken.txt", false, 5, 0, 0, "Text"}};
+  files::Browser *self = nullptr;
+  std::vector<std::pair<std::string, std::string>> renamed;
+  files::Browser browser(
+      {.load =
+           [&](const std::string &path, uint64_t request) {
+             auto listed = path == "/Home" ? entries : std::vector<files::Entry>{};
+             self->listed(request, {files::Listing::Status::Listed, std::move(listed)});
+           },
+       .outline = true,
+       .multiple = true,
+       .renamed =
+           [&](const std::string &path, const std::string &name) {
+             if (name == "taken.txt") {
+               return std::string("taken.txt already exists.");
+             }
+             renamed.emplace_back(path, name);
+             return std::string();
+           }});
+  self = &browser;
+  ui::Lifetime owner;
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return 6.0f * static_cast<float>(text.size()); });
+  auto lay = [&] {
+    check(tree.update(browser.view("browser", owner)), "a name edited declares");
+    tree.layout(600, 300, 0);
+  };
+  using Names = std::vector<std::pair<std::string, std::string>>;
+  browser.go("/Home");
+  for (auto view : {files::View::Details, files::View::Icons, files::View::Columns}) {
+    browser.viewAs(view);
+    lay();
+    auto table = std::string(browser.keyboard());
+    auto field = table + "/name";
+    auto focus = [&] { return ui::names(tree.focus(), field); };
+    tree.focusOn(tree.find(table)->id);
+    browser.selectPath("/Home/notes.txt");
+    browser.edit("/Home/notes.txt");
+    lay();
+    const auto *shown = tree.find(field);
+    auto row = ui::TableGeometry::of(*tree.find(table)).row(1);
+    check(shown && focus() && shown->bounds.width > 40 && shown->bounds.x >= row.x &&
+              shown->bounds.y > row.y - 4 &&
+              shown->bounds.y + shown->bounds.height < row.y + row.height + 4,
+          "a field is over the name, with the keyboard");
+    tree.key(ui::Key::Down);
+    check(focus() && browser.selection()->name == "notes.txt", "whose keys move no selection");
+    tree.text("diary");
+    tree.key(ui::Key::Enter);
+    lay();
+    check(renamed == Names{{"/Home/notes.txt", "diary.txt"}} && !browser.editing() &&
+              !tree.find(field) && ui::names(tree.focus(), table),
+          "typing replaces all but the extension, and Enter gives the name and the keyboard back");
+
+    browser.edit("/Home/folder.d");
+    lay();
+    tree.text("other");
+    tree.key(ui::Key::Escape);
+    lay();
+    check(renamed.size() == 1 && !browser.editing() && ui::names(tree.focus(), table),
+          "Escape leaves the name");
+    browser.edit("/Home/folder.d");
+    lay();
+    tree.text("set");
+    browser.refresh();
+    lay();
+    check(focus(), "listing the folder again leaves what is typed");
+    const auto bounds = tree.find(table)->bounds;
+    click(tree, bounds.x + 10, bounds.y + bounds.height - 30);
+    lay();
+    check(renamed.size() == 2 && renamed.back().second == "set" && !browser.editing(),
+          "a folder's name is replaced whole, and leaving the field gives it");
+
+    tree.focusOn(tree.find(table)->id);
+    browser.edit("/Home/notes.txt");
+    lay();
+    tree.text("taken");
+    tree.key(ui::Key::Enter);
+    lay();
+    check(renamed.size() == 2 && browser.editing() && focus(),
+          "a name refused stays to be changed");
+    click(tree, bounds.x + 10, bounds.y + bounds.height - 30);
+    lay();
+    check(!browser.editing() && browser.status() == "taken.txt already exists.",
+          "and once left, the status line says why");
+    browser.edit("/Home/notes.txt");
+    lay();
+    tree.key(ui::Key::Enter);
+    check(renamed.size() == 2 && !browser.editing(), "the same name changes nothing");
+
+    // One not listed yet, as a folder just made is not.
+    browser.edit("/Home/New Folder");
+    lay();
+    check(browser.editing() && !tree.find(field), "a name is edited once it is shown");
+    entries.push_back({"New Folder", true, 0, 0, 0, "Folder"});
+    browser.refresh();
+    lay();
+    check(tree.find(field) && focus(), "which gives it the keyboard");
+    entries.pop_back();
+    browser.refresh();
+    lay();
+    check(!browser.editing() && !tree.find(field), "and no longer once it has gone");
+    browser.edit("/Home/notes.txt");
+    browser.go("/Elsewhere");
+    check(!browser.editing(), "or another folder is shown");
+    browser.go("/Home");
+    renamed.clear();
+  }
+}
+
 // Files' Trash: what is in it, sorted, put back or deleted by the rows selected, and measured.
 void trashView() {
   using desktop::files::TrashView;
@@ -6703,6 +6820,7 @@ int tests(const char *output) {
   tableDrags();
   tablePlaces();
   sidebar();
+  editingNames();
   trashView();
   tableSelections();
   browsing();

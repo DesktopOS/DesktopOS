@@ -41,6 +41,11 @@ constexpr float kTileLine = 16;
 constexpr size_t kTileLines = 2;
 constexpr float kTileMargin = 3;
 
+// How far a field's text is from its edge, so one in place of a name (Table::edit) has its text
+// where the name's was, and how far what refused it is beneath it.
+constexpr float kFieldText = 4;
+constexpr float kRefusedGap = 2;
+
 // How long after a letter the next one adds to what typing looks for, rather than starting again.
 constexpr auto kTypeahead = std::chrono::milliseconds(1000);
 
@@ -202,6 +207,11 @@ public:
   const Table &table() const { return table_; }
 
   Role role() const override { return Role::Table; }
+
+  // Only the field in place of a name.
+  bool accepts(const Element &child) const override {
+    return table_.edit && child.role() == Role::TextField;
+  }
   bool enabled(const Element &e) const override { return e.enabled && table_.selected.valid(); }
 
   // At least one column, each with its own key, and a way to make rows when there are any.
@@ -232,8 +242,17 @@ public:
   // shown or hidden above it, leaves the rows where they are.
   void updated(Tree &tree, Node &node, const Element &previous) const override {
     auto &state = *stateOf<TableState>(node);
+    const auto &before = static_cast<const TableControl &>(*previous.control).table_;
+    // The keyboard goes to a field that appears in place of a name, with its row in view, and comes
+    // back once it goes, unless a person has moved it elsewhere.
+    if (table_.edit && !before.edit && !node.children.empty()) {
+      state.reveal = true;
+      tree.focusOn(node.children.front().id);
+    } else if (!table_.edit && before.edit && tree.focus().empty()) {
+      tree.focusOn(node.id);
+    }
     // Rows shown as tiles, or tiles as rows, are laid out anew around the selected one.
-    if (static_cast<const TableControl &>(*previous.control).table_.tiles != table_.tiles) {
+    if (before.tiles != table_.tiles) {
       state.offset = 0;
       state.reveal = true;
       state.typed.clear();
@@ -304,16 +323,27 @@ public:
     return {widest, 240};
   }
 
-  void arranged(Tree &tree, Node &node) const override {
+  void arrange(Tree &tree, Node &node) const override {
     auto &state = *stateOf<TableState>(node);
     state.growth = tree.textGrowth();
     auto geometry = geometryOf(node, state.offset);
     state.offset = geometry.offset;
     if (std::exchange(state.reveal, false)) {
-      if (auto selected = table_.selected.get(); selected && *selected < table_.count) {
-        show(state, geometry, *selected);
+      auto wanted = table_.edit ? std::optional(table_.edit->row) : table_.selected.get();
+      if (wanted && *wanted < table_.count) {
+        show(state, geometry, *wanted);
       }
     }
+    if (!table_.edit || node.children.empty()) {
+      return;
+    }
+    auto &field = node.children.front();
+    Rect at;
+    if (table_.edit->row < table_.count) {
+      auto now = geometryOf(node, state.offset);
+      at = fieldAt(now, table_.edit->row, tree.preferred(field, now.body.width).height);
+    }
+    tree.place(field, at, within(node.clip, geometry.body));
   }
 
   // A cell whose text is cut off, by its column's edge or the rows' right edge, shows it whole in
@@ -387,6 +417,7 @@ public:
       paintHeader(p, state, geometry, shown, pointed);
     }
     paintRows(p, state, geometry, shown, heldRow(tree, node, state, geometry));
+    paintField(p, tree, node, geometry);
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
     // The rule goes over what is inside it, which starts a unit in: at a fractional scale that
     // unit and the rule's whole device pixels round differently, and a selected row would cover
@@ -717,7 +748,17 @@ public:
   // shows the rows beneath the selected one, or moves into them when they are shown, and Left hides
   // them, or moves out to the row it is beneath. Among tiles, Up, Down and the page keys keep to
   // the tile's column, and Left and Right move by a tile.
+  //
+  // While a name is edited, what the field has no use for goes nowhere else, but Escape, which ends
+  // that.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (table_.edit) {
+      if (press.key == Key::Escape) {
+        auto canceled = table_.edit->canceled;
+        canceled.invoke();
+      }
+      return true;
+    }
     if (press.control || table_.count == 0) {
       return false;
     }
@@ -1385,6 +1426,62 @@ private:
     return x;
   }
 
+  // Where the field in place of row `index`'s name goes, `tall` as it is: over the name to the end
+  // of its cell, or the width of its tile, and below the header.
+  Rect fieldAt(const TableGeometry &geometry, size_t index, float tall) const {
+    auto r = geometry.row(index);
+    if (table_.tiles) {
+      float top = r.y + kTileTop + TableGeometry::kTilePicture + kTileGap;
+      float line = kTileLine + (r.height - TableGeometry::kTileHeight) / kTileLines;
+      return {r.x + kTileMargin, top - std::floor((tall - line) / 2), r.width - 2 * kTileMargin,
+              tall};
+    }
+    if (geometry.columns.empty()) {
+      return {};
+    }
+    auto row = table_.row(index);
+    auto cell = cellOf(geometry, r, 0, row);
+    float left = textLeft(geometry, index, 0, row) - kFieldText;
+    float top = r.y - std::floor((tall - r.height) / 2);
+    return {left, r.y >= geometry.body.y ? std::max(top, geometry.body.y) : top,
+            std::max(0.0f, cell.x + cell.width - left), tall};
+  }
+
+  // That field, and beneath it, or above it where there is no room, why what was typed was refused.
+  void paintField(Painter &p, const Tree &tree, const Node &node,
+                  const TableGeometry &geometry) const {
+    if (!table_.edit || node.children.empty()) {
+      return;
+    }
+    const auto &field = node.children.front();
+    p.node(tree, field);
+    const auto &why = table_.edit->refused;
+    const auto &body = geometry.body;
+    if (why.empty() || body.width <= 0) {
+      return;
+    }
+    SkAutoCanvasRestore clipped(&p.canvas, true);
+    p.canvas.clipRect(SkRect::MakeXYWH(body.x, body.y, body.width, body.height));
+    float width = std::min(std::ceil(p.width(why)) + 2 * kInset, body.width);
+    float height = 18 + tree.textGrowth();
+    float below = field.bounds.y + field.bounds.height + kRefusedGap;
+    Rect said{std::clamp(field.bounds.x, body.x, body.x + body.width - width),
+              below + height <= body.y + body.height ? below
+                                                     : field.bounds.y - kRefusedGap - height,
+              width, height};
+    p.box(said, p.colors.face);
+    p.ring(said, p.colors.shadow, p.colors.shadow);
+    p.canvas.clipRect(SkRect::MakeXYWH(said.x, said.y, said.width, said.height));
+    p.text(why, said.x + kInset, said.y, said.height, p.colors.text);
+  }
+
+  // The part of `a` in `b`.
+  static Rect within(Rect a, Rect b) {
+    float left = std::max(a.x, b.x), top = std::max(a.y, b.y);
+    return {left, top, std::max(0.0f, std::min(a.x + a.width, b.x + b.width) - left),
+            std::max(0.0f, std::min(a.y + a.height, b.y + b.height) - top)};
+  }
+
   // The row a press holds and its release would open, while the pointer is still on it.
   static std::optional<size_t> heldRow(const Tree &tree, const Node &node, const TableState &state,
                                        const TableGeometry &geometry) {
@@ -1403,8 +1500,8 @@ private:
 
   // A tile: the row's picture, and its first cell's text centered beneath on up to two lines. One
   // that is selected is tinted as a row is, with its name on the selection.
-  void paintTile(Painter &p, Rect tile, const TableRow &row, const Shown &shown,
-                 Marked marked) const {
+  void paintTile(Painter &p, Rect tile, const TableRow &row, const Shown &shown, Marked marked,
+                 bool edited) const {
     const auto &colors = p.colors;
     if (marked.chosen) {
       p.box(inset(tile, kTileMargin),
@@ -1428,7 +1525,7 @@ private:
         p.picture(*small, {0, 0, kPicture, kPicture}, ink);
       }
     }
-    if (row.cells.empty()) {
+    if (row.cells.empty() || edited) {
       return;
     }
     auto name = tileName(row.cells.front(), tile.width - 2 * kTileInset,
@@ -1508,8 +1605,10 @@ private:
       bool chosen = selected == index || selection.contains(index) || target;
       bool focused = (shown.focused && !another) || target;
       bool current = focused && !target && selected == index;
+      // The name a field is in place of is not drawn behind it.
+      bool edited = table_.edit && table_.edit->row == index;
       if (table_.tiles) {
-        paintTile(p, r, row, shown, {chosen, focused, current});
+        paintTile(p, r, row, shown, {chosen, focused, current}, edited);
         continue;
       }
       if (chosen) {
@@ -1555,6 +1654,9 @@ private:
             p.picture(*picture, {x, top, kPicture, kPicture},
                       shown.available ? colors.text : colors.grayText);
           }
+        }
+        if (c == 0 && edited) {
+          continue;
         }
         x = textLeft(geometry, index, c, row);
         const auto text = c < row.cells.size() ? std::string_view(row.cells[c]) : "";
@@ -1664,6 +1766,9 @@ TableGeometry TableGeometry::of(const Node &table) {
 Element table(std::string key, Table table, Action opened) {
   Element result;
   result.key = std::move(key);
+  if (table.edit) {
+    result.children.push_back(table.edit->field);
+  }
   result.control = std::make_shared<const TableControl>(std::move(table));
   result.action = std::move(opened);
   return result;

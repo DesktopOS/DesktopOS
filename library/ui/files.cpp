@@ -39,6 +39,13 @@ std::string trimmed(std::string_view text) {
   return std::string(text.substr(first, text.find_last_not_of(' ') - first + 1));
 }
 
+// Where a name's extension begins, which editing it leaves unselected: its last dot, unless that
+// begins the name, and the end for a folder.
+size_t extensionAt(std::string_view name, bool folder) {
+  auto dot = name.rfind('.');
+  return folder || dot == std::string_view::npos || dot == 0 ? name.size() : dot;
+}
+
 // A path's components, without the slashes.
 std::vector<std::string_view> components(std::string_view path) {
   std::vector<std::string_view> result;
@@ -388,6 +395,7 @@ void Browser::viewAs(View view) {
   if (view == view_) {
     return;
   }
+  editing_.reset();
   // What was selected beneath a folder opened in the outline leaves that folder selected.
   auto shownIn = [this](std::string path) {
     while (beneath(path, folder_) && parent(path) != folder_) {
@@ -555,6 +563,9 @@ void Browser::request(std::string path, std::string select, bool visit, bool ref
   pendingGone_ = false;
   pendingRefresh_ = refresh;
   pendingVisit_ = visit;
+  if (visit) {
+    editing_.reset();
+  }
   if (options_.load) {
     options_.load(pendingPath_, pending_);
   }
@@ -701,6 +712,7 @@ void Browser::load(size_t index) {
     if (listing != opened_.end() && listing->second.entries) {
       add(pane, *listing->second.entries, pane.folder, 0);
     }
+    followEdit();
     return;
   }
   const auto *selected = selection();
@@ -714,6 +726,7 @@ void Browser::load(size_t index) {
     current = keep.front();
   }
   selectPaths(keep, current);
+  followEdit();
 }
 
 // The pane for the folder shown, after one for each folder it is within among columns, where one
@@ -862,6 +875,80 @@ void Browser::chose(size_t index) {
 void Browser::face(size_t index) {
   faced_ = index;
   ++faces_;
+}
+
+void Browser::edit(std::string path) {
+  auto name = leaf(path);
+  editing_ = std::unique_ptr<Editing>(new Editing{std::move(path), State(std::move(name))});
+  message_.clear();
+  followEdit();
+}
+
+void Browser::followEdit() {
+  if (!editing_) {
+    return;
+  }
+  bool shown = std::ranges::any_of(panes_, [this](const auto &pane) {
+    return std::ranges::find(pane->shown, editing_->path, &Item::path) != pane->shown.end();
+  });
+  if (!shown && editing_->shown) {
+    editing_.reset();
+  } else {
+    editing_->shown = shown;
+  }
+}
+
+// Gives the owner what was typed, unless that changes nothing, and answers why it was refused.
+std::string Browser::offerEdit() {
+  auto typed = trimmed(editing_->name.get());
+  return typed == leaf(editing_->path) || !options_.renamed
+             ? std::string()
+             : options_.renamed(editing_->path, typed);
+}
+
+void Browser::acceptEdit() {
+  if (!editing_) {
+    return;
+  }
+  auto why = offerEdit();
+  if (why.empty()) {
+    editing_.reset();
+    return;
+  }
+  editing_->refused = editing_->name.get();
+  editing_->why = std::move(why);
+}
+
+void Browser::finishEdit() {
+  if (!editing_) {
+    return;
+  }
+  auto why = trimmed(editing_->name.get()).empty() ? std::string() : offerEdit();
+  editing_.reset();
+  if (!why.empty()) {
+    message_ = std::move(why);
+  }
+}
+
+std::optional<TableEdit> Browser::editIn(const Pane &pane, const Lifetime &owner) {
+  if (!editing_) {
+    return std::nullopt;
+  }
+  auto item = std::ranges::find(pane.shown, editing_->path, &Item::path);
+  if (item == pane.shown.end()) {
+    return std::nullopt;
+  }
+  FieldOptions options{.compact = true};
+  options.selected = {0, extensionAt(item->name, item->folder)};
+  options.finished = {owner.token(), [this] { finishEdit(); }};
+  TableEdit edit;
+  edit.row = static_cast<size_t>(item - pane.shown.begin());
+  edit.field = field("name", "Name", editing_->name.bind(), std::move(options));
+  edit.field.action = {owner.token(), [this] { acceptEdit(); }};
+  // What was refused is said until it is changed.
+  edit.refused = editing_->name.get() == editing_->refused ? editing_->why : std::string();
+  edit.canceled = {owner.token(), [this] { editing_.reset(); }};
+  return edit;
 }
 
 void Browser::reveal(std::string path) {
@@ -1266,6 +1353,7 @@ Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner)
     table.selection = pane.selection.bind();
   }
   table.contents = pane.folder;
+  table.edit = editIn(pane, owner);
   table.disclose = [this, at](size_t row, bool open) {
     if (const auto *pane = at(); pane && row < pane->shown.size()) {
       auto path = pane->shown[row].path;
@@ -1399,7 +1487,8 @@ FileDialog::FileDialog(Options options)
                 .menu = [this] { return contextMenu(); },
                 .resized = options_.resized,
                 .drag = options_.drag,
-                .dropped = options_.dropped}),
+                .dropped = options_.dropped,
+                .renamed = options_.renamed}),
       preview_(options_.preview) {}
 
 void FileDialog::show(Request request) {

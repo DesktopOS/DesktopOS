@@ -610,6 +610,16 @@ struct TableDrop {
 // by column key, in logical units.
 using TableWidths = std::map<std::string, float, std::less<>>;
 
+// A text field in place of a row's first cell, as renaming a file where it is shown has. It gets
+// the keyboard as it appears, with its row scrolled into view, and the table gets it back once it
+// goes.
+struct TableEdit {
+  size_t row = 0;
+  Element field;       // ui::field, compact
+  std::string refused; // why what was typed cannot be the name, shown beneath it, or empty
+  Action canceled;     // Escape in it
+};
+
 // What a table shows: its columns, its rows, made on demand by `row` as they come into view, and
 // the bindings it shares with the application. See library/ui/README.md#tables.
 struct Table {
@@ -670,6 +680,9 @@ struct Table {
   // changes the rows, and the table only asks. It runs only while `selected` is live.
   bool outline = false;
   std::function<void(size_t index, bool open)> disclose;
+
+  // The field one row has in place of its first cell, while it is edited.
+  std::optional<TableEdit> edit;
 
   // Runs after input changes the selection, after a header press changes the sort, and after a
   // divider drag that changed a width ends.

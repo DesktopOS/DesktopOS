@@ -214,6 +214,11 @@ public:
     // library/ui/files.md#dragging-and-dropping.
     std::function<void(FileList files, std::string folder)> dropped;
 
+    // Another name was typed for the entry at `path`, whose name edit() has a field in place of.
+    // Answers why it is refused, a sentence shown beneath the field, or nothing once it is taken
+    // up. Without it no name is edited.
+    std::function<std::string(const std::string &path, const std::string &name)> renamed;
+
     // How names sort and sizes and times are written: en-US by default. An owner following the
     // region settings gives it theirs, and conventions() gives it a change.
     locale::Locale locale;
@@ -296,6 +301,16 @@ public:
   // renamed is once its folder is listed again: at once if it is shown already. Showing another
   // folder forgets it.
   void reveal(std::string path);
+
+  // Has a field in place of the name of the entry at `path`, now or once it is listed, holding the
+  // name with all but its extension selected. Enter, or the keyboard going elsewhere, gives what
+  // was typed to Options::renamed, unless it is the name already; Escape, showing another folder or
+  // view, and the entry going leave the name as it is.
+  void edit(std::string path);
+  bool editing() const { return editing_ != nullptr; }
+  // Ends that as the keyboard going elsewhere does: a name that is refused is left as it was, and
+  // the status line says why.
+  void finishEdit();
   // The entry with this name in the folder, shown or not: spelled so, or else ignoring case, as
   // volumes compare names.
   const Entry *find(std::string_view name) const;
@@ -445,6 +460,22 @@ private:
   Filter filter_;
   std::string message_, activity_;
   std::set<std::string> dimmed_;
+  // The name being edited: whose, what is typed, whether the entry has been shown since, and what
+  // was refused and why.
+  struct Editing {
+    std::string path;
+    State<std::string> name;
+    bool shown = false;
+    std::string refused, why;
+  };
+  std::unique_ptr<Editing> editing_;
+  // Enter in the field: a name refused stays, with why.
+  void acceptEdit();
+  std::string offerEdit();
+  // Ends it once the entry has gone.
+  void followEdit();
+  std::optional<TableEdit> editIn(const Pane &pane, const Lifetime &owner);
+
   std::string revealing_; // the path reveal() waits to select
 
   // The folders opened in the outline, or the column view's other than the one shown, by path: the

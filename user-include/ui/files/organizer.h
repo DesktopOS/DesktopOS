@@ -34,11 +34,11 @@ namespace desktop::ui::files {
 
 // Puts a browser's selected entries on the window's clipboard, pastes what the clipboard holds,
 // moves or copies files dropped on the browser, moves the selection to the Trash or deletes it for
-// good once a person agrees, renames an entry and makes a folder with the name a person gives, and
-// undoes and redoes these, saying in the browser's status line what it is doing, and in a notice
-// and the window's status how far it has come and what failed. It offers these as commands and as
-// context menu items, and declares the questions they ask. Everything belongs to the executor's
-// thread; stop it before the host drains.
+// good once a person agrees, renames an entry and makes a folder, whose names the browser edits,
+// and undoes and redoes these, saying in the browser's status line what it is doing, and in a
+// notice and the window's status how far it has come and what failed. It offers these as commands
+// and as context menu items, and declares the questions they ask. Everything belongs to the
+// executor's thread; stop it before the host drains.
 class Export Organizer {
 public:
   // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. `status`
@@ -73,12 +73,9 @@ public:
   // a selection, Paste and New Folder go into the folder shown.
   std::vector<Element> menu(const Commands &commands);
 
-  // The question deleting for good, undoing, pasting where names are taken or mayClose asks, or the
-  // name New Folder and Rename ask for: a dialog to declare over the browser's window while
-  // asking().
-  bool asking() const {
-    return close_ || !deleting_.empty() || naming_ != Naming::None || !clashing_.empty();
-  }
+  // The question deleting for good, undoing, pasting where names are taken or mayClose asks: a
+  // dialog to declare over the browser's window while asking().
+  bool asking() const { return close_ || !deleting_.empty() || !clashing_.empty(); }
   Popup question();
 
   // What has failed, until it is closed, and once a paste or delete has run for a couple of
@@ -111,16 +108,16 @@ public:
   // again. Asks first when that deletes files for good, where there is no Trash. The window
   // remembers its own requests alone, while it is open.
   void undo(bool again = false);
-  // Asks for the name of a folder to make in pasteFolder(), offering "New Folder", or "New Folder
-  // 2" and so on where that is taken, and selects it once made.
+  // Makes a folder in pasteFolder(), named "New Folder", or "New Folder 2" and so on where that is
+  // taken, and then has the browser edit its name.
   void newFolder();
-  // Asks for another name for the one entry selected, offering its name with all but the extension
-  // selected, and selects it once renamed.
+  // Has the browser edit the name of the one entry selected.
   void rename();
-  // Takes the name the question has, as its Create or Rename button does: refuses one that is
-  // empty, holds a slash, is "." or "..", or that something else in the folder has already,
-  // ignoring case as volumes do, with why in the question.
-  void name();
+  // Gives the entry at `path` the name typed in place of its own, as Browser::Options::renamed
+  // asks, and selects it once renamed. Answers why the name is refused: it is empty, holds a slash,
+  // is "." or "..", or is one something else in the folder has already, ignoring case as volumes
+  // do.
+  std::string rename(const std::string &path, const std::string &name);
 
   // Whether the window may close now. While a paste or delete is under way it may not, and this
   // asks whether to stop it instead, running `close` once a person agrees. The question goes away
@@ -135,9 +132,6 @@ public:
   base::Async<bool> finish();
 
 private:
-  // What a question about a name is for: none, a folder to make, or an entry to rename.
-  enum class Naming : uint8_t { None, Folder, Rename };
-
   base::Async<bool> writeClipboard(FileList files);
   base::Async<bool> readHeld();
   base::Async<bool> pasteInto(std::string folder);
@@ -177,7 +171,6 @@ private:
   void removeAsked();
   Popup clashQuestion();
   Popup deletingQuestion();
-  Popup namingQuestion();
   Popup closingQuestion();
   // A paste or delete was asked for, or ended.
   void began(std::string title, std::string finished, std::shared_ptr<Operations::Job> job);
@@ -249,12 +242,5 @@ private:
   std::optional<Past> undoing_;
   bool redoing_ = false;
   TrashPlaces undoPlaces_;
-  // What a question about a name is for, the folder a new one goes in or the path renamed, the
-  // name typed, what of it the field starts with selected, and why it was not taken.
-  Naming naming_ = Naming::None;
-  std::string namingAt_;
-  State<std::string> name_{std::string()};
-  FieldOptions::Selected nameSelected_;
-  std::string nameRefused_;
 };
 } // namespace desktop::ui::files

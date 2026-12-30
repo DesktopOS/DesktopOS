@@ -49,44 +49,46 @@ class Files {
 public:
   Files(base::Executor &executor, std::string start, bool smoke)
       : executor_(executor), start_(std::move(start)), smoke_(smoke),
-        browser_({.load =
-                      [this](std::string path, uint64_t request) {
-                        ui::files::load(executor_, host, browser_, lifetime_, std::move(path),
-                                        request);
-                      },
-                  .opened = [this](const ui::files::Item &item) { openFile(item.path); },
-                  .selected =
-                      [this] {
-                        titled();
-                        preview_.follow(browser_.selection());
-                      },
-                  .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
-                  .outline = true,
-                  .multiple = true,
-                  .outlined = [this] { folders_.outline(browser_); },
-                  .menu = [this] { return contextMenu(); },
-                  .resized =
-                      [this] {
-                        if (browser_.viewAs() == ui::files::View::Columns) {
-                          saveView();
-                        } else {
-                          saveWidths();
-                        }
-                      },
-                  .views = true,
-                  .viewed = [this] { viewed(); },
-                  .sorted = [this] { saveSort(); },
-                  .drag = true,
-                  .dropped =
-                      [this](ui::files::FileList files, std::string folder) {
-                        organizer_.transfer(std::move(files), std::move(folder));
-                      },
-                  .icon =
-                      [this](const ui::files::Item &item) {
-                        return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
-                      },
-                  .notice = [this] { return organizer_.notice(); },
-                  .beside = [this] { return sidebar(); }}),
+        browser_(
+            {.load =
+                 [this](std::string path, uint64_t request) {
+                   ui::files::load(executor_, host, browser_, lifetime_, std::move(path), request);
+                 },
+             .opened = [this](const ui::files::Item &item) { openFile(item.path); },
+             .selected =
+                 [this] {
+                   titled();
+                   preview_.follow(browser_.selection());
+                 },
+             .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
+             .outline = true,
+             .multiple = true,
+             .outlined = [this] { folders_.outline(browser_); },
+             .menu = [this] { return contextMenu(); },
+             .resized =
+                 [this] {
+                   if (browser_.viewAs() == ui::files::View::Columns) {
+                     saveView();
+                   } else {
+                     saveWidths();
+                   }
+                 },
+             .views = true,
+             .viewed = [this] { viewed(); },
+             .sorted = [this] { saveSort(); },
+             .drag = true,
+             .dropped =
+                 [this](ui::files::FileList files, std::string folder) {
+                   organizer_.transfer(std::move(files), std::move(folder));
+                 },
+             .renamed = [this](const std::string &path,
+                               const std::string &name) { return organizer_.rename(path, name); },
+             .icon =
+                 [this](const ui::files::Item &item) {
+                   return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
+                 },
+             .notice = [this] { return organizer_.notice(); },
+             .beside = [this] { return sidebar(); }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
             hostOptions()),

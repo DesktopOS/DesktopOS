@@ -309,6 +309,13 @@ them, and Left on a row beneath another selects that one. The table only asks; t
 changes the rows it declares. A `dimmed` row has its picture drawn half transparent, as a file cut
 and not yet pasted has.
 
+One row can have a text field in place of its first cell (`Table::edit`), as renaming a file where it
+is shown has: over the text from where it starts to the end of the cell, or the width of a tile. The
+row scrolls into view and the field gets the keyboard as it appears, and the table gets it back once
+the field goes, unless it was moved elsewhere. Keys the field has no use for do nothing, but Escape,
+which runs `TableEdit::canceled`. `TableEdit::refused` is shown beneath the field, or above it where
+there is no room.
+
 A table with a `selection` binding selects more than one row, as Windows' list views do. The
 binding holds every selected row by index, and `selected` is the one the keyboard is on, which is
 among them while any is selected. Control with a press adds a row, or takes away one already

@@ -90,6 +90,9 @@ public:
     bool drag = false;
     std::function<void(FileList files, std::string folder)> dropped;
 
+    // Names are edited where they are shown, as Browser::Options::renamed has it.
+    std::function<std::string(const std::string &path, const std::string &name)> renamed;
+
     // Dragging a divider changed the columns' widths (Browser::columnWidths).
     std::function<void()> resized;
   };

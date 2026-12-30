@@ -317,23 +317,30 @@ a file in it.
 
 ## New folders and renaming
 
-New Folder, on Control+Shift+N and last in the table's context menu, asks in a dialog of the
-window for the name of a folder to make where a paste would go: beside the selection, or in the
-folder shown when nothing is selected. It offers `New Folder`, or `New Folder 2` and so on where
-that is taken, selected so typing replaces it. Rename, on F2 and in the context menu with one entry
-selected, asks for another name for it, offering its name with all but the extension selected, as
-`report` of `report.txt`; a folder's name, and a name whose only dot begins it, is selected whole.
-Each runs only while nothing else is being asked, and Rename and the context menu's items only
-while the table has focus; New Folder runs from the window's menu wherever the focus is.
+New Folder, on Control+Shift+N and last in the table's context menu, makes a folder where a paste
+would go: beside the selection, or in the folder shown when nothing is selected. It is named `New
+Folder`, or `New Folder 2` and so on where that is taken, and its name is then edited where it is
+shown. Rename, on F2 and in the context menu with one entry selected, edits that entry's name the
+same way. Neither runs while something is being asked. Rename and the context menu's items run only
+while the table has focus, and New Folder from the window's menu wherever the focus is.
 
-Create or Rename, which Enter presses, takes the name with spaces and tabs trimmed from its ends,
-and refuses, saying why in the question, one that is empty, holds a slash, is `.` or `..`, or that
-something else in the folder has, comparing names ignoring case as volumes do. Renaming an entry
-to its own name with other capitals changes only them, and to its own name does nothing.
-Either can be [undone](#undo). `Operations` makes the folder or renames the entry on its thread
-(`makeFolder`, `rename`), and
-replaces nothing: a name that something took meanwhile is a [failure](#progress-and-errors). The
-folder made, or the entry renamed, is selected once its folder is listed again (`Browser::reveal`).
+`Browser::edit` puts a [field in place of the name](README.md#tables), in every view, with all but
+the extension selected, as `report` of `report.txt`; a folder's name, and a name whose only dot
+begins it, is selected whole. An entry not listed yet, as a folder just made is not, is edited once
+it is. Enter takes what was typed, and so does the keyboard going elsewhere, as with a press on
+something else. Escape leaves the name as it was, as showing another folder or view does.
+
+The name is taken with spaces and tabs trimmed from its ends. One that is empty, holds a slash, is
+`.` or `..`, or that something else in the folder has, comparing names ignoring case as volumes do,
+is refused, and the field stays with the reason beneath it. Left with such a name, the entry keeps
+its own, and the status line gives the reason. Changing only a name's capitals changes only them. An
+owner answers whether a name is refused (`Browser::Options::renamed`); the organizer does for Files
+and the file dialogs (`Organizer::rename`).
+
+Either can be [undone](#undo), a folder made and then named in two steps. `Operations` makes the
+folder or renames the entry on its thread (`makeFolder`, `rename`), and replaces nothing: a name that
+something took meanwhile is a [failure](#progress-and-errors). The entry renamed is selected once its
+folder is listed again (`Browser::reveal`).
 
 ## Dragging and dropping
 
@@ -840,8 +847,7 @@ a decode another overtakes.
 ## Limitations
 
 - Only the details view has a header to change the sort with; the others keep the one it was given.
-- A name is changed in a dialog rather than in its row. A rubber band dragged over the rows does not
-  select them.
+- A rubber band dragged over the rows does not select them.
 - What was replaced is put back with the capitals the file that replaced it had, where they differ.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
 - A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a

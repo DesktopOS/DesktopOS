@@ -258,10 +258,16 @@ void WindowHost::invalidate() {
   }
   if (running_ && started_) {
     base::TraceScope span(TraceCategory::kUi, "ui rebuild");
+    auto focus = tree_.focus();
     if (options_.commands) {
       options_.commands->refresh();
     }
     apply(view_());
+    // What has the keyboard decides which commands are enabled, and the declaration may have moved
+    // it, as a name being edited does once it goes.
+    if (options_.commands && tree_.focus() != focus) {
+      options_.commands->refresh();
+    }
   }
 }
 

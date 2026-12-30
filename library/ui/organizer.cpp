@@ -46,21 +46,6 @@ const char *nameOf(Choice choice) {
   }
   return "Keep both";
 }
-
-std::string trimmed(std::string_view text) {
-  auto first = text.find_first_not_of(" \t");
-  if (first == std::string_view::npos) {
-    return {};
-  }
-  return std::string(text.substr(first, text.find_last_not_of(" \t") - first + 1));
-}
-
-// Where a name's extension begins, which renaming leaves unselected: its last dot, unless that
-// begins the name, and the end for a folder.
-size_t extensionAt(std::string_view name, bool folder) {
-  auto dot = name.rfind('.');
-  return folder || dot == std::string_view::npos || dot == 0 ? name.size() : dot;
-}
 } // namespace
 
 Organizer::Organizer(base::Executor &executor, WindowHost &host, Browser &browser,
@@ -132,7 +117,7 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .enabled = focused && canPaste_,
                       .run = [this] { paste(pasteFolder()); }});
   commands.push_back({.id = "rename",
-                      .title = "Rename\u2026",
+                      .title = "Rename",
                       .keywords = {"name", "move"},
                       .chord = Chord::parse("F2").value_or(Chord()),
                       .enabled = focused && browser_.selectedItems().size() == 1,
@@ -150,7 +135,7 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .enabled = selected,
                       .run = [this] { remove(true); }});
   commands.push_back({.id = "new-folder",
-                      .title = "New Folder\u2026",
+                      .title = "New Folder",
                       .keywords = {"make", "create", "directory", "mkdir"},
                       .chord = Chord::parse("Ctrl+Shift+N").value_or(Chord()),
                       .enabled = free && !browser_.folder().empty(),
@@ -183,12 +168,12 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
                              act([this, into = item->path] { paste(into); }), canPaste_));
   }
   items.push_back(separator("gap"));
-  items.push_back(menuItem("rename", "Rename\u2026", act([this] { rename(); }), item && !many,
+  items.push_back(menuItem("rename", "Rename", act([this] { rename(); }), item && !many,
                            MenuMark::None, keys("rename")));
   items.push_back(menuItem("delete", "Delete", act([this] { remove(false); }), item != nullptr,
                            MenuMark::None, keys("delete")));
   items.push_back(separator("making"));
-  items.push_back(menuItem("new-folder", "New Folder\u2026", act([this] { newFolder(); }),
+  items.push_back(menuItem("new-folder", "New Folder", act([this] { newFolder(); }),
                            !browser_.folder().empty(), MenuMark::None, keys("new-folder")));
   return items;
 }
@@ -196,9 +181,6 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
 Popup Organizer::question() {
   if (close_) {
     return closingQuestion();
-  }
-  if (naming_ != Naming::None) {
-    return namingQuestion();
   }
   return !deleting_.empty() ? deletingQuestion() : clashQuestion();
 }
@@ -782,73 +764,53 @@ void Organizer::newFolder() {
   for (unsigned attempt = 2; taken(folder, offered); ++attempt) {
     offered = "New Folder " + std::to_string(attempt);
   }
-  naming_ = Naming::Folder;
-  namingAt_ = std::move(folder);
-  nameRefused_.clear();
-  nameSelected_ = {0, offered.size()};
-  name_.set(std::move(offered));
+  browser_.finishEdit();
+  editing_ = "Making " + offered + "...";
+  say();
+  edits_.makeFolder(std::move(folder), std::move(offered), [this](Operations::Result done) {
+    did("New Folder", done.steps);
+    auto made = done.made;
+    this->made(std::move(done));
+    if (!made.empty()) {
+      browser_.edit(made.front());
+      host_.invalidate();
+    }
+  });
 }
 
 void Organizer::rename() {
-  auto selected = browser_.selectedItems();
-  if (selected.size() != 1 || asking()) {
-    return;
+  if (auto selected = browser_.selectedItems(); selected.size() == 1 && !asking()) {
+    browser_.edit(selected.front()->path);
   }
-  const auto &item = *selected.front();
-  naming_ = Naming::Rename;
-  namingAt_ = item.path;
-  nameRefused_.clear();
-  nameSelected_ = {0, extensionAt(item.name, item.folder)};
-  name_.set(item.name);
+}
+
+std::string Organizer::rename(const std::string &path, const std::string &name) {
+  if (name.empty()) {
+    return "Type a name.";
+  }
+  if (name.find('/') != std::string::npos) {
+    return "A name cannot hold a slash.";
+  }
+  if (name == "." || name == "..") {
+    return "A name cannot be . or ..";
+  }
+  auto was = leaf(path);
+  if (taken(parent(path), name, was)) {
+    return name + " already exists.";
+  }
+  editing_ = "Renaming " + was + "...";
+  say();
+  edits_.rename(path, name, [this, was](Operations::Result done) {
+    did("Rename of " + was, done.steps);
+    made(std::move(done));
+  });
+  return {};
 }
 
 bool Organizer::taken(const std::string &folder, std::string_view name,
                       std::string_view except) const {
   const auto *entry = browser_.find(folder, name);
   return entry && !(!except.empty() && filesystem::sameName(entry->name, except));
-}
-
-void Organizer::name() {
-  auto typed = trimmed(name_.get());
-  if (typed.empty()) {
-    nameRefused_ = "Type a name.";
-    return;
-  }
-  if (typed == "." || typed == ".." || typed.find('/') != std::string::npos) {
-    nameRefused_ = typed.find('/') != std::string::npos ? "A name cannot hold a slash."
-                                                        : "A name cannot be . or ..";
-    return;
-  }
-  if (naming_ == Naming::Folder) {
-    if (taken(namingAt_, typed)) {
-      nameRefused_ = typed + " already exists.";
-      return;
-    }
-    naming_ = Naming::None;
-    editing_ = "Making " + typed + "...";
-    say();
-    edits_.makeFolder(namingAt_, typed, [this](Operations::Result done) {
-      did("New Folder", done.steps);
-      made(done);
-    });
-    return;
-  }
-  auto path = namingAt_;
-  if (typed == leaf(path)) {
-    naming_ = Naming::None;
-    return;
-  }
-  if (taken(parent(path), typed, leaf(path))) {
-    nameRefused_ = typed + " already exists.";
-    return;
-  }
-  naming_ = Naming::None;
-  editing_ = "Renaming " + leaf(path) + "...";
-  say();
-  edits_.rename(path, typed, [this, was = leaf(path)](Operations::Result done) {
-    did("Rename of " + was, done.steps);
-    made(done);
-  });
 }
 
 void Organizer::made(Operations::Result done) {
@@ -860,26 +822,6 @@ void Organizer::made(Operations::Result done) {
   }
   browser_.refresh();
   host_.invalidate();
-}
-
-Popup Organizer::namingQuestion() {
-  bool folder = naming_ == Naming::Folder;
-  auto cancel = Action{owner_.token(), [this] { naming_ = Naming::None; }};
-  auto typed = field("name", "", name_.bind(), {.compact = true, .selected = nameSelected_});
-  auto why = label("why", nameRefused_, LabelStyle::Secondary);
-  auto buttons = row("answer", {spacer("gap"),
-                                defaultButton("accept", folder ? "Create" : "Rename",
-                                              {owner_.token(), [this] { name(); }}),
-                                button("keep", "Cancel", cancel)});
-  auto names =
-      grid("names", {labelled("name-row", label("name-label", "Name:"), {std::move(typed)})});
-  auto content = column("naming", {std::move(names), std::move(why), std::move(buttons)});
-  auto result = dialog(folder ? "new-folder" : "rename", folder ? "New Folder" : "Rename",
-                       std::move(content), 360, 88, cancel);
-  result.focus = true;
-  result.escape = true;
-  result.focusOn = "name";
-  return result;
 }
 
 void Organizer::removeAsked() {
