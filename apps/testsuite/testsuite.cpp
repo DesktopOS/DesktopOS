@@ -25536,16 +25536,17 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   co_return;
 }
 
-// <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on (see
-// external/libcxx-user/meson.build). useWritableFiles checks the filesystem RPC and useToybox the
-// POSIX calls; this checks the standard library over them.
-//
-// The two missing operations are checked rather than skipped. Links are ENOSYS because Directory in
-// services/filesystem.capnp has no operation that makes one, so this test fails once one is added.
+static desktop::base::Task learnTrash(desktop::base::Executor &executor,
+                                      desktop::ui::files::TrashPlaces &places) {
+  places = co_await desktop::ui::files::trashPlaces(executor);
+  executor.stop();
+}
+
 // A file manager's copying, moving, deleting, renaming and making folders, on the thread
-// ui::files::Operations keeps: copy names for names taken, a cut into its own folder left alone, a
-// folder refused within itself, names taken refused rather than replaced, a name's case changed,
-// what cannot be copied left out and said, progress, canceling, and results back on the executor's
+// ui::files::Operations keeps: copy names for names taken unless something else is chosen, folders
+// merged, a cut into its own folder left alone, a folder refused within itself, names taken refused
+// rather than replaced, a name's case changed, the Trash, undoing and redoing each of these, what
+// cannot be copied left out and said, progress, canceling, and results back on the executor's
 // thread.
 static int useFileOperations() {
   namespace fs = std::filesystem;
@@ -25591,7 +25592,7 @@ static int useFileOperations() {
   };
   auto paste = [&](bool cut, std::vector<std::string> paths, std::string folder) {
     return wait([&](files::Operations::Done done) {
-      operations.paste({cut, std::move(paths)}, std::move(folder), std::move(done));
+      operations.paste({cut, std::move(paths)}, std::move(folder), {}, {}, std::move(done));
     });
   };
 
@@ -25655,10 +25656,152 @@ static int useFileOperations() {
     }
   }
 
+  // Volumes that keep a Trash, and then one of the test's own on the volume the test data is on.
+  files::TrashPlaces places;
+  executor.spawn(learnTrash(executor, places));
+  executor.run();
+  auto holds = [&](std::string_view volume) {
+    return std::ranges::find(places, volume, &files::TrashPlace::volume) != places.end();
+  };
+  check(holds("/User") && !holds("/Desktop") && !holds("/tmp"),
+        "the volumes with a Trash are not those that can keep one");
+  std::erase_if(places, [](const files::TrashPlace &place) { return place.volume != "/User"; });
+  if (!check(places.size() == 1, "the user volume has no Trash")) {
+    return failures;
+  }
+  places.front().folder = root + "/.Trash";
+  using Kind = files::Step::Kind;
+  auto undo = [&](const files::Operations::Result &result) {
+    return wait([&](files::Operations::Done done) {
+      operations.undo(result.steps, places, std::move(done));
+    });
+  };
+  auto inTrash = [&] {
+    std::vector<files::Trashed> found;
+    operations.trashed(places, [&](std::vector<files::Trashed> items) {
+      found = std::move(items);
+      executor.stop();
+    });
+    executor.run();
+    return found;
+  };
+  auto untrashable = [&](std::vector<std::string> paths, bool undoing) {
+    std::vector<std::string> found;
+    operations.untrashable(std::move(paths), places, undoing, [&](std::vector<std::string> lost) {
+      found = std::move(lost);
+      executor.stop();
+    });
+    executor.run();
+    return found;
+  };
+
+  auto unmade = undo(made);
+  auto remade = undo(unmade);
+  check(unmade.ok() && unmade.steps.size() == 1 && unmade.steps.front().kind == Kind::Emptied &&
+            remade.ok() && fs::is_directory(root + "/destination/New Folder"),
+        "making a folder was not undone and done again");
+  auto uncased = undo(cased);
+  auto unnamed = undo(renamed);
+  check(uncased.ok() && unnamed.ok() && read(root + "/destination/file copy.txt") == "file" &&
+            !fs::exists(root + "/destination/notes.txt"),
+        "renaming was not undone");
+  auto unmoved = undo(moved);
+  check(unmoved.ok() && read(root + "/file.txt") == "file" &&
+            !fs::exists(root + "/destination/file copy.txt"),
+        "a move was not undone");
+  auto movedAgain = undo(unmoved);
+  check(movedAgain.ok() && !fs::exists(root + "/file.txt") &&
+            read(root + "/destination/file copy.txt") == "file" && undo(movedAgain).ok(),
+        "a move was not done again");
+
+  check(untrashable({root + "/file.txt", root, "/tmp", "/User", root + "/destination"}, false) ==
+            std::vector<std::string>{root, "/tmp", "/User"},
+        "what the Trash cannot take was not told from what it can");
+  auto trash = [&](std::vector<std::string> paths) {
+    return wait([&](files::Operations::Done done) {
+      operations.trash(std::move(paths), places, std::move(done));
+    });
+  };
+  auto binned = trash({root + "/folder", root + "/file.txt"});
+  auto kept = inTrash();
+  check(binned.ok() && !fs::exists(root + "/folder") && !fs::exists(root + "/file.txt") &&
+            kept.size() == 2 && kept[0].from == root + "/folder" && kept[0].folder &&
+            kept[1].from == root + "/file.txt" && kept[1].size == 4 && kept[1].deleted != 0 &&
+            read(kept[1].held) == "file" &&
+            untrashable({kept[1].held, root + "/.Trash"}, false).size() == 2,
+        "deleting did not keep what it deleted in the Trash with where it was");
+  write(root + "/file.txt", "newer");
+  auto half = undo(binned);
+  check(!half.ok() && half.steps.size() == 1 && read(root + "/file.txt") == "newer" &&
+            read(root + "/folder/inner/deep.txt") == "deep" && inTrash().size() == 1,
+        "putting back replaced a file, or stopped at it");
+  fs::remove(root + "/file.txt", error);
+  check(undo(binned).steps.size() == 1 && read(root + "/file.txt") == "file" &&
+            !fs::exists(root + "/.Trash"),
+        "a Trash holding nothing was not cleared away");
+
+  // Names taken, in a folder merged with one.
+  fs::create_directories(root + "/new/set/sub", error);
+  fs::create_directories(root + "/old/set/sub", error);
+  for (const char *name : {"replaced", "kept", "skipped"}) {
+    write(root + "/new/set/sub/" + name + ".txt", "new");
+    write(root + "/old/set/sub/" + name + ".txt", "old");
+  }
+  write(root + "/new/set/added.txt", "new");
+  std::vector<files::Clash> clashes;
+  operations.clashes({true, {root + "/new/set"}}, root + "/old", places,
+                     [&](std::vector<files::Clash> found) {
+                       clashes = std::move(found);
+                       executor.stop();
+                     });
+  executor.run();
+  check(clashes.size() == 3 && clashes.front().trashed && clashes.front().pasted.size == 3 &&
+            clashes.front().target.starts_with(root + "/old/set/sub/"),
+        "the names a merge finds taken were not found");
+  auto set = root + "/old/set/";
+  auto isOld = [&](const std::string &folder) {
+    return std::ranges::all_of(std::array{"replaced", "kept", "skipped"}, [&](const char *name) {
+      return read(root + folder + "/set/sub/" + name + ".txt") ==
+             (folder == "/old" ? "old" : "new");
+    });
+  };
+  for (bool cut : {false, true}) {
+    auto merged = wait([&](files::Operations::Done done) {
+      operations.paste({cut, {root + "/new/set"}}, root + "/old",
+                       {{set + "sub/replaced.txt", files::Choice::Replace},
+                        {set + "sub/skipped.txt", files::Choice::Skip}},
+                       places, std::move(done));
+    });
+    check(merged.ok() && read(set + "sub/replaced.txt") == "new" &&
+              read(set + "sub/kept.txt") == "old" && read(set + "sub/kept copy.txt") == "new" &&
+              read(set + "sub/skipped.txt") == "old" && read(set + "added.txt") == "new" &&
+              fs::exists(root + "/new/set/added.txt") == !cut &&
+              read(root + "/new/set/sub/skipped.txt") == "new",
+          cut ? "a folder moved was not merged as chosen" : "a folder was not merged as chosen");
+    auto unmerged = undo(merged);
+    check(unmerged.ok() && isOld("/old") && isOld("/new") && !fs::exists(set + "added.txt") &&
+              !fs::exists(set + "sub/kept copy.txt") && read(root + "/new/set/added.txt") == "new",
+          cut ? "merging a folder moved was not undone" : "merging a folder was not undone");
+    auto remerged = undo(unmerged);
+    check(remerged.ok() && read(set + "sub/replaced.txt") == "new" &&
+              read(set + "sub/kept copy.txt") == "new" && undo(remerged).ok() && isOld("/old") &&
+              isOld("/new"),
+          "merging a folder was not done again");
+  }
+  // With nothing left out, a folder moved goes once what is in it has.
+  auto whole = paste(true, {root + "/new/set"}, root + "/old");
+  check(whole.ok() && !fs::exists(root + "/new/set") &&
+            whole.made == std::vector<std::string>{root + "/old/set"} && undo(whole).ok() &&
+            isOld("/old") && isOld("/new"),
+        "a folder merged whole was left, or did not come back");
+
   auto removed = wait([&](files::Operations::Done done) {
-    operations.remove({root + "/destination", root + "/folder"}, std::move(done));
+    operations.remove({root + "/destination", root + "/folder", root + "/new", root + "/old",
+                       root + "/file.txt", root + "/.Trash"},
+                      std::move(done));
   });
-  check(removed.ok() && !fs::exists(root + "/destination") && !fs::exists(root + "/folder"),
+  check(removed.ok() && removed.steps.empty() && !fs::exists(root + "/destination") &&
+            !fs::exists(root + "/folder"),
         "deleting folders left them");
 
   // Onto another volume, where a file is copied a piece at a time and a move copies and deletes,
@@ -25678,7 +25821,9 @@ static int useFileOperations() {
   std::shared_ptr<files::Operations::Job> job;
   auto transfer = [&](bool cut, std::vector<std::string> paths) {
     return wait([&](files::Operations::Done done) {
-      job = operations.paste({cut, std::move(paths)}, other, std::move(done));
+      job = operations.paste({cut, std::move(paths)}, other,
+                             {{other + "/mixed/inner/large.bin", files::Choice::Replace}}, places,
+                             std::move(done));
     });
   };
   auto partly = transfer(true, {root + "/mixed", root + "/plain.txt"});
@@ -25694,16 +25839,27 @@ static int useFileOperations() {
             read(other + "/plain.txt") == "plain" &&
             partly.made == std::vector<std::string>{other + "/plain.txt"},
         "a move between volumes deleted a folder it copied in part, or left a file it moved");
+  auto returned = undo(partly);
+  check(returned.ok() && read(root + "/plain.txt") == "plain" &&
+            !fs::exists(other + "/plain.txt") && fs::exists(root + "/mixed/inner/large.bin") &&
+            !fs::exists(other + "/mixed"),
+        "a move between volumes was not undone");
+  check(undo(returned).ok() && read(other + "/plain.txt") == "plain",
+        "a move between volumes was not done again");
   fs::permissions(root + "/mixed/locked.txt", fs::perms::owner_all, error);
+  fs::create_directories(other + "/mixed/inner", error);
+  write(other + "/mixed/inner/large.bin", "small");
   auto wholly = transfer(false, {root + "/mixed"});
   auto progress = job->progress();
-  check(wholly.ok() && wholly.made == std::vector<std::string>{other + "/mixed copy"} &&
-            progress.entries == 4 && progress.ofEntries == 4 &&
-            progress.bytes == large.size() + 6 && progress.ofBytes == progress.bytes,
+  check(wholly.ok() && wholly.made == std::vector<std::string>{other + "/mixed"} &&
+            read(other + "/mixed/inner/large.bin") == large && progress.entries == 4 &&
+            progress.ofEntries == 4 && progress.bytes == large.size() + 6 &&
+            progress.ofBytes == progress.bytes,
         "a copy between volumes did not count what it copied");
   // Canceled as it begins, or at worst once it is done.
   auto ended = wait([&](files::Operations::Done done) {
-    operations.paste({false, {root + "/mixed/inner/large.bin"}}, other, std::move(done))->cancel();
+    operations.paste({false, {root + "/mixed/inner/large.bin"}}, other, {}, {}, std::move(done))
+        ->cancel();
   });
   check(ended.canceled && !ended.ok() && ended.failures.empty() &&
             (!fs::exists(other + "/large.bin") ||
@@ -25721,6 +25877,12 @@ static int useFileOperations() {
   return failures;
 }
 
+// <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on (see
+// external/libcxx-user/meson.build). useWritableFiles checks the filesystem RPC and useToybox the
+// POSIX calls; this checks the standard library over them.
+//
+// The two missing operations are checked rather than skipped. Links are ENOSYS because Directory in
+// services/filesystem.capnp has no operation that makes one, so this test fails once one is added.
 static int useStandardFilesystem() {
   namespace fs = std::filesystem;
   debugf("Using the standard library's filesystem:\n");

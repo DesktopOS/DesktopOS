@@ -7,6 +7,7 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -14,23 +15,58 @@
 #include <thread>
 #include <ui/files/browser.h>
 #include <ui/files/notice.h>
+#include <ui/files/trash.h>
 #include <vector>
 
-// Copying, moving, deleting and renaming files and making folders for a file manager, on a thread
-// of its own so a long copy does not hold up the window. See library/ui/files.md, Cut, copy, paste
-// and delete, and New folders and renaming.
+// Copying, moving, deleting and renaming files, making folders and undoing all of these for a file
+// manager, on a thread of its own so a long copy does not hold up the window. See
+// library/ui/files.md, Cut, copy, paste and delete, Undo, and New folders and renaming.
 namespace desktop::ui::files {
 
-// Copies, moves, deletes and renames files, and makes folders, one request after another on a
-// thread it starts with the first, and gives each request's result to its callback on the
-// executor's thread. Owned by the executor's thread; stop or destroy it before the executor
-// drains.
+// One thing a request did to the folders it worked on, for undoing it.
+struct Step {
+  enum class Kind : uint8_t {
+    Moved,   // What was at `from` is at `to`.
+    Added,   // `to` is new: a copy, or a folder made.
+    Trashed, // What was at `from` is at `to`, in the Trash.
+    Emptied, // The folder `from` is gone, once what it held had moved.
+  };
+  Kind kind = Kind::Moved;
+  std::string from, to;
+  bool operator==(const Step &) const = default;
+};
+
+// A file being pasted where something else has its name already: where each is, and what a person
+// chooses between them by.
+struct Clash {
+  struct Side {
+    bool folder = false;
+    uint64_t size = 0;     // bytes; nothing for a folder
+    uint64_t modified = 0; // Unix seconds
+  };
+  std::string source, target;
+  Side pasted, there;
+  // Whether the Trash takes what is there if it is replaced.
+  bool trashed = false;
+};
+
+// What is done about one: the file pasted is given a copy name, takes the place of what is there,
+// or is left out.
+enum class Choice : uint8_t { KeepBoth, Replace, Skip };
+// By where what is there is (Clash::target).
+using Choices = std::map<std::string, Choice>;
+
+// Copies, moves, deletes and renames files, makes folders, and undoes what it did, one request
+// after another on a thread it starts with the first, and gives each request's result to its
+// callback on the executor's thread. Owned by the executor's thread; stop or destroy it before the
+// executor drains.
 class Export Operations {
 public:
-  // What a request did: the paths it made, each whole; what it could not do and why, a sentence
-  // each; and whether it was canceled.
+  // What a request did: the paths it made, each whole; each step it took, in order, for undo();
+  // what it could not do and why, a sentence each; and whether it was canceled.
   struct Result {
     std::vector<std::string> made;
+    std::vector<Step> steps;
     Failures failures;
     bool canceled = false;
     bool ok() const { return failures.empty() && !canceled; }
@@ -68,17 +104,45 @@ public:
   Operations(const Operations &) = delete;
   Operations &operator=(const Operations &) = delete;
 
-  // Pastes files into a folder: copies them, or moves them for a cut. A file that would take the
-  // name of one already there is given a name with "copy" in it (pasteName), so nothing is
-  // replaced. A file cut from the folder it is pasted into stays as it is, and a folder is not
-  // pasted into itself or a folder within it. A move between volumes copies and then deletes.
+  // Pastes files into a folder: copies them, or moves them for a cut. A folder whose name a folder
+  // there has is merged with it, what is in one going into the other. Any other name already there
+  // is dealt with as `choices` says, or, where it says nothing, by giving what is pasted a name
+  // with "copy" in it (pasteName), so nothing is replaced that a person was not asked about. What
+  // is replaced goes to the Trash where `places` has one, and only once what takes its place has
+  // been copied whole. A file cut from the folder it is pasted into stays as it is, one copied into
+  // it is given a copy name, and a folder is not pasted into itself or a folder within it. A move
+  // between volumes copies and then deletes.
   //
   // What cannot be copied is left out and the rest goes on, except that a volume that is full or
   // read-only ends it. A file or folder moved between volumes is deleted only once everything in it
   // has been copied. Null once stopped, as from remove().
-  std::shared_ptr<Job> paste(FileList files, std::string folder, Done done);
+  std::shared_ptr<Job> paste(FileList files, std::string folder, Choices choices,
+                             TrashPlaces places, Done done);
 
-  // Deletes files and folders, with everything in them, going on past what cannot be deleted.
+  // The names paste() would find taken, for asking about them first: those of the files pasted, and
+  // of what is in the folders merged. None for files copied into the folder they are in.
+  void clashes(FileList files, std::string folder, TrashPlaces places,
+               std::function<void(std::vector<Clash>)> done);
+
+  // Moves files and folders to the Trash of the volume each is on.
+  std::shared_ptr<Job> trash(std::vector<std::string> paths, TrashPlaces places, Done done);
+
+  // Which of `paths` no Trash takes, for asking before they are deleted for good. When `undoing`,
+  // folders holding nothing are left out, since undo() only removes them.
+  void untrashable(std::vector<std::string> paths, TrashPlaces places, bool undoing,
+                   std::function<void(std::vector<std::string>)> done);
+
+  // Undoes the steps a request took, the last first, going on past one that cannot be. Nothing is
+  // replaced: what would go where something is now stays where it is. What was added goes to the
+  // Trash, or is deleted where there is none, but for an empty folder, which is only removed. The
+  // steps this takes, given back to it, do what was undone again.
+  std::shared_ptr<Job> undo(std::vector<Step> steps, TrashPlaces places, Done done);
+
+  // All there is in the Trash (files::trashed).
+  void trashed(TrashPlaces places, std::function<void(std::vector<Trashed>)> done);
+
+  // Deletes files and folders for good, with everything in them, going on past what cannot be
+  // deleted.
   std::shared_ptr<Job> remove(std::vector<std::string> paths, Done done);
 
   // Makes a folder named `name` in `folder`, which `made` then holds. Something there with the
@@ -101,8 +165,8 @@ public:
   base::Async<bool> finish();
 
 private:
-  // Does a request, on the thread, and gives the paths it made.
-  using Work = std::function<std::vector<std::string>(Job &job)>;
+  // Does a request, on the thread, and says in the result what it made and each step it took.
+  using Work = std::function<void(Job &job, Result &result)>;
   struct Request {
     std::shared_ptr<Job> job;
     Work work;

@@ -70,9 +70,11 @@ Super+M, lists in this order and its keys run:
 | Refresh | `refresh` | F5 | List the folder again |
 | View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one in use is checked |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
+| Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, while the table has focus; see [undo](../../library/ui/files.md#undo) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Rename… | `rename` | F2 | Ask for another name for the one entry selected, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
-| Delete | `delete` | Delete | Ask to delete the selected entries, while the table has focus |
+| Delete | `delete` | Delete | Move the selected entries to [the Trash](../../library/ui/files.md#the-trash), or ask to delete them where there is none, while the table has focus |
+| Delete Permanently… | `delete-permanently` | Shift+Delete | Ask to delete the selected entries for good, while the table has focus |
 | New Folder… | `new-folder` | Ctrl+Shift+N | Ask for the name of a folder to make beside the selection, or in the folder shown |
 | Connect to Server… | `connect` | Super+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |

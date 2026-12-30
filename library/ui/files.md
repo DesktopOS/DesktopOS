@@ -181,9 +181,10 @@ folder, then Rename and Delete, then New Folder ([below](#new-folders-and-renami
 press selects the row under it first, unless it is among several selected, or nothing below the
 rows, where only Paste and New Folder are offered; with several selected, the menu offers Preview,
 Cut, Copy, Paste, Delete and New Folder, and Paste Into Folder, Rename and opening are left out.
-Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, and Delete
-asking to delete, while the table has focus, as the owner says; in the address bar or a dialog's
-File name field they edit its text as usual.
+Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, Delete moving
+to [the Trash](#the-trash), Shift+Delete deleting for good, and Super+Z and Super+Shift+Z
+[undoing and redoing](#undo), while the table has focus, as the owner says; in the address bar or a
+dialog's File name field they edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
 the selected folder. Cut, Copy and Delete take every entry selected (`selectedPaths`).
@@ -208,17 +209,71 @@ copies a link as a link, and keeps modified times where the volume keeps them. A
 a desktopfs volume is [cloned](../../services/files.md#clones), sharing its blocks until either copy
 is written; one copied within a share, or between two shares of a server, is
 [copied by the server](../../services/files.md#copying-within-a-file-system); and one copied anywhere
-else is read and written. A paste never
-replaces anything: a name already in the folder is given a copy name instead (`pasteName`:
-`report copy.txt`, then `report copy 2.txt`), as a file copied into its own folder is. A file cut
-from the folder it is pasted into stays where it is, a folder is not pasted into itself or a folder
-within it (`within` compares names ignoring case, as volumes do), and a move between volumes copies
-and then deletes. Delete asks first, in a dialog of the window naming the entry, or saying how
-many there are, and then deletes them and everything in them at once; nothing is kept to restore
-them from. Closing the Files window during a paste or delete [asks first](#progress-and-errors).
-Closing a file dialog cancels it and drops those waiting, and waits for it to end without holding up
+else is read and written. A file cut from the folder it is pasted into stays where it is, a folder is
+not pasted into itself or a folder within it (`within` compares names ignoring case, as volumes do),
+a file copied into its own folder is given a copy name (`pasteName`: `report copy.txt`, then `report
+copy 2.txt`), and a move between volumes copies and then deletes. Closing the Files window during a
+paste or delete [asks first](#progress-and-errors). Closing a file dialog cancels it and drops those waiting, and waits for it to end without holding up
 the Open service drawing it (`Operations::finish`), which goes on serving other programs meanwhile;
 the program that asked for the dialog hears what was chosen once it is done.
+
+### Names already taken
+
+A folder pasted where a folder has its name is merged with it: what is in one goes into the other.
+Anything else whose name is taken is asked about before the paste begins. `Operations::clashes` finds
+those names, including the ones within folders that would be merged. For one, the dialog shows the
+size and time of the file pasted and the one there, and has **Keep Both**, which gives the one pasted
+a copy name, **Replace**, and **Cancel**, which pastes nothing. For several, it lists them, all
+selected at first, and **Replace**, **Keep Both** and **Skip** set what is done about the rows
+selected before **Copy** or **Move** goes ahead. A skipped file that was cut stays where it was, with
+the folders holding it.
+
+What is replaced goes to [the Trash](#the-trash), or is deleted where there is none, and the dialog
+says which. A copy that replaces something is first made whole under a hidden name beside it, so one
+that fails or is canceled leaves what was there. A name taken after the question was asked is kept,
+and the file pasted given a copy name.
+
+### The Trash
+
+Delete moves the entries selected to the Trash of the volume they are on, without asking. Each
+desktopfs volume mounted writable has one ([trash.h](../../user-include/ui/files/trash.h)):
+`/User/State/Files/Trash` on the user volume, and `.Trash` at the top of any other, made as something
+is deleted and removed once it holds nothing. Nothing leaves it by itself. FAT volumes, shares and
+`/tmp` have none, and neither do mount points, what is in the Trash, or a folder holding it. Delete
+asks before deleting those for good, as Shift+Delete always does: everything in them goes at once,
+and cannot be undone.
+
+What one request deletes is in a folder of the Trash named for the Unix time, with the items in
+folders numbered from 0, beside a record of the same name:
+
+```
+1798646400.json     {"deleted": 1798646400, "from": ["Home/a.txt", "Home/b.txt"]}
+1798646400/0/a.txt
+1798646400/1/b.txt
+```
+
+`from` is where each item was, by its path on the volume, so it is right wherever the volume is
+mounted. The record is written before anything moves, and is removed with the last of its items. The
+Trash is found through the namespace's mounts (`trashPlaces`), as each request begins.
+
+### Undo
+
+Undo, on Super+Z, takes back the last request of the window that changed something: a paste or a
+drop, a delete to the Trash, a rename or a new folder. Redo, on Super+Shift+Z, does it again. The
+commands name what they do, as `Undo Move of 3 items`. A window remembers its last 100 requests while
+it is open, and forgets what it had undone when it does something new. Neither runs while a request
+is under way.
+
+Each request answers with the steps it took (`Operations::Result::steps`): an entry moved, added, or
+put in the Trash, or a folder removed once what it held had moved. `Operations::undo` takes them back
+from last to first, and the steps that takes are the redo. What was moved goes back, what was put in
+the Trash comes out, and what was added goes to the Trash, except a folder holding nothing, which is
+removed. On a volume without a Trash that deletes the entries added for good, so the window asks
+first.
+
+Undoing never replaces anything. Where something else has the name by then, or the entry has gone, it
+says so in the [notice](#progress-and-errors) and goes on with the rest. Files deleted for good do not
+come back, and undoing a paste that replaced files on a volume without a Trash does not restore them.
 
 ### Progress and errors
 
@@ -273,7 +328,8 @@ Create or Rename, which Enter presses, takes the name with spaces and tabs trimm
 and refuses, saying why in the question, one that is empty, holds a slash, is `.` or `..`, or that
 something else in the folder has, comparing names ignoring case as volumes do. Renaming an entry
 to its own name with other capitals changes only them, and to its own name does nothing.
-`Operations` makes the folder or renames the entry on its thread (`makeFolder`, `rename`), and
+Either can be [undone](#undo). `Operations` makes the folder or renames the entry on its thread
+(`makeFolder`, `rename`), and
 replaces nothing: a name that something took meanwhile is a [failure](#progress-and-errors). The
 folder made, or the entry renamed, is selected once its folder is listed again (`Browser::reveal`).
 
@@ -307,8 +363,8 @@ into itself, and a move of files into the folder they are in does nothing; the r
 `Options::dropped` as a `FileList`, `cut` for a move, with the folder.
 
 The Files application and the file dialogs move or copy what is dropped with
-`Organizer::transfer`, as they paste, so a name already taken gets a copy name and nothing is
-replaced, with the same [progress and errors](#progress-and-errors). A file dialog's rows
+`Organizer::transfer`, as they paste, asking about [names already taken](#names-already-taken), with
+the same [progress and errors](#progress-and-errors). A file dialog's rows
 drag and take drops as the Files application's do. The Open service has taken the dialog over from
 the program that asked for it ([the powerbox](../../services/open.md#the-powerbox)), so files
 dropped on it are not given to that program, and its rows dropped on another program's window are
@@ -782,9 +838,9 @@ a decode another overtakes.
 ## Limitations
 
 - Only the details view has a header to change the sort with; the others keep the one it was given.
-- There is no undo, a name is changed in a dialog rather than in its row, and deleting keeps nothing
-  to restore. A rubber band dragged over the
-  rows does not select them.
+- A name is changed in a dialog rather than in its row. A rubber band dragged over the rows does not
+  select them.
+- What was replaced is put back with the capitals the file that replaced it had, where they differ.
 - Opening acts on the entry the keyboard is on, not on every entry selected.
 - A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a
   paste or delete cancels it without asking.

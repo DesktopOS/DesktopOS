@@ -5,6 +5,9 @@
 #include <fcntl.h>
 #include <filesystem/name.h>
 #include <filesystem>
+#include <map>
+#include <memory>
+#include <optional>
 #include <sys/exchange.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -12,8 +15,9 @@
 #include <unistd.h>
 #include <utility>
 
-// Copying, moving, deleting and renaming files and making folders on a thread of their own. See
-// library/ui/files.md, Cut, copy, paste and delete, and New folders and renaming.
+// Copying, moving, deleting and renaming files, making folders and undoing all of these on a thread
+// of their own. See library/ui/files.md, Cut, copy, paste and delete, Undo, and New folders and
+// renaming.
 namespace desktop::ui::files {
 namespace {
 namespace fs = std::filesystem;
@@ -312,9 +316,11 @@ bool copyTree(const fs::path &from, const fs::path &to, Doing &doing) {
 // Deletes what `name` names in the folder `in` has open, or with AT_FDCWD by its path, with
 // everything in it, going on past what cannot be deleted. Whether everything was. A folder is
 // emptied through its own descriptor, opened without following a link, so one exchanged for a link
-// meanwhile leads to nothing else. `path` is where it is, for failures.
-bool removeTree(int in, const char *name, const fs::path &path, Doing &doing) {
-  if (doing.over()) {
+// meanwhile leads to nothing else. `path` is where it is, for failures. One `clearing` up what a
+// request leaves half done goes on though it is over.
+bool removeTree(int in, const char *name, const fs::path &path, Doing &doing,
+                bool clearing = false) {
+  if (doing.over() && !clearing) {
     return false;
   }
   auto folder = ::openat(in, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -337,7 +343,7 @@ bool removeTree(int in, const char *name, const fs::path &path, Doing &doing) {
     }
     bool emptied = true;
     for (const auto &found : names) {
-      emptied = removeTree(folder, found.c_str(), path / found, doing) && emptied;
+      emptied = removeTree(folder, found.c_str(), path / found, doing, clearing) && emptied;
     }
     ::closedir(listing);
     if (!emptied) {
@@ -362,46 +368,275 @@ std::string freeName(const std::string &folder, const std::string &name, bool is
   }
 }
 
-std::vector<std::string> pasteFiles(const FileList &files, const std::string &folder,
-                                    Operations::Job &job) {
+// A hidden name beside `path` that nothing has, for what is to take its place once it is whole.
+std::string unusedName(const std::string &path) {
+  for (unsigned attempt = 0;; ++attempt) {
+    auto name = join(parent(path), "." + leaf(path) + ".new" + std::to_string(attempt));
+    std::error_code error;
+    if (!fs::exists(fs::symlink_status(name, error))) {
+      return name;
+    }
+  }
+}
+
+// What is at a path, a link itself rather than where it leads, or nothing.
+std::optional<struct stat> described(const std::string &path) {
+  struct stat about = {};
+  return ::lstat(path.c_str(), &about) == 0 ? std::optional(about) : std::nullopt;
+}
+bool isFolder(const std::optional<struct stat> &about) { return about && S_ISDIR(about->st_mode); }
+bool sameEntry(const std::optional<struct stat> &one, const std::optional<struct stat> &other) {
+  return one && other && one->st_dev == other->st_dev && one->st_ino == other->st_ino;
+}
+
+// Whether a file pasted into `folder` is in it already.
+bool isIn(const std::string &path, const std::string &folder) {
+  return within(parent(path), folder) && within(folder, parent(path));
+}
+
+// The names in a folder.
+std::vector<std::string> namesIn(const std::string &folder, std::error_code &error) {
+  std::vector<std::string> names;
+  for (fs::directory_iterator next(folder, error), end; !error && next != end;
+       next.increment(error)) {
+    names.push_back(next->path().filename().string());
+  }
+  return names;
+}
+
+Clash::Side sideOf(const struct stat &about) {
+  bool folder = S_ISDIR(about.st_mode);
+  return {folder, folder ? 0 : static_cast<uint64_t>(about.st_size),
+          static_cast<uint64_t>(std::max<time_t>(about.st_mtime, 0))};
+}
+
+// The names pasting `source` at `target` would find taken, going into a folder merged with one.
+void findClashes(const std::string &source, const std::string &target, const TrashPlaces &places,
+                 const Operations::Job &job, std::vector<Clash> &found) {
+  auto from = described(source), there = described(target);
+  if (job.canceled() || !from || !there || sameEntry(from, there)) {
+    return;
+  }
+  if (!isFolder(from) || !isFolder(there)) {
+    found.push_back(
+        {source, target, sideOf(*from), sideOf(*there), trashFor(places, target) != nullptr});
+    return;
+  }
+  std::error_code error;
+  for (const auto &name : namesIn(source, error)) {
+    findClashes(join(source, name), join(target, name), places, job, found);
+  }
+}
+
+// Moves something to the Trash, making for the first on each volume a record of all of them.
+class Trasher {
+public:
+  Trasher(const TrashPlaces &places, std::vector<std::string> paths)
+      : places_(places), paths_(std::move(paths)) {}
+
+  // Whether there is a Trash for `path`, which put() needs.
+  bool takes(const std::string &path) const { return trashFor(places_, path); }
+  std::error_code put(const std::string &path, std::string &held) {
+    const auto *place = trashFor(places_, path);
+    if (!place) {
+      return std::make_error_code(std::errc::operation_not_supported);
+    }
+    auto &trashing = under_[place->device];
+    if (!trashing) {
+      trashing = std::make_unique<Trashing>(*place, paths_);
+    }
+    return trashing->put(path, held);
+  }
+
+private:
+  const TrashPlaces &places_;
+  std::vector<std::string> paths_;
+  std::map<uint64_t, std::unique_ptr<Trashing>> under_;
+};
+
+// A paste, as the thread does it.
+class Pasting {
+public:
+  Pasting(bool cut, const Choices &choices, const TrashPlaces &places, Doing &doing,
+          Operations::Result &result)
+      : cut_(cut), choices_(choices), trash_(places, replaced(choices)), doing_(doing),
+        result_(result) {}
+
+  // Puts what is at `source` at `target`, or, where that name is taken, does as was chosen. With
+  // `within`, what moves within the volume only; what does not is left for a call without, once it
+  // has been counted, and `crosses` set. Whether nothing of it was left behind.
+  bool place(const std::string &source, std::string target, bool within, bool &crosses) {
+    if (doing_.over()) {
+      return false;
+    }
+    auto from = described(source);
+    if (!from) {
+      return doing_.failed(source, lastError());
+    }
+    auto there = described(target);
+    if (cut_ && within && !sameVolume(*from, target)) {
+      crosses = true;
+      return false;
+    }
+    if (isFolder(from) && isFolder(there) && !sameEntry(from, there)) {
+      return merge(source, target, within, crosses);
+    }
+    bool replacing = false;
+    if (there) {
+      auto chosen = choices_.find(target);
+      auto choice = chosen == choices_.end() ? Choice::KeepBoth : chosen->second;
+      if (choice == Choice::Skip) {
+        doing_.job().copied(S_ISREG(from->st_mode) ? static_cast<uint64_t>(from->st_size) : 0);
+        doing_.job().finishedEntry();
+        return false;
+      }
+      replacing = choice == Choice::Replace;
+      if (!replacing) {
+        target = freeName(parent(target), leaf(target), isFolder(from));
+      }
+    }
+    if (!put(source, *from, target, replacing)) {
+      return false;
+    }
+    result_.made.push_back(std::move(target));
+    return true;
+  }
+
+private:
+  static std::vector<std::string> replaced(const Choices &choices) {
+    std::vector<std::string> paths;
+    for (const auto &[path, choice] : choices) {
+      if (choice == Choice::Replace) {
+        paths.push_back(path);
+      }
+    }
+    return paths;
+  }
+
+  static bool sameVolume(const struct stat &from, const std::string &target) {
+    struct stat folder = {};
+    return ::stat(parent(target).c_str(), &folder) == 0 && folder.st_dev == from.st_dev;
+  }
+
+  // Puts what is in one folder into another. A folder moved goes once everything in it has.
+  bool merge(const std::string &source, const std::string &target, bool within, bool &crosses) {
+    std::error_code error;
+    auto names = namesIn(source, error);
+    bool whole = !error || doing_.failed(source, error);
+    auto made = result_.made.size();
+    for (const auto &name : names) {
+      whole = place(join(source, name), join(target, name), within, crosses) && whole;
+      if (doing_.over()) {
+        return false;
+      }
+    }
+    if (cut_ && whole) {
+      if (::rmdir(source.c_str()) != 0) {
+        return doing_.failed(source, lastError());
+      }
+      result_.steps.push_back({Step::Kind::Emptied, source, {}});
+    }
+    doing_.job().finishedEntry();
+    // The folder merged into stands for what went into it.
+    result_.made.resize(made);
+    if (whole) {
+      result_.made.push_back(target);
+    }
+    return whole;
+  }
+
+  // Moves what is replaced out of the way: to the Trash, or for good where there is none.
+  bool setAside(const std::string &path) {
+    if (!trash_.takes(path)) {
+      return removeTree(AT_FDCWD, path.c_str(), path, doing_);
+    }
+    std::string held;
+    if (auto error = trash_.put(path, held); error) {
+      return doing_.failed(path, error, "replace");
+    }
+    result_.steps.push_back({Step::Kind::Trashed, path, std::move(held)});
+    return true;
+  }
+
+  bool put(const std::string &source, const struct stat &from, const std::string &target,
+           bool replacing) {
+    std::error_code error;
+    if (cut_ && sameVolume(from, target)) {
+      if (replacing && !setAside(target)) {
+        return false;
+      }
+      fs::rename(source, target, error);
+      if (error) {
+        return doing_.failed(source, error);
+      }
+      result_.steps.push_back({Step::Kind::Moved, source, target});
+      return true;
+    }
+    // Copied under another name when it is to replace something, so that what is there stays until
+    // all of it has come.
+    auto to = replacing ? unusedName(target) : target;
+    if (!copyTree(source, to, doing_)) {
+      if (replacing) {
+        removeTree(AT_FDCWD, to.c_str(), to, doing_, true);
+      } else if (described(to)) {
+        result_.steps.push_back({Step::Kind::Added, {}, to});
+      }
+      return false;
+    }
+    if (replacing) {
+      if (!setAside(target)) {
+        removeTree(AT_FDCWD, to.c_str(), to, doing_, true);
+        return false;
+      }
+      fs::rename(to, target, error);
+      if (error) {
+        removeTree(AT_FDCWD, to.c_str(), to, doing_, true);
+        return doing_.failed(source, error);
+      }
+    }
+    if (cut_ && removeTree(AT_FDCWD, source.c_str(), source, doing_)) {
+      result_.steps.push_back({Step::Kind::Moved, source, target});
+    } else {
+      result_.steps.push_back({Step::Kind::Added, {}, target});
+    }
+    return true;
+  }
+
+  bool cut_;
+  const Choices &choices_;
+  Trasher trash_;
+  Doing &doing_;
+  Operations::Result &result_;
+};
+
+void pasteFiles(const FileList &files, const std::string &folder, const Choices &choices,
+                const TrashPlaces &places, Operations::Job &job, Operations::Result &result) {
   Doing doing(job, files.cut ? "move" : "copy");
-  std::vector<std::string> made, copying;
+  Pasting pasting(files.cut, choices, places, doing, result);
+  std::vector<std::string> copying;
   for (const auto &source : files.paths) {
     if (doing.over()) {
-      return made;
+      return;
     }
-    if (files.cut && within(parent(source), folder) && within(folder, parent(source))) {
+    if (files.cut && isIn(source, folder)) {
       continue;
     }
     if (within(folder, source)) {
       job.failed(leaf(source) + " cannot be pasted into itself.");
       continue;
     }
-    if (!files.cut) {
-      copying.push_back(source);
-      continue;
-    }
-    doing.come(source);
-    std::error_code error;
-    auto status = fs::symlink_status(source, error);
-    if (error) {
-      doing.failed(source, error);
-      continue;
-    }
-    auto target = freeName(folder, leaf(source), fs::is_directory(status));
-    fs::rename(source, target, error);
     // Between volumes a move is a copy and a delete.
-    if (error == std::errc::cross_device_link) {
+    bool crosses = !files.cut;
+    if (files.cut) {
+      doing.come(source);
+      pasting.place(source, join(folder, leaf(source)), true, crosses);
+    }
+    if (crosses) {
       copying.push_back(source);
-    } else if (error) {
-      doing.failed(source, error);
-    } else {
-      made.push_back(std::move(target));
     }
   }
-
   if (copying.empty()) {
-    return made;
+    return;
   }
   count(copying, true, doing);
   for (const auto &source : copying) {
@@ -409,28 +644,16 @@ std::vector<std::string> pasteFiles(const FileList &files, const std::string &fo
       break;
     }
     doing.come(source);
-    std::error_code error;
-    auto status = fs::symlink_status(source, error);
-    if (error) {
-      doing.failed(source, error);
-      continue;
-    }
-    auto target = freeName(folder, leaf(source), fs::is_directory(status));
-    if (copyTree(source, target, doing)) {
-      made.push_back(std::move(target));
-      if (files.cut) {
-        removeTree(AT_FDCWD, source.c_str(), source, doing);
-      }
-    }
+    bool crosses = false;
+    pasting.place(source, join(folder, leaf(source)), false, crosses);
   }
-  return made;
 }
 
 // What a failure to name something `name` says when something there already has the name.
 std::string taken(std::string_view name) { return std::string(name) + " already exists."; }
 
-std::vector<std::string> makeFolder(const std::string &folder, const std::string &name,
-                                    Operations::Job &job) {
+void makeFolder(const std::string &folder, const std::string &name, Operations::Job &job,
+                Operations::Result &result) {
   auto path = join(folder, name);
   std::error_code error;
   if (!fs::create_directory(path, error) && !error) {
@@ -440,47 +663,200 @@ std::vector<std::string> makeFolder(const std::string &folder, const std::string
     job.failed(error == std::errc::file_exists
                    ? taken(name)
                    : "Could not make " + name + ": " + reason(error) + ".");
-    return {};
+    return;
   }
-  return {std::move(path)};
+  result.steps.push_back({Step::Kind::Added, {}, path});
+  result.made.push_back(std::move(path));
 }
 
-std::vector<std::string> renameFile(const std::string &path, const std::string &name,
-                                    Operations::Job &job) {
+// Changes the capitals of an entry's name. Volumes take a name spelled with other capitals as the
+// same name, which they refuse to rename an entry to, so it goes through a name nothing else has.
+std::error_code recapitalize(const std::string &path, const std::string &target) {
+  auto between = unusedName(target);
+  std::error_code error;
+  fs::rename(path, between, error);
+  if (!error) {
+    fs::rename(between, target, error);
+    if (error) {
+      std::error_code back;
+      fs::rename(between, path, back);
+    }
+  }
+  return error;
+}
+
+void renameFile(const std::string &path, const std::string &name, Operations::Job &job,
+                Operations::Result &result) {
   auto target = join(parent(path), name);
   std::error_code error;
   // The entry itself, its name's case changed, is renamed; anything else with the name, which
   // volumes compare ignoring case, is left alone rather than replaced.
-  if (!filesystem::sameName(leaf(path), name) && fs::exists(fs::symlink_status(target, error))) {
-    job.failed(taken(name));
-    return {};
-  }
-  error.clear();
   if (filesystem::sameName(leaf(path), name)) {
-    // Volumes take a name spelled with other capitals as the same name, which they refuse to
-    // rename an entry to, so the capitals change through a name nothing else has.
-    std::string between;
-    for (unsigned attempt = 0; between.empty() || fs::exists(fs::symlink_status(between, error));
-         ++attempt) {
-      between = join(parent(path), "." + name + ".renaming" + std::to_string(attempt));
-    }
-    error.clear();
-    fs::rename(path, between, error);
-    if (!error) {
-      fs::rename(between, target, error);
-      if (error) {
-        std::error_code back;
-        fs::rename(between, path, back);
-      }
-    }
+    error = recapitalize(path, target);
+  } else if (described(target)) {
+    job.failed(taken(name));
+    return;
   } else {
     fs::rename(path, target, error);
   }
   if (error) {
     job.failed("Could not rename " + leaf(path) + ": " + reason(error) + ".");
-    return {};
+    return;
   }
-  return {std::move(target)};
+  result.steps.push_back({Step::Kind::Moved, path, target});
+  result.made.push_back(std::move(target));
+}
+
+void trashFiles(const std::vector<std::string> &paths, const TrashPlaces &places,
+                Operations::Job &job, Operations::Result &result) {
+  Doing doing(job, "delete");
+  job.counted(0, paths.size());
+  Trasher trash(places, paths);
+  for (const auto &path : paths) {
+    if (doing.over()) {
+      return;
+    }
+    doing.come(path);
+    std::string held;
+    if (auto error = trash.put(path, held); error) {
+      doing.failed(path, error);
+      continue;
+    }
+    result.steps.push_back({Step::Kind::Trashed, path, std::move(held)});
+    job.finishedEntry();
+  }
+}
+
+// Undoing a request's steps, as the thread does it.
+class Undoing {
+public:
+  Undoing(const std::vector<Step> &steps, const TrashPlaces &places, Doing &doing,
+          Operations::Result &result)
+      : trash_(places, added(steps)), doing_(doing), result_(result) {}
+
+  void undo(const Step &step) {
+    doing_.come(step.kind == Step::Kind::Added ? step.to : step.from);
+    switch (step.kind) {
+    case Step::Kind::Moved:
+      moveBack(step);
+      return;
+    case Step::Kind::Added:
+      takeAway(step.to);
+      return;
+    case Step::Kind::Trashed:
+      putBack(step);
+      return;
+    case Step::Kind::Emptied:
+      if (::mkdir(step.from.c_str(), 0755) != 0) {
+        doing_.failed(step.from, lastError(), "put back");
+        return;
+      }
+      result_.steps.push_back({Step::Kind::Added, {}, step.from});
+      return;
+    }
+  }
+
+private:
+  static std::vector<std::string> added(const std::vector<Step> &steps) {
+    std::vector<std::string> paths;
+    for (const auto &step : steps) {
+      if (step.kind == Step::Kind::Added) {
+        paths.push_back(step.to);
+      }
+    }
+    return paths;
+  }
+
+  bool refused(const std::string &path) {
+    doing_.failed(path, std::make_error_code(std::errc::file_exists), "put back");
+    return false;
+  }
+
+  void moveBack(const Step &step) {
+    std::error_code error;
+    if (isIn(step.to, parent(step.from)) && filesystem::sameName(leaf(step.from), leaf(step.to))) {
+      error = recapitalize(step.to, step.from);
+    } else if (described(step.from)) {
+      refused(step.from);
+      return;
+    } else {
+      fs::rename(step.to, step.from, error);
+    }
+    if (error == std::errc::cross_device_link) {
+      if (!copyTree(step.to, step.from, doing_)) {
+        return;
+      }
+      if (!removeTree(AT_FDCWD, step.to.c_str(), step.to, doing_)) {
+        result_.steps.push_back({Step::Kind::Added, {}, step.from});
+        return;
+      }
+    } else if (error) {
+      doing_.failed(step.from, error, "put back");
+      return;
+    }
+    result_.steps.push_back({Step::Kind::Moved, step.to, step.from});
+    result_.made.push_back(step.from);
+  }
+
+  void takeAway(const std::string &path) {
+    if (isFolder(described(path)) && ::rmdir(path.c_str()) == 0) {
+      result_.steps.push_back({Step::Kind::Emptied, path, {}});
+      return;
+    }
+    if (!trash_.takes(path)) {
+      removeTree(AT_FDCWD, path.c_str(), path, doing_);
+      return;
+    }
+    std::string held;
+    if (auto error = trash_.put(path, held); error) {
+      doing_.failed(path, error, "delete");
+      return;
+    }
+    result_.steps.push_back({Step::Kind::Trashed, path, std::move(held)});
+  }
+
+  void putBack(const Step &step) {
+    if (described(step.from)) {
+      refused(step.from);
+      return;
+    }
+    // The folder it was in may have gone since.
+    std::error_code error;
+    fs::create_directories(parent(step.from), error);
+    fs::rename(step.to, step.from, error);
+    if (error) {
+      doing_.failed(step.from, error, "put back");
+      return;
+    }
+    leftTrash(step.to);
+    result_.steps.push_back({Step::Kind::Added, {}, step.from});
+    result_.made.push_back(step.from);
+  }
+
+  Trasher trash_;
+  Doing &doing_;
+  Operations::Result &result_;
+};
+
+void undoSteps(const std::vector<Step> &steps, const TrashPlaces &places, Operations::Job &job,
+               Operations::Result &result) {
+  Doing doing(job, "undo");
+  // Only what moves between volumes takes long enough to say how far it has come.
+  std::vector<std::string> copying;
+  for (const auto &step : steps) {
+    struct stat folder = {};
+    auto now = step.kind == Step::Kind::Moved ? described(step.to) : std::nullopt;
+    if (now && ::stat(parent(step.from).c_str(), &folder) == 0 && folder.st_dev != now->st_dev) {
+      copying.push_back(step.to);
+    }
+  }
+  if (!copying.empty()) {
+    count(copying, true, doing);
+  }
+  Undoing undoing(steps, places, doing, result);
+  for (size_t left = steps.size(); left > 0 && !doing.over(); --left) {
+    undoing.undo(steps[left - 1]);
+  }
 }
 
 void removeFiles(const std::vector<std::string> &paths, Operations::Job &job) {
@@ -488,7 +864,9 @@ void removeFiles(const std::vector<std::string> &paths, Operations::Job &job) {
   count(paths, false, doing);
   for (const auto &path : paths) {
     doing.come(path);
-    removeTree(AT_FDCWD, path.c_str(), path, doing);
+    if (removeTree(AT_FDCWD, path.c_str(), path, doing)) {
+      leftTrash(path);
+    }
   }
 }
 } // namespace
@@ -528,31 +906,84 @@ Operations::Operations(base::Executor &executor) : executor_(executor), ending_(
 
 Operations::~Operations() { stop(); }
 
-std::shared_ptr<Operations::Job> Operations::paste(FileList files, std::string folder, Done done) {
-  return queue([files = std::move(files),
-                folder = std::move(folder)](Job &job) { return pasteFiles(files, folder, job); },
+std::shared_ptr<Operations::Job> Operations::paste(FileList files, std::string folder,
+                                                   Choices choices, TrashPlaces places, Done done) {
+  return queue(
+      [files = std::move(files), folder = std::move(folder), choices = std::move(choices),
+       places = std::move(places)](Job &job, Result &result) {
+        pasteFiles(files, folder, choices, places, job, result);
+      },
+      std::move(done));
+}
+
+void Operations::clashes(FileList files, std::string folder, TrashPlaces places,
+                         std::function<void(std::vector<Clash>)> done) {
+  auto found = std::make_shared<std::vector<Clash>>();
+  queue(
+      [files = std::move(files), folder = std::move(folder), places = std::move(places),
+       found](Job &job, Result &) {
+        for (const auto &path : files.paths) {
+          if (!isIn(path, folder) && !within(folder, path)) {
+            findClashes(path, join(folder, leaf(path)), places, job, *found);
+          }
+        }
+      },
+      [found, done = std::move(done)](const Result &) { done(std::move(*found)); });
+}
+
+std::shared_ptr<Operations::Job> Operations::trash(std::vector<std::string> paths,
+                                                   TrashPlaces places, Done done) {
+  return queue([paths = std::move(paths), places = std::move(places)](
+                   Job &job, Result &result) { trashFiles(paths, places, job, result); },
                std::move(done));
 }
 
+void Operations::untrashable(std::vector<std::string> paths, TrashPlaces places, bool undoing,
+                             std::function<void(std::vector<std::string>)> done) {
+  auto found = std::make_shared<std::vector<std::string>>();
+  queue(
+      [paths = std::move(paths), places = std::move(places), undoing, found](Job &, Result &) {
+        for (const auto &path : paths) {
+          std::error_code error;
+          if (undoing && isFolder(described(path)) && namesIn(path, error).empty() && !error) {
+            continue;
+          }
+          if (described(path) && !trashFor(places, path)) {
+            found->push_back(path);
+          }
+        }
+      },
+      [found, done = std::move(done)](const Result &) { done(std::move(*found)); });
+}
+
+std::shared_ptr<Operations::Job> Operations::undo(std::vector<Step> steps, TrashPlaces places,
+                                                  Done done) {
+  return queue([steps = std::move(steps), places = std::move(places)](
+                   Job &job, Result &result) { undoSteps(steps, places, job, result); },
+               std::move(done));
+}
+
+void Operations::trashed(TrashPlaces places, std::function<void(std::vector<Trashed>)> done) {
+  auto found = std::make_shared<std::vector<Trashed>>();
+  queue([places = std::move(places), found](Job &, Result &) { *found = files::trashed(places); },
+        [found, done = std::move(done)](const Result &) { done(std::move(*found)); });
+}
+
 void Operations::makeFolder(std::string folder, std::string name, Done done) {
-  queue([folder = std::move(folder),
-         name = std::move(name)](Job &job) { return files::makeFolder(folder, name, job); },
+  queue([folder = std::move(folder), name = std::move(name)](
+            Job &job, Result &result) { files::makeFolder(folder, name, job, result); },
         std::move(done));
 }
 
 void Operations::rename(std::string path, std::string name, Done done) {
   queue([path = std::move(path),
-         name = std::move(name)](Job &job) { return renameFile(path, name, job); },
+         name = std::move(name)](Job &job, Result &result) { renameFile(path, name, job, result); },
         std::move(done));
 }
 
 std::shared_ptr<Operations::Job> Operations::remove(std::vector<std::string> paths, Done done) {
-  return queue(
-      [paths = std::move(paths)](Job &job) {
-        removeFiles(paths, job);
-        return std::vector<std::string>();
-      },
-      std::move(done));
+  return queue([paths = std::move(paths)](Job &job, Result &) { removeFiles(paths, job); },
+               std::move(done));
 }
 
 std::shared_ptr<Operations::Job> Operations::queue(Work work, Done done) {
@@ -594,7 +1025,7 @@ void Operations::run() {
     }
     request.job->began();
     Result result;
-    result.made = request.work(*request.job);
+    request.work(*request.job, result);
     result.failures = request.job->progress().failures;
     result.canceled = request.job->canceled();
     // The result goes back to the executor's thread, unless this has been stopped by then.

@@ -1,13 +1,15 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem/name.h>
+#include <memory>
+#include <set>
 #include <ui/files/organizer.h>
 #include <ui/host.h>
 #include <utility>
 #include <window/window.h>
 
-// Cutting, copying, pasting, deleting and renaming a browser's files and making folders, in the
-// window showing it. See library/ui/files.md#cut-copy-paste-and-delete and
+// Cutting, copying, pasting, deleting and renaming a browser's files, making folders and undoing
+// these, in the window showing it. See library/ui/files.md#cut-copy-paste-and-delete, #undo and
 // #new-folders-and-renaming.
 namespace desktop::ui::files {
 namespace {
@@ -20,6 +22,29 @@ constexpr auto kFollowedEvery = std::chrono::milliseconds(250);
 // notice say what is done to them.
 std::string named(const std::vector<std::string> &paths) {
   return paths.size() == 1 ? leaf(paths.front()) : std::to_string(paths.size()) + " items";
+}
+
+// How many requests a window remembers for undoing.
+constexpr size_t kMostUndone = 100;
+
+// Within a sentence: "Move of 3 items" as "move of 3 items".
+std::string within(std::string what) {
+  if (!what.empty() && what.front() >= 'A' && what.front() <= 'Z') {
+    what.front() = static_cast<char>(what.front() - 'A' + 'a');
+  }
+  return what;
+}
+
+const char *nameOf(Choice choice) {
+  switch (choice) {
+  case Choice::Replace:
+    return "Replace";
+  case Choice::Skip:
+    return "Skip";
+  case Choice::KeepBoth:
+    break;
+  }
+  return "Keep both";
 }
 
 std::string trimmed(std::string_view text) {
@@ -65,7 +90,22 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
   bool free = !asked && !asking();
   focused = focused && free;
   bool selected = focused && !browser_.selectedPaths().empty();
+  bool still = focused && !undoing_ && !busy();
   std::vector<Command> commands;
+  commands.push_back({.id = "undo",
+                      .title = done_.empty() ? std::string("Undo") : "Undo " + done_.back().what,
+                      .separated = true,
+                      .keywords = {"back", "restore"},
+                      .chord = Chord::parse("Super+Z").value_or(Chord()),
+                      .enabled = still && !done_.empty(),
+                      .run = [this] { undo(); }});
+  commands.push_back(
+      {.id = "redo",
+       .title = undone_.empty() ? std::string("Redo") : "Redo " + undone_.back().what,
+       .keywords = {"again"},
+       .chord = Chord::parse("Super+Shift+Z").value_or(Chord()),
+       .enabled = still && !undone_.empty(),
+       .run = [this] { undo(true); }});
   commands.push_back({.id = "cut",
                       .title = "Cut",
                       .separated = true,
@@ -93,10 +133,16 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .run = [this] { rename(); }});
   commands.push_back({.id = "delete",
                       .title = "Delete",
-                      .keywords = {"remove", "erase"},
+                      .keywords = {"remove", "erase", "trash"},
                       .chord = Chord::parse("Delete").value_or(Chord()),
                       .enabled = selected,
-                      .run = [this] { confirmDelete(); }});
+                      .run = [this] { remove(false); }});
+  commands.push_back({.id = "delete-permanently",
+                      .title = "Delete Permanently\u2026",
+                      .keywords = {"remove", "erase"},
+                      .chord = Chord::parse("Shift+Delete").value_or(Chord()),
+                      .enabled = selected,
+                      .run = [this] { remove(true); }});
   commands.push_back({.id = "new-folder",
                       .title = "New Folder\u2026",
                       .keywords = {"make", "create", "directory", "mkdir"},
@@ -133,7 +179,7 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
   items.push_back(separator("gap"));
   items.push_back(menuItem("rename", "Rename\u2026", act([this] { rename(); }), item && !many,
                            MenuMark::None, keys("rename")));
-  items.push_back(menuItem("delete", "Delete", act([this] { confirmDelete(); }), item != nullptr,
+  items.push_back(menuItem("delete", "Delete", act([this] { remove(false); }), item != nullptr,
                            MenuMark::None, keys("delete")));
   items.push_back(separator("making"));
   items.push_back(menuItem("new-folder", "New Folder\u2026", act([this] { newFolder(); }),
@@ -148,25 +194,154 @@ Popup Organizer::question() {
   if (naming_ != Naming::None) {
     return namingQuestion();
   }
-  auto cancel = Action{owner_.token(), [this] { deleting_.clear(); }};
+  return !deleting_.empty() ? deletingQuestion() : clashQuestion();
+}
+
+Popup Organizer::deletingQuestion() {
+  auto cancel = Action{owner_.token(), [this] {
+                         deleting_.clear();
+                         if (deletingToUndo_) {
+                           leaveUndone();
+                         }
+                       }};
   bool one = deleting_.size() == 1;
-  auto asked = paragraph(
-      "question", one ? "Delete " + leaf(deleting_.front()) +
-                            (deletingFolders_ ? " and everything in it" : "") +
-                            "? This cannot be undone."
-                      : "Delete these " + std::to_string(deleting_.size()) + " items" +
-                            (deletingFolders_ ? ", and everything in the folders among them" : "") +
-                            "? This cannot be undone.");
+  auto what = one ? leaf(deleting_.front()) + (deletingFolders_ ? " and everything in it" : "")
+                  : "these " + std::to_string(deleting_.size()) + " items" +
+                        (deletingFolders_ ? ", and everything in the folders among them" : "");
+  auto verb = std::string(redoing_ ? "Redo" : "Undo");
+  auto asked = !deletingToUndo_ ? "Permanently delete " + what + "?"
+                                : verb + "ing this permanently deletes " + what + ".";
+  auto question = paragraph("question", asked + " This cannot be undone.");
+  auto accept = deletingToUndo_ ? verb : std::string("Delete");
   auto buttons =
-      row("answer",
-          {spacer("gap"), defaultButton("delete", "Delete", {owner_.token(), [this] { remove(); }}),
-           button("keep", "Cancel", cancel)});
-  auto title = !one ? "Delete Items" : deletingFolders_ ? "Delete Folder" : "Delete File";
-  auto result = dialog("delete", title, column("confirm", {std::move(asked), std::move(buttons)}),
-                       380, 96, cancel);
+      row("answer", {spacer("gap"),
+                     defaultButton("delete", accept, {owner_.token(), [this] { removeAsked(); }}),
+                     button("keep", "Cancel", cancel)});
+  auto title = deletingToUndo_    ? verb.c_str()
+               : !one             ? "Delete Items"
+               : deletingFolders_ ? "Delete Folder"
+                                  : "Delete File";
+  auto result =
+      dialog("delete", title, column("confirm", {std::move(question), std::move(buttons)}), 380, 96,
+             cancel);
   result.focus = true;
   result.escape = true;
   return result;
+}
+
+// What to do about the files of a paste whose names are taken: for one, buttons that each do it;
+// for several, a table of them, whose selected rows the buttons choose for, all of them at first.
+Popup Organizer::clashQuestion() {
+  auto &asked = *clashing_.front();
+  const auto &locale = browser_.conventions();
+  auto cancel = Action{owner_.token(), [this] { clashing_.pop_front(); }};
+  auto into = leaf(asked.folder).empty() ? asked.folder : leaf(asked.folder);
+  auto describe = [&](const Clash::Side &side) {
+    auto time = formatTime(side.modified, locale);
+    auto what = side.folder ? std::string("Folder") : formatSize(side.size, locale);
+    return time.empty() ? what : what + ", " + time;
+  };
+  bool lost = std::ranges::any_of(asked.clashes, [](const Clash &each) { return !each.trashed; });
+  auto note = label("note",
+                    lost ? "What is replaced is permanently deleted."
+                         : "What is replaced goes to the Trash.",
+                    LabelStyle::Secondary);
+  std::vector<Element> parts;
+  float width = 420, height = 0;
+  if (asked.clashes.size() == 1) {
+    const auto &clash = asked.clashes.front();
+    auto choose = [&](Choice choice) {
+      return Action{owner_.token(), [this, choice] {
+                      clashing_.front()->choices.front() = choice;
+                      answer();
+                    }};
+    };
+    auto folder = leaf(parent(clash.target));
+    parts.push_back(paragraph("question", leaf(clash.target) + " already exists in " +
+                                              (folder.empty() ? "/" : folder) + "."));
+    parts.push_back(grid(
+        "sides", {labelled("new", label("new-label", "New:"),
+                           {label("new-side", describe(clash.pasted), LabelStyle::Tabular)}),
+                  labelled("there", label("there-label", "Existing:"),
+                           {label("there-side", describe(clash.there), LabelStyle::Tabular)})}));
+    parts.push_back(std::move(note));
+    parts.push_back(
+        row("answer", {spacer("gap"), defaultButton("both", "Keep Both", choose(Choice::KeepBoth)),
+                       button("replace", "Replace", choose(Choice::Replace)),
+                       button("keep", "Cancel", cancel)}));
+    height = 136;
+  } else {
+    width = 700;
+    height = 360;
+    parts.push_back(paragraph("question", std::to_string(asked.clashes.size()) +
+                                              " items already exist in " + into + "."));
+    Table table;
+    table.columns = {{"name", "Name", fill().atLeast(120)},
+                     {"new", "New", fixed(200), false, true},
+                     {"there", "Existing", fixed(200), false, true},
+                     {"action", "Action", fixed(80)}};
+    table.count = asked.clashes.size();
+    table.row = [this, describe, &asked](size_t index) {
+      TableRow result;
+      if (clashing_.empty() || clashing_.front().get() != &asked || index >= asked.clashes.size()) {
+        return result;
+      }
+      const auto &clash = asked.clashes[index];
+      // By where it goes in the folder pasted into, since folders are merged.
+      auto name = files::within(clash.target, asked.folder) && asked.folder != "/"
+                      ? clash.target.substr(asked.folder.size() + 1)
+                      : clash.target;
+      result.icon = clash.pasted.folder ? Icon::Folder : Icon::File;
+      result.cells = {std::move(name), describe(clash.pasted), describe(clash.there),
+                      nameOf(asked.choices[index])};
+      result.identity = clash.target;
+      return result;
+    };
+    table.selected = asked.row.bind();
+    table.selection = asked.rows.bind();
+    table.contents = "clashes";
+    auto list = ui::table("clashes", std::move(table));
+    list.label = "Items that already exist";
+    list.height = fill();
+    parts.push_back(std::move(list));
+    auto choose = [&](std::string key, const char *title, Choice choice) {
+      return button(std::move(key), title, {owner_.token(), [this, choice] {
+                                              auto &asked = *clashing_.front();
+                                              for (auto index : asked.rows.get()) {
+                                                asked.choices[index] = choice;
+                                              }
+                                            }});
+    };
+    note.width = fill();
+    parts.push_back(
+        row("choices",
+            {label("selected", "Selected items:"), choose("replace", "Replace", Choice::Replace),
+             choose("both", "Keep Both", Choice::KeepBoth), choose("skip", "Skip", Choice::Skip)}));
+    parts.push_back(row("answer", {std::move(note),
+                                   defaultButton("continue", asked.files.cut ? "Move" : "Copy",
+                                                 {owner_.token(), [this] { answer(); }}),
+                                   button("keep", "Cancel", cancel)}));
+  }
+  auto result =
+      dialog("clash", asked.clashes.size() == 1 ? "File Already Exists" : "Files Already Exist",
+             column("confirm", std::move(parts)), width, height, cancel);
+  result.focus = true;
+  result.escape = true;
+  if (asked.clashes.size() > 1) {
+    result.focusOn = "clashes";
+  }
+  return result;
+}
+
+void Organizer::answer() {
+  auto asked = std::move(clashing_.front());
+  clashing_.pop_front();
+  Choices choices;
+  for (size_t index = 0; index < asked->clashes.size(); ++index) {
+    choices[asked->clashes[index].target] = asked->choices[index];
+  }
+  start(std::move(asked->files), std::move(asked->folder), asked->pasted, std::move(choices),
+        std::move(asked->places));
 }
 
 std::string Organizer::pasteFolder() const {
@@ -234,18 +409,132 @@ base::Async<bool> Organizer::pasteInto(std::string folder) {
 }
 
 void Organizer::transfer(FileList files, std::string folder, bool pasted) {
+  host_.perform([this, files = std::move(files), folder = std::move(folder), pasted] {
+    return weigh(files, folder, pasted);
+  });
+}
+
+base::Async<bool> Organizer::weigh(FileList files, std::string folder, bool pasted) {
+  auto places = co_await trashPlaces(executor_);
+  if (!running_) {
+    co_return false;
+  }
+  // On the thread that is not held up by a long copy.
+  edits_.clashes(files, folder, places,
+                 [this, files, folder, pasted, places](std::vector<Clash> clashes) {
+                   if (clashes.empty()) {
+                     start(files, folder, pasted, {}, places);
+                     return;
+                   }
+                   auto asking = std::make_unique<Clashing>();
+                   asking->files = files;
+                   asking->folder = folder;
+                   asking->pasted = pasted;
+                   asking->places = places;
+                   asking->choices.assign(clashes.size(), Choice::KeepBoth);
+                   std::set<size_t> all;
+                   for (size_t index = 0; index < clashes.size(); ++index) {
+                     all.insert(all.end(), index);
+                   }
+                   asking->row.set(0);
+                   asking->rows.set(std::move(all));
+                   asking->clashes = std::move(clashes);
+                   clashing_.push_back(std::move(asking));
+                   host_.invalidate();
+                 });
+  co_return true;
+}
+
+void Organizer::start(FileList files, std::string folder, bool pasted, Choices choices,
+                      TrashPlaces places) {
   auto into = leaf(folder);
   auto what = named(files.paths) + " to " + (into.empty() ? folder : into);
+  auto past = (files.cut ? "Move of " : "Copy of ") + named(files.paths);
   auto moved = files;
   began((files.cut ? "Moving " : "Copying ") + what, (files.cut ? "Moved " : "Copied ") + what,
-        transfers_.paste(std::move(moved), std::move(folder),
-                         [this, files = std::move(files), pasted](Operations::Result done) {
+        transfers_.paste(std::move(moved), std::move(folder), std::move(choices), std::move(places),
+                         [this, files = std::move(files), pasted, past](Operations::Result done) {
                            if (pasted && files.cut && done.ok()) {
                              held(std::nullopt);
                              host_.perform([this, files] { return clearClipboard(files); });
                            }
+                           did(past, std::move(done.steps));
                            ended(done);
                          }));
+}
+
+void Organizer::did(std::string what, std::vector<Step> steps) {
+  if (steps.empty()) {
+    return;
+  }
+  // What was undone cannot be done again over what has been done since.
+  undone_.clear();
+  done_.push_back({std::move(what), std::move(steps)});
+  if (done_.size() > kMostUndone) {
+    done_.erase(done_.begin());
+  }
+}
+
+void Organizer::undo(bool again) {
+  auto &from = again ? undone_ : done_;
+  if (from.empty() || undoing_ || busy()) {
+    return;
+  }
+  undoing_ = std::move(from.back());
+  from.pop_back();
+  redoing_ = again;
+  host_.perform([this] { return weighUndo(); });
+}
+
+base::Async<bool> Organizer::weighUndo() {
+  auto places = co_await trashPlaces(executor_);
+  if (!running_) {
+    co_return false;
+  }
+  undoPlaces_ = places;
+  std::vector<std::string> added;
+  for (const auto &step : undoing_->steps) {
+    if (step.kind == Step::Kind::Added) {
+      added.push_back(step.to);
+    }
+  }
+  edits_.untrashable(std::move(added), std::move(places), true,
+                     [this](std::vector<std::string> lost) {
+                       if (lost.empty()) {
+                         startUndo();
+                       } else if (!deleting_.empty()) {
+                         leaveUndone();
+                       } else {
+                         deleting_ = std::move(lost);
+                         deletingFolders_ = false;
+                         deletingToUndo_ = true;
+                         host_.invalidate();
+                       }
+                     });
+  co_return true;
+}
+
+void Organizer::startUndo() {
+  auto what = within(undoing_->what);
+  began((redoing_ ? "Redoing " : "Undoing ") + what, (redoing_ ? "Redid " : "Undid ") + what,
+        transfers_.undo(undoing_->steps, std::move(undoPlaces_), [this](Operations::Result done) {
+          // What could not be undone is left as it is, and what was done before it can be undone.
+          if (!done.steps.empty()) {
+            (redoing_ ? done_ : undone_).push_back({undoing_->what, std::move(done.steps)});
+          } else if (done.canceled) {
+            leaveUndone();
+          }
+          undoing_.reset();
+          if (!done.made.empty()) {
+            browser_.reveal(done.made.front());
+          }
+          ended(done);
+        }));
+}
+
+void Organizer::leaveUndone() {
+  (redoing_ ? undone_ : done_).push_back(std::move(*undoing_));
+  undoing_.reset();
 }
 
 void Organizer::began(std::string title, std::string finished,
@@ -410,14 +699,61 @@ base::Async<bool> Organizer::clearClipboard(FileList files) {
   co_return co_await host_.window().writeClipboard(std::vector<window::ClipboardItem>{});
 }
 
-void Organizer::confirmDelete() {
-  deleting_ = browser_.selectedPaths();
-  deletingFolders_ = 0;
-  for (const auto *item : browser_.selectedItems()) {
-    if (item->folder) {
-      ++deletingFolders_;
-    }
+void Organizer::remove(bool permanently) { remove(browser_.selectedPaths(), permanently); }
+
+void Organizer::remove(std::vector<std::string> paths, bool permanently) {
+  if (paths.empty() || asking()) {
+    return;
   }
+  if (!permanently) {
+    host_.perform([this, paths = std::move(paths)] { return weighRemoval(paths); });
+    return;
+  }
+  deletingFolders_ = std::ranges::any_of(paths, [this](const std::string &path) {
+    auto shown = std::ranges::find(browser_.shown(), path, &Item::path);
+    return shown != browser_.shown().end() && shown->folder;
+  });
+  deletingToUndo_ = false;
+  deleting_ = std::move(paths);
+}
+
+base::Async<bool> Organizer::weighRemoval(std::vector<std::string> paths) {
+  auto places = co_await trashPlaces(executor_);
+  if (!running_) {
+    co_return false;
+  }
+  edits_.untrashable(paths, places, false, [this, paths, places](std::vector<std::string> lost) {
+    if (!lost.empty()) {
+      remove(paths, true);
+      host_.invalidate();
+      return;
+    }
+    auto what = named(paths);
+    began("Deleting " + what, "Deleted " + what,
+          transfers_.trash(paths, places, [this, what](Operations::Result done) {
+            did("Delete of " + what, std::move(done.steps));
+            ended(done);
+          }));
+  });
+  co_return true;
+}
+
+void Organizer::putBack(const std::vector<Trashed> &items) {
+  if (items.empty()) {
+    return;
+  }
+  std::vector<Step> steps;
+  std::vector<std::string> paths;
+  for (const auto &item : items) {
+    steps.push_back({Step::Kind::Trashed, item.from, item.held});
+    paths.push_back(item.from);
+  }
+  auto what = named(paths);
+  began("Putting back " + what, "Put back " + what,
+        transfers_.undo(std::move(steps), {}, [this, what](Operations::Result done) {
+          did("Put Back of " + what, std::move(done.steps));
+          ended(done);
+        }));
 }
 
 void Organizer::newFolder() {
@@ -474,7 +810,10 @@ void Organizer::name() {
     naming_ = Naming::None;
     editing_ = "Making " + typed + "...";
     say();
-    edits_.makeFolder(namingAt_, typed, [this](Operations::Result done) { made(done); });
+    edits_.makeFolder(namingAt_, typed, [this](Operations::Result done) {
+      did("New Folder", done.steps);
+      made(done);
+    });
     return;
   }
   auto path = namingAt_;
@@ -489,7 +828,10 @@ void Organizer::name() {
   naming_ = Naming::None;
   editing_ = "Renaming " + leaf(path) + "...";
   say();
-  edits_.rename(path, typed, [this](Operations::Result done) { made(done); });
+  edits_.rename(path, typed, [this, was = leaf(path)](Operations::Result done) {
+    did("Rename of " + was, done.steps);
+    made(done);
+  });
 }
 
 void Organizer::made(Operations::Result done) {
@@ -523,8 +865,12 @@ Popup Organizer::namingQuestion() {
   return result;
 }
 
-void Organizer::remove() {
+void Organizer::removeAsked() {
   auto paths = std::exchange(deleting_, {});
+  if (deletingToUndo_) {
+    startUndo();
+    return;
+  }
   auto what = named(paths);
   began("Deleting " + what, "Deleted " + what,
         transfers_.remove(std::move(paths), [this](Operations::Result done) { ended(done); }));

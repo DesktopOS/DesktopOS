@@ -7,12 +7,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <ui/commands.h>
 #include <ui/controls.h>
 #include <ui/files/browser.h>
 #include <ui/files/notice.h>
 #include <ui/files/operations.h>
+#include <ui/files/trash.h>
 #include <vector>
 
 namespace desktop::window {
@@ -23,20 +25,20 @@ namespace desktop::ui {
 class WindowHost;
 }
 
-// Cutting, copying, pasting, deleting and renaming the files a browser shows, and making folders,
-// in the window showing it: what the Files application and the file dialogs the Open service draws
-// share. Separate from browser.h because it uses the window's clipboard and Operations' thread,
-// which the build machine's tests do not have. See library/ui/files.md#cut-copy-paste-and-delete
-// and #new-folders-and-renaming.
+// Cutting, copying, pasting, deleting and renaming the files a browser shows, making folders, and
+// undoing these, in the window showing it: what the Files application and the file dialogs the Open
+// service draws share. Separate from browser.h because it uses the window's clipboard and
+// Operations' thread, which the build machine's tests do not have. See
+// library/ui/files.md#cut-copy-paste-and-delete, #undo and #new-folders-and-renaming.
 namespace desktop::ui::files {
 
 // Puts a browser's selected entries on the window's clipboard, pastes what the clipboard holds,
-// moves or copies files dropped on the browser, deletes the selection once a person agrees, renames
-// an entry and makes a folder with the name a person gives, saying in the browser's status line
-// what it is doing, and in a notice and the window's status how far it has come and what failed. It
-// offers these as
-// commands and as context menu items, and declares the questions they ask. Everything belongs to
-// the executor's thread; stop it before the host drains.
+// moves or copies files dropped on the browser, moves the selection to the Trash or deletes it for
+// good once a person agrees, renames an entry and makes a folder with the name a person gives, and
+// undoes and redoes these, saying in the browser's status line what it is doing, and in a notice
+// and the window's status how far it has come and what failed. It offers these as commands and as
+// context menu items, and declares the questions they ask. Everything belongs to the executor's
+// thread; stop it before the host drains.
 class Export Organizer {
 public:
   // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. `status`
@@ -53,10 +55,11 @@ public:
   void readClipboard();
   void observe(const window::Event &event);
 
-  // Cut, Copy, Paste, Rename and Delete, on Super+X, Super+C, Super+V, F2 and Delete, enabled
-  // while the browser's table has the keyboard (`focused`), and New Folder, on Control+Shift+N,
-  // enabled while a folder is shown; none of them while the owner asks something else (`asked`) or
-  // this asks something. Cut comes after a separator.
+  // Undo and Redo, on Super+Z and Super+Shift+Z, naming what they do; Cut, Copy, Paste, Rename,
+  // Delete and Delete Permanently, on Super+X, Super+C, Super+V, F2, Delete and Shift+Delete,
+  // enabled while the browser's table has the keyboard (`focused`), as Undo and Redo are; and New
+  // Folder, on Control+Shift+N, enabled while a folder is shown; none of them while the owner asks
+  // something else (`asked`) or this asks something. Undo comes after a separator.
   std::vector<Command> commands(bool focused, bool asked = false);
 
   // The context menu's items for what the browser has selected: Cut, Copy, Paste, Paste Into
@@ -65,9 +68,12 @@ public:
   // a selection, Paste and New Folder go into the folder shown.
   std::vector<Element> menu(const Commands &commands);
 
-  // The question deleting or mayClose asks, or the name New Folder and Rename ask for: a dialog to
-  // declare over the browser's window while asking().
-  bool asking() const { return close_ || !deleting_.empty() || naming_ != Naming::None; }
+  // The question deleting for good, undoing, pasting where names are taken or mayClose asks, or the
+  // name New Folder and Rename ask for: a dialog to declare over the browser's window while
+  // asking().
+  bool asking() const {
+    return close_ || !deleting_.empty() || naming_ != Naming::None || !clashing_.empty();
+  }
   Popup question();
 
   // What has failed, until it is closed, and once a paste or delete has run for a couple of
@@ -86,8 +92,18 @@ public:
   // Moves files into a folder, or copies them, as a drop on the browser asks (Options::dropped).
   // Files `pasted` from the clipboard as cut leave it, unless something else is there by then.
   void transfer(FileList files, std::string folder, bool pasted = false);
-  // Asks whether to delete the selected entries.
-  void confirmDelete();
+  // Moves the selected entries to the Trash, or asks whether to delete them for good where there is
+  // none, or when `permanently` is asked for.
+  void remove(bool permanently);
+  // The same for `paths`, whatever is selected.
+  void remove(std::vector<std::string> paths, bool permanently);
+  // Puts back what was moved to the Trash, by where each is there and where it was.
+  void putBack(const std::vector<Trashed> &items);
+
+  // Undoes the last request that changed something, or with `again` does what was last undone
+  // again. Asks first when that deletes files for good, where there is no Trash. The window
+  // remembers its own requests alone, while it is open.
+  void undo(bool again = false);
   // Asks for the name of a folder to make in pasteFolder(), offering "New Folder", or "New Folder
   // 2" and so on where that is taken, and selects it once made.
   void newFolder();
@@ -120,7 +136,40 @@ private:
   base::Async<bool> pasteInto(std::string folder);
   base::Async<bool> clearClipboard(FileList files);
   void held(std::optional<FileList> files);
-  void remove();
+
+  // A paste or drop whose files' names are taken: what is asked about each, and which rows of the
+  // table asking it are selected.
+  struct Clashing {
+    FileList files;
+    std::string folder;
+    bool pasted = false;
+    TrashPlaces places;
+    std::vector<Clash> clashes;
+    std::vector<Choice> choices;
+    State<std::optional<size_t>> row{std::nullopt};
+    State<std::set<size_t>> rows{std::set<size_t>()};
+  };
+  // Finds what clashes before a transfer, and then starts it or asks.
+  base::Async<bool> weigh(FileList files, std::string folder, bool pasted);
+  void start(FileList files, std::string folder, bool pasted, Choices choices, TrashPlaces places);
+  void answer();
+
+  // Something the window did that can be undone, or undid that can be done again, as its command
+  // names it: "Move of 3 items".
+  struct Past {
+    std::string what;
+    std::vector<Step> steps;
+  };
+  void did(std::string what, std::vector<Step> steps);
+  base::Async<bool> weighUndo();
+  void startUndo();
+  void leaveUndone();
+  base::Async<bool> weighRemoval(std::vector<std::string> paths);
+
+  // Deletes for good what a person was asked about.
+  void removeAsked();
+  Popup clashQuestion();
+  Popup deletingQuestion();
   Popup namingQuestion();
   Popup closingQuestion();
   // A paste or delete was asked for, or ended.
@@ -179,9 +228,19 @@ private:
   bool canPaste_ = false;
   // Closes the window, while asking whether to stop what is under way to do it.
   std::function<void()> close_;
-  // What Delete asks to delete, and how many folders are among the entries selected.
+  // What a person is asked about deleting for good, whether folders are among it, and whether it is
+  // undoing, or redoing, that would.
   std::vector<std::string> deleting_;
-  size_t deletingFolders_ = 0;
+  bool deletingFolders_ = false;
+  bool deletingToUndo_ = false;
+  // The pastes whose names clash, the first asked about.
+  std::deque<std::unique_ptr<Clashing>> clashing_;
+  // What can be undone and done again, the last at the end; and what is being weighed or undone,
+  // whether that is to do it again, and the volumes with a Trash as it was weighed.
+  std::vector<Past> done_, undone_;
+  std::optional<Past> undoing_;
+  bool redoing_ = false;
+  TrashPlaces undoPlaces_;
   // What a question about a name is for, the folder a new one goes in or the path renamed, the
   // name typed, what of it the field starts with selected, and why it was not taken.
   Naming naming_ = Naming::None;
