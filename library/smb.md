@@ -100,6 +100,24 @@ SET_INFO, and FSCTLs. A READ answers at most the server's largest read, and a WR
 its largest write. `Session::shares` binds srvsvc on IPC$'s pipe of that name and calls
 NetrShareEnum at level 1, reading the answer's fragments from the pipe until the last.
 
+## Names
+
+Paths here have `/` between names, which are backslashes on the wire. SMB refuses some characters
+in a name or gives them a meaning of its own, as it does a backslash and the colon that names a
+stream of a file, and this system's names may hold all but `/`. Those characters travel, and are
+stored by the server, as the private-use ones macOS's client and Linux's store in their place, so
+each sees the names the others gave (`toWirePath` in [wire.h](../user-include/smb/wire.h)):
+
+| In a name here | On the server |
+|---|---|
+| `"` `*` `:` `<` `>` `?` `\` `\|` | U+F020 to U+F027 |
+| A space that ends it | U+F028 |
+| A period that ends it | U+F029 |
+| U+0001 to U+001F | U+F001 to U+F01F |
+
+A name a server's own programs gave such a character is listed as the server chooses, as Samba lists
+it by a short name it makes up.
+
 ## Leases
 
 Negotiation offers leasing and directory leasing, and `Connection::leasing()` and
@@ -144,14 +162,14 @@ through which `smb connect`, `smb disconnect`, `smb mounts` and `smb logon` ask 
 
 ## Tests
 
-`smb-test` checks the encoding on the build machine: the header, UTF-16, the NTLM messages against
-[MS-NLMP] 4.2.4's example, URLs and the share listing's PDUs. The suite's `useSmbVectors` checks
-NTLMv2 against the same example, and the pre-authentication hash, keys, CMAC signatures and the
-encryption of both ciphers' examples against Microsoft's Open Specifications blog
+`smb-test` checks the encoding on the build machine: the header, UTF-16, names, the NTLM messages
+against [MS-NLMP] 4.2.4's example, URLs and the share listing's PDUs. The suite's `useSmbVectors`
+checks NTLMv2 against the same example, and the pre-authentication hash, keys, CMAC signatures and
+the encryption of both ciphers' examples against Microsoft's Open Specifications blog
 ([testsuite/smbvectors.h](../apps/testsuite/smbvectors.h)); GMAC has no published example. `useSmb`
-runs the `smb` command against Samba, which `tools/run.py` starts when it is
-installed (Homebrew's `samba`, or Ubuntu's `samba` and `smbclient`), with a share that signs and one that demands encryption, and skips without it: the
-shares, directories, a file read in four pieces, AES-128-GCM negotiated and signing with GMAC (CMAC
-from Samba 4.25.3, which no longer offers GMAC), encryption asked
-for and demanded, and the messages for a wrong password, a login not kept, and a missing share and
-file.
+runs the `smb` command against Samba, which `tools/run.py` starts when it is installed (Homebrew's
+`samba`, or Ubuntu's `samba` and `smbclient`), with a share that signs and one that demands
+encryption, and skips without it: the shares, directories, a file read in four pieces, AES-128-GCM
+negotiated and signing with GMAC (CMAC from Samba 4.25.3, which no longer offers GMAC), encryption
+asked for and demanded, and the messages for a wrong password, a login not kept, and a missing share
+and file.

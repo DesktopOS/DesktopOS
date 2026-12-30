@@ -1102,17 +1102,17 @@ Attributes readAttributes(Reader &reader) {
   attributes.attributes = reader.u32();
   return attributes;
 }
+
+// A path without the separators it starts with, since paths on the wire are relative to the share.
+std::string_view relative(std::string_view path) {
+  path.remove_prefix(std::min(path.find_first_not_of('/'), path.size()));
+  return path;
+}
 } // namespace
 
 base::Async<Status> Tree::create(const Open &open, Opened &into) {
-  // Names are separated by backslashes on the wire, with none leading.
-  std::string path = open.path;
-  std::replace(path.begin(), path.end(), '/', '\\');
-  while (!path.empty() && (path.front() == '\\')) {
-    path.erase(path.begin());
-  }
   Bytes name;
-  if (!toUtf16(path, name) || (name.size() > UINT16_MAX)) {
+  if (!toWirePath(relative(open.path), name) || (name.size() > UINT16_MAX)) {
     co_return kObjectNameInvalid;
   }
 
@@ -1356,13 +1356,8 @@ base::Async<Status> Tree::setDeleting(FileId file) {
 }
 
 base::Async<Status> Tree::rename(FileId file, const std::string &to, bool replace) {
-  std::string path = to;
-  std::replace(path.begin(), path.end(), '/', '\\');
-  while (!path.empty() && (path.front() == '\\')) {
-    path.erase(path.begin());
-  }
   Bytes name;
-  if (!toUtf16(path, name)) {
+  if (!toWirePath(relative(to), name)) {
     co_return kObjectNameInvalid;
   }
   Bytes data;
@@ -1432,7 +1427,7 @@ base::Async<Status> Tree::list(FileId directory, std::vector<Entry> &into) {
       if (!record.ok()) {
         co_return kInvalidNetworkResponse;
       }
-      entry.name = fromUtf16(name);
+      entry.name = fromWireName(name);
       if ((entry.name != ".") && (entry.name != "..")) {
         into.push_back(std::move(entry));
       }

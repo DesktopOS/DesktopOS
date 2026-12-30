@@ -81,7 +81,8 @@ SmbFs serves a connected share through the volume library with a
 share's maximal access):
 
 - **Names** are UTF-16 on the wire and UTF-8 here, matched ignoring case as the servers match
-  them.
+  them. Characters SMB refuses in a name, such as `:` and `?`, are kept as macOS and Linux keep
+  them on a share ([names](../library/smb.md#names)).
 - **Inodes** are the server's file identifiers, which listings give (`FileIdFullDirectoryInformation`);
   where a server gives none, one is made up for the mount's life. SMB opens files by path, so the
   format keeps the directory and name of everything it has listed, and forgets what a later listing

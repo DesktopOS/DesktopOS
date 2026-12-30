@@ -93,6 +93,32 @@ void text() {
                                                        "A");
 }
 
+// Names holding what SMB's cannot, which travel as the private-use characters macOS and Linux
+// store in their place.
+void names() {
+  using namespace desktop::smb;
+  auto wire = [](std::string_view path) {
+    Bytes encoded;
+    return toWirePath(path, encoded) ? fromUtf16(encoded) : std::string("refused");
+  };
+  auto back = [](std::string_view name) {
+    Bytes encoded;
+    return toWirePath(name, encoded) ? fromWireName(encoded) : std::string("refused");
+  };
+  check("a path's separators are backslashes", wire("a/b.c/d e") == "a\\b.c\\d e");
+  check("reserved characters have stand-ins",
+        wire("\"*:<>?\\|") == "\uf020\uf021\uf022\uf023\uf024\uf025\uf026\uf027");
+  check("a space or a period has one where it ends a name",
+        wire("a. b /.c./d ") == "a. b\uf028\\.c\uf029\\d\uf028");
+  check("a control character has one", wire("a\nb") == "a\uf00ab");
+  for (std::string_view name :
+       {"12:30?", "back\\slash", "ends. ", "...", "a\tb", "\u00e9\U0001f642", "plain.txt"}) {
+    check("a name comes back as it was", back(name) == name);
+  }
+  Bytes broken;
+  check("a path that is not UTF-8 is refused", !toWirePath("\xc3", broken));
+}
+
 void ntlmMessages() {
   using namespace desktop::smb;
   using namespace desktop::smb::ntlm;
@@ -284,6 +310,7 @@ void shares() {
 int main() {
   header();
   text();
+  names();
   ntlmMessages();
   urls();
   shares();

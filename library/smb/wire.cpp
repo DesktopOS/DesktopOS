@@ -128,6 +128,62 @@ bool toUtf16(std::string_view text, Bytes &into) {
   return true;
 }
 
+namespace {
+// The characters SMB names cannot hold, each at the private-use character that stands for it less
+// kStandIn, and after them a space and a period, which stand in only where they end a name. A
+// control character is its own value above kControlStandIn.
+constexpr std::u32string_view kReserved = U"\"*:<>?\\|";
+constexpr char32_t kStandIn = 0xf020;
+constexpr char32_t kEndingSpace = 0xf028;
+constexpr char32_t kEndingPeriod = 0xf029;
+constexpr char32_t kControlStandIn = 0xf000;
+} // namespace
+
+bool toWirePath(std::string_view path, Bytes &into) {
+  if (!text::valid(path)) {
+    return false;
+  }
+  std::string wire;
+  wire.reserve(path.size());
+  for (size_t offset = 0; offset < path.size();) {
+    auto character = text::next(path, offset);
+    auto ends = (offset == path.size()) || (path[offset] == '/');
+    if (character == '/') {
+      character = '\\';
+    } else if (auto at = kReserved.find(character); at != std::u32string_view::npos) {
+      character = kStandIn + static_cast<char32_t>(at);
+    } else if ((character == ' ') && ends) {
+      character = kEndingSpace;
+    } else if ((character == '.') && ends) {
+      character = kEndingPeriod;
+    } else if (character && (character < ' ')) {
+      character += kControlStandIn;
+    }
+    text::append(wire, character);
+  }
+  return toUtf16(wire, into);
+}
+
+std::string fromWireName(std::span<const uint8_t> name) {
+  auto wire = fromUtf16(name);
+  std::string into;
+  into.reserve(wire.size());
+  for (size_t offset = 0; offset < wire.size();) {
+    auto character = text::next(wire, offset);
+    if ((character >= kStandIn) && (character < kStandIn + kReserved.size())) {
+      character = kReserved[character - kStandIn];
+    } else if (character == kEndingSpace) {
+      character = ' ';
+    } else if (character == kEndingPeriod) {
+      character = '.';
+    } else if ((character > kControlStandIn) && (character < kControlStandIn + ' ')) {
+      character -= kControlStandIn;
+    }
+    text::append(into, character);
+  }
+  return into;
+}
+
 void encode(const Header &header, Writer &into) {
   into.u32(kProtocolId);
   into.u16(kHeaderSize);

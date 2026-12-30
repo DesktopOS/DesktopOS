@@ -89,6 +89,13 @@ std::string fromUtf16(std::span<const uint8_t> text);
 // UTF-16LE from UTF-8. False if `text` is not UTF-8.
 bool toUtf16(std::string_view text, Bytes &into);
 
+// A path on a share as the wire has it, and a name there as this system has it: '/' between names
+// is '\\', and the characters SMB gives a meaning of its own or refuses in a name, which this
+// system's names may hold, are the private-use ones macOS and Linux store in their place. False if
+// `path` is not UTF-8. See library/smb.md#names.
+bool toWirePath(std::string_view path, Bytes &into);
+std::string fromWireName(std::span<const uint8_t> name);
+
 inline uint16_t load16(const uint8_t *at) { return static_cast<uint16_t>(at[0] | (at[1] << 8)); }
 inline uint32_t load32(const uint8_t *at) {
   return static_cast<uint32_t>(at[0]) | (static_cast<uint32_t>(at[1]) << 8) |

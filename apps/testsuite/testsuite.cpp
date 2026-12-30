@@ -10477,6 +10477,18 @@ static int useSmbMount() {
         "a file another client replaced did not read once renamed");
   check(!unlink((target + "/kept.txt").c_str()), "removing a replaced file failed");
 
+  // Names holding what SMB refuses or gives a meaning of its own.
+  for (const char *name : {"12:30?.txt", "back\\slash", "ends."}) {
+    {
+      std::ofstream(target + "/" + name) << name;
+    }
+    check(read(target + "/" + name) == name, "a file with characters SMB refuses did not read");
+    check(listing("").find(name) != std::string::npos,
+          "a file with characters SMB refuses is not on the server by its name");
+    check(!unlink((target + "/" + name).c_str()),
+          "removing a file with characters SMB refuses failed");
+  }
+
   // Removing a file depends on its directory, not on the file, which SMB has the other way round.
   {
     std::ofstream(target + "/readonly.txt") << "read-only\n";
