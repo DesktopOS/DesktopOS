@@ -273,7 +273,12 @@ input method's would, by text-input-v3, once it says that the field a person is 
 none does within a tenth of a second, and in any X11 program, it is pasted: the bridge copies and
 selects it in Linux, sends Shift+Insert, and puts back what was copied and selected half a second
 after the program read it, or two seconds later where none did. The host's clipboard and its history
-have no part in it. A Linux program that pastes within that time pastes the text too.
+have no part in it. A Linux program that pastes within that time pastes the text too. Text that comes
+before the last has gone in goes in with it.
+
+Such a program also says by text-input-v3 where its caret is, which the bridge passes on as CARET, for
+the host to open its emoji picker beside ([the caret](../windows.md#the-caret)). X11 programs, and
+Wayland's that take no text from an input method, say nothing of theirs.
 
 A program that locks the pointer [captures](../windows.md#relative-pointer-capture) the host's, and
 one that inhibits shortcuts captures [the keyboard](../windows.md#keyboard-capture). Cursors a

@@ -68,6 +68,7 @@ enum desktop_bridge_type {
   DESKTOP_BRIDGE_TRAY_MENU = 30,
   DESKTOP_BRIDGE_TRAY_GONE = 31,
   DESKTOP_BRIDGE_ASKED = 32,
+  DESKTOP_BRIDGE_CARET = 33,
 
   // From the worker.
   DESKTOP_BRIDGE_WELCOME = 64,
@@ -351,6 +352,17 @@ enum desktop_bridge_input_kind {
 // person is typing. A desktop_bridge_window, after which at most DESKTOP_BRIDGE_MOST_INSERTION
 // bytes of UTF-8 follow, with no control character.
 #define DESKTOP_BRIDGE_MOST_INSERTION 1024u
+
+// CARET: where the caret is that such text goes to, in the window's content, as the program says of
+// the field a person is in, or a width and height of zero where none takes text. A window has none
+// until the bridge says so.
+typedef struct desktop_bridge_caret {
+  uint32_t window;
+  int32_t x;
+  int32_t y;
+  uint32_t width;
+  uint32_t height;
+} desktop_bridge_caret;
 
 enum desktop_bridge_scroll {
   DESKTOP_BRIDGE_WHEEL = 0,

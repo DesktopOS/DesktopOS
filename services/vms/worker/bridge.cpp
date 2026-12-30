@@ -614,6 +614,19 @@ private:
       return true;
     }
 
+    case DESKTOP_BRIDGE_CARET: {
+      desktop_bridge_caret message;
+      if (!take(payload, message)) {
+        return false;
+      }
+      auto shown = find(message.window);
+      once(shown, [self, shown, message] {
+        self->executor_.spawn(
+            setCaret(shown, {message.x, message.y, message.width, message.height}));
+      });
+      return true;
+    }
+
     case DESKTOP_BRIDGE_CAPTURE_POINTER:
     case DESKTOP_BRIDGE_CAPTURE_KEYBOARD: {
       desktop_bridge_switch message;
@@ -1468,6 +1481,13 @@ private:
   static base::Task setCursorName(ShownPointer shown, std::string name) {
     if (!co_await shown->window.setCursor(name)) {
       (void)co_await shown->window.setCursor({});
+    }
+  }
+
+  // One a program puts where no window reaches is none.
+  static base::Task setCaret(ShownPointer shown, window::Rectangle caret) {
+    if (!co_await shown->window.setCaret(caret)) {
+      (void)co_await shown->window.setCaret({});
     }
   }
 
