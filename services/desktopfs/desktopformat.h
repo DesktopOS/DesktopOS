@@ -716,7 +716,9 @@ private:
   static uint64_t treeNeeds(const Object &object, bool changing);
 
   // Counts the lowest node above `index` in the object's lowestNodes, as it is about to be marked
-  // in `changed`, `placed` or `reserved`; with nothing marked or lent, the count starts again.
+  // in `changed`, `placed` or `reserved`; with nothing marked or lent, the count starts again. One
+  // marked already is counted already, so an index that moves from one of them to another is
+  // marked in the next before it leaves the last.
   static void marking(Object &object, uint64_t index);
 
   // Changes to objects' block lists that treeNeeds counts, an index each: no fewer than what all of
@@ -1241,10 +1243,10 @@ private:
   std::map<Inode, std::unique_ptr<Object>> objects_;
 
   // The objects a commit has to look at, by number: those changed, being published, holding
-  // blocks placed for writeback or not yet named. A superset, pruned by commits, so that what a
-  // commit costs follows what changed rather than everything loaded. Added to with every such
-  // change (see activate()), and kept pointing at what objects_ holds: install() replaces an entry
-  // with the object it installs, and trimming the table drops both.
+  // blocks placed or set aside for writeback, or not yet named. A superset, pruned by commits, so
+  // that what a commit costs follows what changed rather than everything loaded. Added to with
+  // every such change (see activate()), and kept pointing at what objects_ holds: install()
+  // replaces an entry with the object it installs, and trimming the table drops both.
   std::map<Inode, Object *> active_;
 
   void activate(Object &object) { active_.insert_or_assign(object.number, &object); }

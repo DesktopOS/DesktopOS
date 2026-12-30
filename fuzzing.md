@@ -141,6 +141,17 @@ side and a few far from any. At the end, repair over a copy must find nothing to
 
 `meson test -C build/aarch64 'desktopfs sparse files'` runs 16 such workloads.
 
+### Full volumes
+
+`--full` checks a volume with a few hundred blocks free, a different number in each workload.
+Writes to a dense file and a sparse one are accepted until the volume refuses them, and written
+back later, among commits, truncations and a snapshot taken and forgotten. Every write accepted
+must have a block to go to, as
+[Writing a file](services/storage.md#writing-a-file) promises, every commit must succeed, and the
+volume must read back once mounted again. It checks no stops.
+
+`meson test -C build/aarch64 'desktopfs full volumes'` runs 2,000 such workloads.
+
 ### What it does not cover
 
 - **Interleaving.** A workload makes one call at a time, so the races between a commit and the

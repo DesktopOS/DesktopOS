@@ -499,7 +499,10 @@ the last commit, and two paths more for its end moving and its tree getting deep
 no more than its whole tree. The lowest nodes are counted as indices are marked: one each
 time an index falls under another lowest node than the index marked before it, from when
 the object last had nothing marked (`DesktopFormat::marking`). A run of indices costs a
-path for every 128 of them, and indices strewn across a sparse file one path each.
+path for every 128 of them, and indices strewn across a sparse file one path each. An index
+is counted once on its way from set aside to placed to changed, and an object with only blocks
+set aside is counted too, so what is kept back when a write is accepted is still enough when it
+is written back.
 Allocation adds these up only once the volume is nearly full. Until then it uses a bound
 that counts such changes across the volume as they are made (`marks_`), which a commit
 counts afresh.
@@ -924,8 +927,8 @@ stays true.
 A dead list needs room to grow, and forgetting a snapshot writes the list it merges
 before the two it replaces are freed. Every entry is a block in use, so together the
 lists hold no more than one block of entries for every 256 in use. While a snapshot
-is held, allocation for data keeps twice that free, and removals and forgetting may
-use it, so neither fails on a full volume. A snapshot is refused if the volume does
+is held, allocation for data keeps twice that free, counting blocks set aside as in use, and
+removals and forgetting may use it, so neither fails on a full volume. A snapshot is refused if the volume does
 not have that room when it is taken. See `DesktopFormat::deadSpace`.
 
 A reachable block marked free is corruption, as is a block on a dead list that the

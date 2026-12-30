@@ -1506,6 +1506,9 @@ void DesktopFormat::marking(Object &object, uint64_t index) {
   if (object.changed.empty() && object.placed.empty() && object.reserved.empty() && !object.lent) {
     object.lowestNodes = 0;
     object.lastLowest = UINT64_MAX;
+  } else if (object.changed.contains(index) || object.placed.contains(index) ||
+             object.reserved.contains(index)) {
+    return;
   }
   auto lowest = index >> desktopfs::kFanoutShift;
   if (lowest != object.lastLowest) {
@@ -1522,8 +1525,11 @@ uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const 
     counted |= (&object == changing);
   };
 
+  // Including those a commit left with blocks set aside or placed, whose paths the commit after
+  // their writeback writes.
   for (const auto &[number, object] : active_) {
-    if (object->dirty || object->publishing || (object == changing)) {
+    if (object->dirty || object->publishing || (object == changing) || !object->reserved.empty() ||
+        !object->placed.empty()) {
       count(*object);
     }
   }
@@ -1558,9 +1564,10 @@ uint64_t DesktopFormat::deadSpace() const {
   // Every entry of every dead list is a block in use, so together the lists hold no more than one
   // block of entries for every 256 in use. Twice that leaves room both for what commits add to the
   // live volume's list and for forgetting a snapshot, which writes the list it merges before
-  // freeing the two that list replaces.
+  // freeing the two that list replaces. Blocks set aside count as in use, so that taking one asks
+  // for no more room than setting it aside did.
   constexpr uint64_t kPerBlock = desktopfs::kBlockSize / desktopfs::kFreedSize;
-  auto lists = (superblock_.blockCount - free_) / kPerBlock + 1;
+  auto lists = (superblock_.blockCount - free_ + reserved_) / kPerBlock + 1;
   return 2 * (lists + lists / (desktopfs::kFanout - 1) + desktopfs::kMaximumLevels) * copies();
 }
 
@@ -2551,11 +2558,19 @@ base::Async<Extent> DesktopFormat::place(Reader &reader, Inode file, uint64_t of
       }
       auto streaming = (at >= object->blocks.size()) || (count >= kStreamingWrite);
 
-      // What allocate() set aside for the page, given back for this to take.
+      // What allocate() set aside for the page is taken without asking whether there is room, which
+      // it asked, unless a discard holds every free block.
+      auto wanted = streaming ? count - taken : 0;
+      marking(*object, at);
       auto reservation = object->reserved.erase(at) != 0;
-      reserved_ -= reservation ? 1 : 0;
-      block = co_await obtain(reader, object, false, goal, streaming ? count - taken : 0);
-      object = co_await objectAt(reader, file);
+      if (reservation) {
+        --reserved_;
+        block = (goal || wanted) ? takeNear(goal, wanted) : take();
+      }
+      if (!block) {
+        block = co_await obtain(reader, object, false, goal, wanted);
+        object = co_await objectAt(reader, file);
+      }
       if (!block || !object) {
         if (block) {
           untake(block);
@@ -2625,12 +2640,12 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
 
     // Writeback encrypted it with sending(), under the key place() put it under.
     auto pointer = placed->second;
-    object->placed.erase(placed);
     pointer.check = checkOf(bytes + done);
 
     give(object->blocks[index]);
     object->blocks.set(index, pointer);
     markChanged(*object, index);
+    object->placed.erase(index);
   }
 
   object->rewritten = true;
@@ -5460,8 +5475,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     auto *object = at->second;
 
     // Nothing is publishing, since commits take turns, so an object neither changed nor waiting on
-    // a write or a name has nothing for this commit or the next.
-    if (!object->dirty && object->placed.empty() && object->named) {
+    // a write or a name, with nothing set aside, has nothing for this commit or the next.
+    if (!object->dirty && object->placed.empty() && object->reserved.empty() && object->named) {
       at = active_.erase(at);
       continue;
     }

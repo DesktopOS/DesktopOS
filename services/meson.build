@@ -1216,6 +1216,12 @@ test(
   args: ['--sparse', '--workloads', '16'],
   timeout: 300,
 )
+test(
+  'desktopfs full volumes',
+  desktopfs_crashpoints,
+  args: ['--full', '--workloads', '2000', '--operations', '80'],
+  timeout: 300,
+)
 
 # Volumes changed on purpose: a FAT and a desktopfs volume made through the formats' own code, a few
 # bytes of each changed, and each mounted, read, changed and repaired, every case in a process of

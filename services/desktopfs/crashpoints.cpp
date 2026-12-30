@@ -36,12 +36,13 @@
 // volume again too, and goes on.
 //
 //   desktopfs-crashpoints [--seed N | --random] [--workloads N] [--operations N] [--subsets N]
-//                         [--only STATE] [--keep DIRECTORY] [--verbose] [--send | --grow]
+//                         [--only STATE] [--keep DIRECTORY] [--verbose]
+//                         [--send | --grow | --sparse | --full]
 //
 // Workload k uses seed N + k, and `--seed N+k --workloads 1` repeats it alone; `--only` checks one
 // of its stopped volumes, numbered as a failure reports, with the format's log shown. `--send`
-// checks streams sent and received instead, and `--grow` a workload's volume growing to fill a
-// larger device.
+// checks streams sent and received instead, `--grow` a workload's volume growing to fill a larger
+// device, `--sparse` files far longer than the volume, and `--full` a volume with little room left.
 using namespace desktop;
 using namespace desktop::filesystem;
 
@@ -76,6 +77,7 @@ struct Options {
   bool send = false;
   bool grow = false;
   bool sparse = false;
+  bool full = false;
   std::string keep;
   bool verbose = false;
 };
@@ -2335,6 +2337,238 @@ bool runSparse(const Options &options, uint64_t seed) {
   return true;
 }
 
+// A volume near full, written as the library writes one: writes accepted with allocate(), and
+// written back later or in a commit, among files shortened and snapshots taken and forgotten, from
+// a different number of blocks in use each time. Every write accepted must have a block to go to
+// when it is written back, since the program that made it has been told it succeeded, and every
+// commit must have what it needs.
+bool runFull(const Options &options, uint64_t seed) {
+  std::mt19937_64 random(seed ^ 0xf0112e55);
+  uint64_t clock = 1800000000;
+  TheLog.lines.clear();
+  std::vector<std::string> steps;
+  auto fail = [&](const std::string &why) {
+    fprintf(stderr, "Full %llu: %s\n", static_cast<unsigned long long>(seed), why.c_str());
+    for (const auto &step : steps) {
+      fprintf(stderr, "  %s\n", step.c_str());
+    }
+    for (const auto &line : TheLog.lines) {
+      fprintf(stderr, "  %s\n", line.c_str());
+    }
+    return false;
+  };
+  auto between = [&](uint64_t least, uint64_t most) {
+    return std::uniform_int_distribution<uint64_t>(least, most)(random);
+  };
+
+  MemoryDevice device(kBlock, emptyVolume());
+  Mounted mounted(device);
+  if (!mounted.mount()) {
+    return fail("the empty volume did not mount");
+  }
+  auto &format = mounted.format;
+  auto &reader = mounted.reader;
+  auto &executor = mounted.executor;
+  auto root = format.root();
+
+  // What a file holds, each block all one byte, and the blocks accepted and not written back.
+  struct File {
+    std::string name;
+    Entry entry;
+    uint64_t blocks = 0;
+    std::map<uint64_t, uint8_t> holds;
+    std::map<uint64_t, uint8_t> accepted;
+  };
+  std::vector<File> files(3);
+  files[0].name = "Filler";
+  files[1].name = "Dense";
+  files[2].name = "Sparse";
+  auto place = [&](const File &file) { return Place{root, file.name, file.entry.inode}; };
+  auto resize = [&](File &file, uint64_t blocks) {
+    if (!succeeds(executor,
+                  format.truncate(reader, place(file), blocks * kBlock, ++clock, file.entry))) {
+      return false;
+    }
+    file.blocks = blocks;
+    file.holds.erase(file.holds.lower_bound(blocks), file.holds.end());
+    file.accepted.erase(file.accepted.lower_bound(blocks), file.accepted.end());
+    return true;
+  };
+
+  // Everything accepted of a file, in order, in the runs the format places.
+  auto writeBack = [&](File &file) {
+    while (!file.accepted.empty()) {
+      auto first = file.accepted.begin()->first;
+      uint64_t count = 0;
+      for (auto at = file.accepted.begin();
+           (at != file.accepted.end()) && (at->first == first + count) && (count < 16); ++at) {
+        ++count;
+      }
+      auto where =
+          finish(executor, format.place(reader, file.entry.inode, first * kBlock, count * kBlock));
+      auto buffer = finish(executor, reader.claim());
+      count = std::min(count, where.length / kBlock);
+      if (!where.block || !count || !buffer) {
+        return false;
+      }
+      for (uint64_t at = 0; at < count; ++at) {
+        memset(buffer.data() + at * kBlock, file.accepted.at(first + at), kBlock);
+      }
+      if (!finish(executor,
+                  reader.writeFrom(where.block, static_cast<uint32_t>(count), buffer, 0)) ||
+          !finish(executor, format.wrote(reader, file.entry.inode, first * kBlock, buffer.data(),
+                                         count * kBlock))) {
+        return false;
+      }
+      for (uint64_t at = 0; at < count; ++at) {
+        file.holds[first + at] = file.accepted.at(first + at);
+        file.accepted.erase(first + at);
+      }
+    }
+    return true;
+  };
+  auto accept = [&](File &file, uint64_t first, uint64_t count) {
+    Entry entry;
+    if (!finish(executor, format.allocate(reader, place(file), first * kBlock, count * kBlock,
+                                          ++clock, entry))) {
+      return false;
+    }
+    for (uint64_t at = 0; at < count; ++at) {
+      file.accepted[first + at] = static_cast<uint8_t>(between(1, 255));
+    }
+    return true;
+  };
+
+  constexpr uint64_t kSparseBlocks = uint64_t{1} << 28;
+  for (auto &file : files) {
+    if (!succeeds(executor,
+                  format.create(reader, root, file.name, false, 0644, ++clock, file.entry))) {
+      return fail("making " + file.name + " failed");
+    }
+  }
+  Space space;
+  if (!resize(files[2], kSparseBlocks) || !finish(executor, format.space(reader, space))) {
+    return fail("setting up failed");
+  }
+
+  // Leaves room for a few hundred blocks, and never the same.
+  auto filled = space.freeBlocks - std::min(space.freeBlocks, between(100, 700));
+  if (!resize(files[0], filled)) {
+    return fail("sizing the filler failed");
+  }
+  for (uint64_t at = 0; at < filled; at += 16) {
+    if (!accept(files[0], at, std::min<uint64_t>(16, filled - at)) || !writeBack(files[0])) {
+      return fail("writing the filler failed");
+    }
+  }
+  if (!finish(executor, format.commit(reader))) {
+    return fail("committing the filler failed");
+  }
+
+  auto snapshots = 0;
+  auto held = false;
+  size_t refused = 0;
+  for (uint64_t step = 0; step < options.operations; ++step) {
+    auto &file = files[between(1, 2)];
+    auto dense = &file == &files[1];
+    auto what = between(0, 99);
+    if (what < 55) {
+      // Written until a hundred or so blocks are accepted, or no more are.
+      steps.push_back("writes to " + file.name);
+      auto left = between(1, 300);
+      auto first = dense ? (between(0, 1) ? file.blocks : 0) : between(0, kSparseBlocks - 4096);
+      while (left) {
+        auto count = std::min(left, between(1, dense ? 16 : 3));
+        auto length = file.blocks;
+        if ((first + count > file.blocks) && !resize(file, first + count)) {
+          break;
+        }
+        if (!accept(file, first, count)) {
+          steps.push_back("  refused at " + std::to_string(first) + ", " + std::to_string(count) +
+                          " block(s)");
+          ++refused;
+          if ((file.blocks != length) && !resize(file, length)) {
+            return fail("restoring a length failed");
+          }
+          break;
+        }
+        left -= count;
+        first += count + (dense ? 0 : between(0, 200));
+        if (first + 16 > kSparseBlocks) {
+          break;
+        }
+      }
+    } else if (what < 70) {
+      steps.push_back("writes " + file.name + " back");
+      if (!writeBack(file)) {
+        return fail("what was accepted of " + file.name + " had nowhere to go");
+      }
+    } else if (what < 80) {
+      steps.push_back("commits all");
+      for (auto &each : files) {
+        if (!writeBack(each)) {
+          return fail("what was accepted of " + each.name + " had nowhere to go");
+        }
+      }
+      if (!finish(executor, format.commit(reader))) {
+        return fail("a commit failed");
+      }
+    } else if (what < 85) {
+      steps.push_back("commits alone");
+      if (!finish(executor, format.commit(reader))) {
+        return fail("a commit failed");
+      }
+    } else if (what < 92) {
+      steps.push_back("shortens Dense");
+      if (!resize(files[1], between(0, 1) ? 0 : between(0, files[1].blocks))) {
+        return fail("shortening failed");
+      }
+    } else if (!held) {
+      auto answer =
+          finish(executor, format.snapshot(reader, "s" + std::to_string(++snapshots), ++clock));
+      held = answer == SystemCallError::kSuccess;
+      steps.push_back(held ? "takes a snapshot" : "is refused a snapshot");
+    } else {
+      steps.push_back("forgets the snapshot");
+      if (finish(executor, format.forgetSnapshot(reader, "s" + std::to_string(snapshots))) !=
+          SystemCallError::kSuccess) {
+        return fail("forgetting a snapshot failed");
+      }
+      held = false;
+    }
+  }
+
+  for (auto &file : files) {
+    if (!writeBack(file)) {
+      return fail("what was accepted of " + file.name + " had nowhere to go at the end");
+    }
+  }
+  if (!finish(executor, format.commit(reader))) {
+    return fail("the last commit failed");
+  }
+
+  // And it all reads back from the volume mounted again.
+  MemoryDevice copy(kBlock, device.contents());
+  Mounted again(copy);
+  if (!again.mount()) {
+    return fail("the volume did not mount again");
+  }
+  for (const auto &file : files) {
+    for (const auto &[index, value] : file.holds) {
+      Bytes read;
+      if (!again.readAt(file.entry.inode, index * kBlock, kBlock, read) ||
+          (read != Bytes(kBlock, value))) {
+        return fail("block " + std::to_string(index) + " of " + file.name + " reads otherwise");
+      }
+    }
+  }
+
+  if (options.verbose) {
+    printf("Full %llu: %zu write(s) refused.\n", static_cast<unsigned long long>(seed), refused);
+  }
+  return true;
+}
+
 bool parse(int argc, char **argv, Options &options) {
   for (int at = 1; at < argc; ++at) {
     std::string argument = argv[at];
@@ -2382,6 +2616,8 @@ bool parse(int argc, char **argv, Options &options) {
       options.grow = true;
     } else if (argument == "--sparse") {
       options.sparse = true;
+    } else if (argument == "--full") {
+      options.full = true;
     } else {
       return false;
     }
@@ -2395,7 +2631,7 @@ int main(int argc, char **argv) {
   if (!parse(argc, argv, options)) {
     fprintf(stderr, "usage: desktopfs-crashpoints [--seed N | --random] [--workloads N] "
                     "[--operations N] [--subsets N] [--only STOP] [--keep DIRECTORY] [--verbose] "
-                    "[--send | --grow | --sparse]\n");
+                    "[--send | --grow | --sparse | --full]\n");
     return 2;
   }
   base::setHostLogSink(Log::sink, &TheLog);
@@ -2406,6 +2642,7 @@ int main(int argc, char **argv) {
     passed = (options.send     ? runSending(options, seed)
               : options.grow   ? runGrowing(options, seed)
               : options.sparse ? runSparse(options, seed)
+              : options.full   ? runFull(options, seed)
                                : runWorkload(options, seed)) &&
              passed;
   }
