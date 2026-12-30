@@ -410,7 +410,8 @@ and guests have the virtual one.
 
 Apple's processors outside a virtual machine have VHE and cannot turn it off: `HCR_EL2.E2H` reads
 back set whatever is written. hyp.S does not support that, so on such a processor
-[start.S](arch/aarch64/start.S) leaves nothing at EL2, and there are no guests.
+[start.S](arch/aarch64/start.S) leaves nothing at EL2, and there are no guests. It lets EL1 and EL0 use
+pointer authentication first, since a trap would have nothing to take it.
 
 ### Memory
 

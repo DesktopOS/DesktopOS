@@ -64,6 +64,7 @@
 .set SCTLR_SET, (SCTLR_M | SCTLR_C | SCTLR_SA | SCTLR_I | SCTLR_UCT | SCTLR_UCI)
 
 .set HCR_E2H_SHIFT, 34
+.set HCR_APK_SHIFT, 40
 
 .set PTE_TABLE, 3        // valid + table/page descriptor
 .set BLOCK_SHIFT, 21     // 2 MB, what a level 2 block maps
@@ -123,6 +124,13 @@ elCheck:
     b el1Access
 
 hostExtensions:
+    // With nothing at EL2 to take a trap, EL1 and EL0 are let use pointer authentication: its key
+    // registers (APK) and its instructions (API). A processor without it ignores both bits.
+    mov x0, #(1 << 31)
+    orr x0, x0, #(3 << HCR_APK_SHIFT)
+    msr hcr_el2, x0
+    isb
+
     mrs x0, cnthctl_el2
     orr x0, x0, #(3 << 10)
     msr cnthctl_el2, x0
