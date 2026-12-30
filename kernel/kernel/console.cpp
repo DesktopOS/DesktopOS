@@ -30,7 +30,8 @@ struct {
   // keeps the loader's splash, and only a panic draws.
   bool drawing;
 
-  // Whether a display driver has taken the screen. Ordinary output stops even with keepconsole.
+  // Whether a display driver has taken the screen, which stops ordinary output. Never set with
+  // keepconsole.
   bool released;
 } Console;
 
