@@ -55,13 +55,19 @@ static ThreadRef LoaderThread;
 // The identity map only exists to carry execution across enabling the MMU, and start.S is long past
 // that. Leaving TTBR0 loaded would make the low half a writable, executable alias of physical
 // memory, so null dereferences would succeed instead of faulting.
+//
+// The kernel's root takes its place, whose lower half is empty. Zero would name physical address 0
+// as a table, and a processor may walk its tables at any time. A Mac has no memory there and stops.
 static void releaseIdentityMap() {
-  asm volatile("msr ttbr0_el1, xzr\n"
+  uint64_t root;
+  asm volatile("mrs %0, ttbr1_el1\n"
+               "msr ttbr0_el1, %0\n"
+               "isb\n"
                "dsb ish\n"
                "tlbi vmalle1\n"
                "dsb ish\n"
-               "isb" ::
-                   : "memory");
+               "isb"
+               : "=&r"(root)::"memory");
 }
 
 // Reads the memory map from the devicetree, and what the firmware reserved of it.
