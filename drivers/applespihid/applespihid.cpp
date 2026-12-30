@@ -13,6 +13,7 @@
 #include "protocol.h"
 
 #include <algorithm>
+#include <array>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/event.h>
@@ -51,7 +52,11 @@ constexpr uint16_t kLongestAnswer = 512;
 
 // Between a request and the status the device answers it with, in microseconds.
 constexpr uint32_t kStatusPause = 100;
-constexpr uint32_t kStatusSize = 4;
+constexpr std::array<uint8_t, 4> kAccepted = {0xac, 0x27, 0x68, 0xd5};
+
+// How long after refusing a request, as the device may just after it has sent a report, it is sent
+// it again, in microseconds.
+constexpr uint64_t kRefusedPause = 1000;
 
 // How long the enable pin is held each way to reset the device, and how long it then takes to
 // start, in microseconds.
@@ -59,7 +64,7 @@ constexpr uint64_t kResetHold = 5 * 1000;
 constexpr uint64_t kStartTime = 50 * 1000;
 
 // While it is being set up the device is asked for its answers, this often and this many times,
-// and a request it does not answer is sent again.
+// and a request it does not take or answer is sent again.
 constexpr uint64_t kAnswerInterval = 2 * 1000;
 constexpr unsigned kAnswerPolls = 25;
 constexpr unsigned kRequestTries = 3;
@@ -243,8 +248,13 @@ private:
     auto descriptor = co_await ask(Device::kInformation, static_cast<uint8_t>(Device::kKeyboard),
                                    kGetDescriptor, {}, kLongestAnswer);
     hid::ReportMap reports;
-    if (!descriptor || !reports.parse(descriptor->data(), descriptor->size())) {
+    if (!descriptor) {
       base::logError("%s's keyboard did not describe itself.", name_.c_str());
+      co_return false;
+    }
+    if (!reports.parse(descriptor->data(), descriptor->size())) {
+      base::logError("%s's keyboard has a descriptor of %zu bytes that cannot be read.",
+                     name_.c_str(), descriptor->size());
       co_return false;
     }
     auto size = descriptor->size();
@@ -301,12 +311,12 @@ private:
     co_return true;
   }
 
-  // Sends a request, and reads what the device has until that is the answer. Used only while the
-  // device is being set up, before listen() reads it.
+  // Sends a request, and reads what the device has until that is the answer, which is known by its
+  // type since not every answer has the request's identifier. Used only while the device is being
+  // set up, before listen() reads it.
   base::Async<std::optional<std::vector<uint8_t>>>
   ask(Device channel, uint8_t device, uint16_t type, std::vector<uint8_t> body, uint16_t length) {
     for (unsigned attempt = 0; attempt < kRequestTries; ++attempt) {
-      auto identifier = next_;
       if (!(co_await send(channel, device, type, body, length))) {
         continue;
       }
@@ -314,7 +324,7 @@ private:
         (void)co_await sleep(kAnswerInterval);
         Message message;
         if (((co_await receive(message)) == Assembler::Result::kMessage) && message.answer &&
-            (message.type == type) && (message.identifier == identifier)) {
+            (message.type == type) && (message.channel == static_cast<uint8_t>(channel))) {
           co_return std::move(message.body);
         }
       }
@@ -325,17 +335,23 @@ private:
   base::Async<bool> send(Device channel, uint8_t device, uint16_t type, std::vector<uint8_t> body,
                          uint16_t length) {
     auto packet = apple_spi_hid::request(channel, device, type, next_++, body, length);
-    auto transfer = spi_.transferRequest();
-    transfer.setWrite(capnp::Data::Reader(packet.data(), packet.size()));
-    transfer.setPause(kStatusPause);
-    transfer.setReadCount(kStatusSize);
-    auto sent = co_await transfer.send();
-    if (sent.ok() && (sent.results().getRead().size() == kStatusSize)) {
+    for (unsigned attempt = 0; attempt < kRequestTries; ++attempt) {
+      auto transfer = spi_.transferRequest();
+      transfer.setWrite(capnp::Data::Reader(packet.data(), packet.size()));
+      transfer.setPause(kStatusPause);
+      transfer.setReadCount(kAccepted.size());
+      auto sent = co_await transfer.send();
+      if (!sent.ok()) {
+        co_return false;
+      }
       auto status = sent.results().getRead();
-      base::logDebug("%s: request %04x, status %02x %02x %02x %02x.", name_.c_str(), type,
-                     status[0], status[1], status[2], status[3]);
+      if (std::equal(status.begin(), status.end(), kAccepted.begin(), kAccepted.end())) {
+        co_return true;
+      }
+      base::logDebug("%s refused request %04x.", name_.c_str(), type);
+      (void)co_await sleep(kRefusedPause);
     }
-    co_return sent.ok();
+    co_return false;
   }
 
   base::Async<Assembler::Result> receive(Message &message) {

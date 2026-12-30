@@ -117,6 +117,9 @@ constexpr uint8_t kRequest = 0x40;
 constexpr uint8_t kKeyboard = 1;
 constexpr uint8_t kTouchpad = 2;
 
+// What answers for the device as a whole, with an identifier of zero whatever the request's.
+constexpr uint8_t kInformationDevice = 0xd0;
+
 // How long after it is enabled the device can be spoken to.
 constexpr uint64_t kStartTime = 40 * 1000 * 1000;
 
@@ -127,24 +130,36 @@ bool Enabled;
 uint64_t EnabledAt;
 bool SendsContacts;
 
+// What a read takes when nothing is queued: flags of its own, then the product and version.
+constexpr uint8_t kIdle[] = {0x80, 0x11, 0x00, 0x01, 0x43, 0x03, 0x52, 0x03};
+constexpr uint8_t kIdleChecksum[] = {0x85, 0x04};
+
+uint8_t idleByte(uint32_t at) {
+  if (at < sizeof(kIdle)) {
+    return kIdle[at];
+  }
+  auto end = kPacketSize - sizeof(kIdleChecksum);
+  return (at < end) ? 0 : kIdleChecksum[at - end];
+}
+
 // The transfer under way: how far it is, and what arrived if it is a request.
 uint8_t Arrived[kPacketSize];
 uint32_t Position;
 bool Asking;
 
-// Modifiers, a byte kept for the manufacturer, six keys and Apple's fn key, and the lights.
+// Modifiers, a byte kept for the manufacturer, six keys, eject and Apple's fn key, and the lights.
 constexpr uint8_t kKeyboardDescriptor[] = {
     0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29, 0xe7, 0x15,
     0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08, 0x81, 0x01,
     0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02, 0x95, 0x01, 0x75,
     0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x26, 0xff, 0x00, 0x05, 0x07, 0x19,
-    0x00, 0x2a, 0xff, 0x00, 0x81, 0x00, 0x05, 0xff, 0x09, 0x03, 0x15, 0x00, 0x25, 0x01, 0x75,
-    0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xc0,
+    0x00, 0x29, 0xff, 0x81, 0x00, 0x05, 0x0c, 0x75, 0x01, 0x95, 0x01, 0x09, 0xb8, 0x15, 0x00,
+    0x25, 0x01, 0x81, 0x02, 0x05, 0xff, 0x09, 0x03, 0x75, 0x07, 0x95, 0x01, 0x81, 0x02, 0xc0,
 };
 
 // Two numbers whose meaning is not known, how many devices there are, and the identifiers they
 // would have on USB.
-constexpr uint8_t kInformation[] = {0, 0, 0, 0, 2, 0, 0xac, 0x05, 0x42, 0x03, 0x00, 0x01};
+constexpr uint8_t kInformation[] = {0, 0, 0, 0, 2, 0, 0xac, 0x05, 0x43, 0x03, 0x52, 0x03};
 
 // 160 by 100 mm, with positions around the middle.
 constexpr uint8_t kDimensions[] = {
@@ -240,7 +255,8 @@ void answer(const uint8_t *packet) {
   default:
     fail("a request the keyboard does not know,", type);
   }
-  sendMessage(kRequest, packet[1], device, type, message[3], body, bodyLength);
+  auto identifier = (packet[1] == kInformationDevice) ? uint8_t{0} : message[3];
+  sendMessage(kRequest, packet[1], device, type, identifier, body, bodyLength);
 }
 
 void enableDevice(bool on) {
@@ -266,7 +282,7 @@ uint8_t exchange(uint8_t sent) {
   }
   if (at < kPacketSize) {
     Arrived[at] = sent;
-    return (!Asking && QueueCount) ? Queue[QueueFirst][at] : 0;
+    return Asking ? 0 : QueueCount ? Queue[QueueFirst][at] : idleByte(at);
   }
   return (Asking && (at < kPacketSize + sizeof(kStatus))) ? kStatus[at - kPacketSize] : 0;
 }

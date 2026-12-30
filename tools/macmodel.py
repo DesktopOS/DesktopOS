@@ -526,7 +526,7 @@ def key_report(held: set[str]) -> bytes:
     """The keyboard with these keys down. A KeyError is a key it does not have."""
     modifiers = sum(1 << MODIFIERS[name] for name in held if name in MODIFIERS)
     keys = sorted(USAGES[name] for name in held - {"fn"} if name not in MODIFIERS)[:6]
-    return report(1, bytes([1, modifiers, 0, *keys, *[0] * (6 - len(keys)), "fn" in held]))
+    return report(1, bytes([1, modifiers, 0, *keys, *[0] * (6 - len(keys)), 2 * ("fn" in held)]))
 
 
 def touch_report(fingers: list[tuple[int, int]], button: bool) -> bytes:

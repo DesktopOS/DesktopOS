@@ -13,9 +13,11 @@
 
 namespace desktop::apple_spi_hid {
 namespace {
-// A packet's flags: sent by the device by itself, or a request or its answer.
+// A packet's flags: sent by the device by itself, a request or its answer, or what the device sends
+// when it is read with nothing to say.
 constexpr uint8_t kReport = 0x20;
 constexpr uint8_t kRequest = 0x40;
+constexpr uint8_t kIdle = 0x80;
 
 // Flags, device, then the offset of this part of the message, what is left after it and its length,
 // 16 bits each. The checksum is the last two bytes.
@@ -97,6 +99,9 @@ Assembler::Result Assembler::add(const Packet &packet, Message &message) {
   if (checksum(std::span(packet).first(kPacketSize - kChecksumSize)) !=
       little16(packet, kPacketSize - kChecksumSize)) {
     return drop(Result::kInvalid);
+  }
+  if (packet[0] == kIdle) {
+    return Result::kEmpty;
   }
 
   auto offset = size_t{little16(packet, 2)};

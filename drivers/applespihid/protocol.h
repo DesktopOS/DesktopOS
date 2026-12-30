@@ -43,6 +43,8 @@ struct Message {
   uint8_t channel = 0;
   uint8_t device = 0;
   uint16_t type = 0;
+
+  // The request's in an answer from the touchpad, and zero in one from kInformation.
   uint8_t identifier = 0;
   std::vector<uint8_t> body;
 };

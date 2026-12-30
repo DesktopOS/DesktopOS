@@ -270,7 +270,8 @@ it belongs to.
 
 At bind the driver resets the device with its enable pin, asks what it is, reads the keyboard's
 report descriptor and the touchpad's size, and has the touchpad report contacts rather than act as a
-mouse. A request with no answer is sent again, three times in all.
+mouse. The device says at the end of each request whether it took it, and one it refused or did not
+answer is sent again, three times in all.
 
 - **The keyboard** has a report descriptor, so it is published as a [HID device](#hid-devices), which
   HidKeyboard binds and programs open.

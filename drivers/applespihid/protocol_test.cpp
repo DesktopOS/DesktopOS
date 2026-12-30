@@ -89,6 +89,11 @@ void assembly() {
   Message message;
   check("nothing to send", assembler.add(Packet{}, message) == Result::kEmpty);
 
+  // The rest is the device's product and version.
+  Packet idle = {0x80, 0x11, 0x00, 0x01, 0x43, 0x03, 0x52, 0x03};
+  seal(idle);
+  check("a packet that says so", assembler.add(idle, message) == Result::kEmpty);
+
   std::vector<uint8_t> body(600);
   for (size_t i = 0; i < body.size(); ++i) {
     body[i] = static_cast<uint8_t>(i * 7);
@@ -96,6 +101,7 @@ void assembly() {
   auto parts = sent(0x20, 2, kTouchpadReport, body);
   check("a long message's packets", parts.size() == 3);
   check("its parts", (assembler.add(parts[0], message) == Result::kPartial) &&
+                         (assembler.add(idle, message) == Result::kEmpty) &&
                          (assembler.add(parts[1], message) == Result::kPartial) &&
                          (assembler.add(parts[2], message) == Result::kMessage));
   check("what it held", !message.answer && (message.body == body));
