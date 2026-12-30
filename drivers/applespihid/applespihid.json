@@ -1,0 +1,11 @@
+{
+  "program": "AppleSpiHid",
+  "services": ["driver.apple-spi-hid"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,spi-hid-transport"],
+  "class": "bus",
+  "presents": ["hid", "touchpad"],
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}

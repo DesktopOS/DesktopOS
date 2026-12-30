@@ -1,0 +1,10 @@
+{
+  "program": "AppleSpi",
+  "services": ["driver.apple-spi"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,spi"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}

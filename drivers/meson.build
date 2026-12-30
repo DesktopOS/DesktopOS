@@ -133,6 +133,45 @@ if ps2_drivers
   )
 endif
 
+# The drivers of an Apple laptop's keyboard and touchpad: its pin controllers, its SPI controllers and
+# the device behind one of them. The Devicetree service publishes the first two. See
+# drivers/i2c.md#spi.
+if arch == 'aarch64'
+  program_sources += {
+    'AppleGpio': files('applegpio/applegpio.cpp'),
+    'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp'),
+    'AppleSpiHid': files(
+      'applespihid/applespihid.cpp',
+      'applespihid/protocol.cpp',
+      'firmware/firmware.cpp',
+      'hid/report.cpp',
+      'hid/functions.cpp',
+    ),
+  }
+  program_schemas += {
+    'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
+    'AppleSpi': ['device', 'devicetree', 'spi', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
+    'AppleSpiHid': [
+      'device',
+      'devicetree',
+      'spi',
+      'gpio',
+      'hid',
+      'touchpad',
+      'acpi',
+      'power',
+      'service_registry',
+      'logger',
+    ],
+  }
+  service_programs += ['AppleGpio', 'AppleSpi', 'AppleSpiHid']
+  package_manifests += files(
+    'applegpio/applegpio.json',
+    'applespi/applespi.json',
+    'applespihid/applespihid.json',
+  )
+endif
+
 # The I2C drivers, x86-64 only for now: what is on an I2C bus is found in the ACPI namespace. The
 # buses are the AMD MP2's (AmdMp2) and Intel's LPSS controllers (LpssI2c), I2cHid is the HID over
 # I2C transport above either, and AmdGpio and IntelGpio the controllers whose pins carry their
@@ -342,6 +381,7 @@ capnp_schemas += {
   'ps2': 'drivers/ps2.capnp',
   'sensors': 'drivers/sensors.capnp',
   'serial': 'drivers/serial.capnp',
+  'spi': 'drivers/spi.capnp',
   'tpm': 'drivers/tpm.capnp',
   'usb': 'drivers/usb.capnp',
   'pci': 'drivers/pci.capnp',
@@ -450,6 +490,15 @@ hid_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('HID reports', hid_test)
+
+# The packets of Apple's HID over SPI, and the touches in its touchpad's reports.
+apple_spi_hid_test = executable(
+  'apple-spi-hid-test',
+  files('applespihid/protocol_test.cpp', 'applespihid/protocol.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple HID over SPI', apple_spi_hid_test)
 
 # Configuration descriptors and which configuration Xhci selects, against descriptors devices sent.
 xhci_configuration_test = executable(

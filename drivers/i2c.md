@@ -1,8 +1,10 @@
-# I2C, HID over I2C and touchpads
+# I2C, SPI, HID and touchpads
 
 Laptop touchpads, touchscreens and some keyboards are HID devices on an I2C bus rather than
 on PS/2 or USB. A touchpad reached this way reports each finger, which PS/2's emulated mouse
-cannot, and that is what scrolling and other gestures need.
+cannot, and that is what scrolling and other gestures need. The keyboard and touchpad of
+Apple's laptops with an M1 are on an SPI bus, and speak a [protocol of
+Apple's](#apples-hid-over-spi).
 
 ```text
 ACPI namespace ─i2cDevices─> AmdMp2 or LpssI2c ─I2cDevice─> I2cHid <─Gpio─ AmdGpio or IntelGpio
@@ -16,8 +18,10 @@ PCI 8086:4d51 (LPSS I2C) ───────────┘                   
 ```
 
 Neither QEMU machine has an I2C bus. The I2C drivers are x86-64 only, since what is on an
-I2C bus is described in the ACPI namespace. The HID layer above them is not tied to a bus or
-an architecture.
+I2C bus is described in the ACPI namespace. The SPI drivers are for ARM machines, whose
+[devicetree](../services/devicetree/devicetree.md) describes what is on an SPI bus, and the
+[Mac model](../tools/macmodel/README.md) has the devices. The HID layer above them is not
+tied to a bus or an architecture.
 
 ## Who publishes an I2C device
 
@@ -227,6 +231,54 @@ Every community on the XPS 13 raises line 14, so one pump serves them all
 On the XPS 13 the touchpad's pin is `GPP_F_18`, pin 18 of `\_SB.GPI1`: host-owned, its
 configuration locked as a level-triggered, inverted input routed to the GPIO interrupt, which is
 what I2cHid asks for.
+
+[AppleGpio](applegpio/applegpio.cpp) drives the controllers in Apple's processors
+(`dt:apple,pinctrl`), of which an M1 Pro has several, following OpenBSD's `aplpinctrl.c` (ISC). A
+pin has one register, which holds its level, its function, its interrupt's trigger and which of
+the controller's seven interrupt lines it raises. The driver uses the first line. The devicetree
+names a controller by its path, so a consumer opens the one its node refers to by that name. This
+driver also has `drive`, which makes a pin an output, and `select`, which connects it to one of the
+chip's own functions; the others answer them with `kNotFound`. It changes only the pins it is asked
+to, one at a time, and refuses one firmware locked. It takes no interrupt until a pin is claimed,
+since a controller may be another processor's to use.
+
+## SPI
+
+An SPI controller's driver publishes each device on its bus with an [`SpiDevice`](spi.capnp)
+transport, bound to that device's chip select, clock and delays. `transfer` is a write, a pause and
+a read with the device selected throughout.
+
+[AppleSpi](applespi/applespi.cpp) drives the controllers in Apple's processors (`dt:apple,spi`),
+following OpenBSD's `aplspi.c` (ISC). It asks its `DevicetreeNode` for the one device on the bus
+and leaves alone a controller that has none, or more than one. It then turns on the controller's
+power, has AppleGpio connect its pins, and takes over the chip select. The processor moves each byte
+through the 16-byte FIFOs, and never sends more than there is room to receive, so nothing is lost if
+the driver is held up in the middle. The controller of a Mac's flash chip never reaches this driver
+([Enumeration](../services/devicetree/devicetree.md#enumeration)).
+
+## Apple's HID over SPI
+
+[AppleSpiHid](applespihid/applespihid.cpp) drives the keyboard and touchpad of Apple's laptops with
+an M1 (`dt:apple,spi-hid-transport`), one device with one interrupt pin and one pin that enables it.
+[protocol.h](applespihid/protocol.h) has the layouts, which are those of OpenBSD's `aplhidev.c`
+(ISC), and is tested on the build machine (`meson test "Apple HID over SPI"`).
+
+Everything is sent in packets of 256 bytes with a checksum. A message has a type, a device and a
+checksum of its own, and takes as many packets as it needs. The device holds its interrupt low while
+it has a packet to send, so each firing of the pin is one read. A damaged packet drops the message
+it belongs to.
+
+At bind the driver resets the device with its enable pin, asks what it is, reads the keyboard's
+report descriptor and the touchpad's size, and has the touchpad report contacts rather than act as a
+mouse. A request with no answer is sent again, three times in all.
+
+- **The keyboard** has a report descriptor, so it is published as a [HID device](#hid-devices), which
+  HidKeyboard binds and programs open.
+- **The touchpad's** descriptor is that of a mouse, and does not cover the reports with contacts. The
+  driver reads those itself and serves the class `touchpad` for it, with the
+  [queue of frames](hid/contactqueue.h) and [service](hid/touchpadservice.h) HidTouchpad uses. A
+  report says where contacts are and not which is which, so each is taken for the nearest one of the
+  report before, within a sixth of the surface's width.
 
 ## HID devices
 

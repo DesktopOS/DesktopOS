@@ -1,0 +1,8 @@
+{
+  "program": "AppleGpio",
+  "services": ["driver.apple-gpio"],
+  "devices": ["dt:apple,pinctrl"],
+  "class": "gpio",
+  "dma": 0,
+  "priority": "high"
+}
