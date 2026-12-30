@@ -37,30 +37,6 @@ const char *nameAt(const DevicetreeProperty &names, uint32_t index) {
   return name ? name : "";
 }
 
-// Calls `found` with each of a PCI host bridge's memory windows: its physical address, its size and
-// what the devices behind it call that address. Not its I/O ports, which programs have no way to
-// reach. The first cell of a child address has a top byte that says which a window is: I/O (1),
-// 32-bit memory (2) or 64-bit memory (3).
-template <typename Found> void forEachPciWindow(const DevicetreeNode &host, Found &&found) {
-  constexpr uint32_t kChildCells = 3;
-  if (!host.parent() || (host.cell("#address-cells", 2) != kChildCells)) {
-    return;
-  }
-
-  auto windows = host.property("ranges");
-  auto parentCells = host.parent()->cell("#address-cells", 2);
-  auto sizeCells = host.cell("#size-cells", 1);
-  auto stride = kChildCells + parentCells + sizeCells;
-  for (uint32_t at = 0; at + stride <= windows.cells(); at += stride) {
-    auto space = (windows.cell(at) >> 24) & 3;
-    auto size = windows.number(at + kChildCells + parentCells, sizeCells);
-    auto address = windows.number(at + kChildCells, parentCells);
-    if (((space == 2) || (space == 3)) && size && host.reach(address, size)) {
-      found(address, size, windows.number(at + 1, 2));
-    }
-  }
-}
-
 // Calls `visit` with each bank of RAM. A node is a memory node if its device_type says so, which is
 // the test the specification defines, rather than the conventional memory@address name. One reg can
 // describe several banks.
@@ -523,72 +499,40 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   return true;
 }
 
-// Every node with a compatible property is a device, with that list as its dt: identifiers in the
-// order the tree has them, except the root, which describes the machine, and the IOMMUs, since the
-// kernel drives those and whoever could map one's registers could turn translation off (see
-// kernel/iommu.md). A node whose reg is not a physical address (DevicetreeNode::reach) is left to
-// the driver of the bus it is on, so that no bus's own addresses are mapped as though they were
-// memory's.
-size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder) {
-  DevicetreeInterrupts interrupts(fdt);
-  size_t found = 0;
-  size_t unreachable = 0;
+// What the kernel tells user space of the machine: the screen the boot loader lit, if there is one,
+// which is the same device it is on a PC, and the tree itself, from which the Devicetree service
+// publishes the rest (services/devicetree/devicetree.md).
+void devicetreeDevices(const FdtHeader *fdt, const MemoryRange &tree, DeviceTableBuilder &builder) {
+  DeviceTableEntry description;
+  description.name = "devicetree";
+  description.identifier("firmware:devicetree");
+  description.reg(tree.start, tree.size);
+  builder.add(description);
 
   forEachNode(fdt, [&](const DevicetreeNode &node) {
-    auto compatible = node.property("compatible");
-    if (!node.parent() || !compatible || !node.enabled() || node.compatible("arm,smmu-v3")) {
-      return false;
-    }
-
-    DeviceTableEntry device;
-    device.name = node.name();
-    for (auto entry = compatible.next(nullptr); entry; entry = compatible.next(entry)) {
-      if (*entry) {
-        device.identifier(std::string("dt:") + entry);
-      }
-    }
-    if (!device.describesDevice()) {
-      return false;
-    }
-
-    uint64_t address = 0;
-    uint64_t size = 0;
-    for (uint32_t i = 0; node.range(i, address, size); ++i) {
-      if (!node.reach(address, size)) {
-        ++unreachable;
-        return false;
-      }
-      device.reg(address, size);
-    }
-
-    // A screen the boot loader lit is the same device it is on a PC.
     MemoryRange pixels;
     FramebufferLayout layout;
-    if (describesFramebuffer(fdt, node, pixels, layout)) {
-      device.identifier("firmware:framebuffer");
-      device.framebuffer = layout;
+    if (!describesFramebuffer(fdt, node, pixels, layout)) {
+      return false;
     }
-
-    // A PCI host bridge's ranges are both its resource apertures and its address translation.
-    if (node.compatible("pci-host-ecam-generic")) {
-      forEachPciWindow(node, [&](uint64_t start, uint64_t length, uint64_t bus) {
-        device.reg(start, length, bus);
-      });
-    }
-
-    interrupts.forEach(node, [&](uint32_t, const DevicetreeInterrupt &interrupt) {
-      device.interrupt(interrupt.line, (interrupt.level ? kInterruptLevel : 0) |
-                                           (interrupt.activeLow ? kInterruptActiveLow : 0));
-    });
-
-    builder.add(device);
-    ++found;
-    return false;
+    DeviceTableEntry screen;
+    screen.name = node.name();
+    screen.identifier("firmware:framebuffer");
+    screen.reg(pixels.start, pixels.size);
+    screen.framebuffer = layout;
+    builder.add(screen);
+    return true;
   });
+}
 
-  if (unreachable) {
-    DbgPrintf("%zu more are on buses their own drivers have to reach", unreachable);
+// The seeds the firmware gave the kernel's random numbers and its layout, which no program may
+// learn. Zeros take their place.
+void eraseDevicetreeSeeds(const FdtHeader *fdt) {
+  for (auto name : {"rng-seed", "kaslr-seed"}) {
+    auto seed = chosen(fdt, name);
+    if (seed.length()) {
+      memset(const_cast<uint8_t *>(seed.bytes()), 0, seed.length());
+    }
   }
-  return found;
 }
 } // namespace desktop::kernel::boot

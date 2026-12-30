@@ -1,0 +1,10 @@
+{
+  "program": "Devicetree",
+  "services": ["driver.devicetree"],
+  "devices": ["firmware:devicetree"],
+  "class": "bus",
+  "bus": true,
+  "system": ["physical-memory"],
+  "dma": 0,
+  "essential": true
+}

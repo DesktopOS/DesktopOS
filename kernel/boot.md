@@ -618,10 +618,9 @@ QEMU `virt` is given the image and the archive directly with `-kernel` and
 `System.disk`, the system disk `tools/run.py --disk` gives it, but the board reads
 nothing off a disk.
 
-`machine/arm64/devicetree.cpp` is the reader. Its `/memory`, `/chosen` and
-reservation handling is the boot protocol; the rest of it describes devices. It
-follows `ranges`, `interrupt-parent`, `interrupts-extended`, `status` and aliases, and
-`devicetree_test.cpp` checks it on the build machine.
+`machine/arm64/devicetree.cpp` reads what the kernel uses of it. The devices are left to
+a service in user space, which the kernel gives the tree
+([devicetree.md](../services/devicetree/devicetree.md#what-the-kernel-keeps)).
 
 The kernel is one image for every ARM machine. The devicetree says which console it
 has (`stdout-path`, an ARM PL011 or Apple's serial port), which interrupt controller,

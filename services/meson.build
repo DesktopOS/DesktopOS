@@ -736,8 +736,8 @@ crashreporter_test = executable(
 test('crash reporter', crashreporter_test)
 capnp_schemas += {'acpi': 'services/acpi/acpi.capnp'}
 
-# The ACPI service, x86-64 only: the aarch64 boards describe themselves with a devicetree the kernel
-# reads and have no ACPI tables.
+# The ACPI service, x86-64 only: an aarch64 machine describes itself with a devicetree, which the
+# Devicetree service reads.
 #
 # ACPICA is compiled as the kernel compiles it, from the same submodule and against the same
 # generated acenv.h; acdesktop.h takes its other branch, since KERNEL is not defined for a program.
@@ -781,6 +781,32 @@ if host_machine.cpu_family() == 'x86_64'
   service_programs += ['Acpi']
   package_manifests += files('acpi/acpi.json')
 endif
+
+# The Devicetree service, its counterpart on aarch64. Its answers about the tree are a file of their
+# own so they can be tested on the build machine, of either architecture.
+capnp_schemas += {'devicetree': 'services/devicetree/devicetree.capnp'}
+if host_machine.cpu_family() == 'aarch64'
+  program_sources += {
+    'Devicetree': files('devicetree/main.cpp', 'devicetree/tree.cpp') + devicetree_source,
+  }
+  program_schemas += {
+    'Devicetree': ['devicetree', 'gpio', 'device', 'service_registry', 'logger'],
+  }
+  service_programs += ['Devicetree']
+  package_manifests += files('devicetree/devicetree.json')
+endif
+
+devicetree_tree_test = executable(
+  'devicetree-tree-test',
+  files('devicetree/tree_test.cpp', 'devicetree/tree.cpp') + devicetree_source,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'common',
+  ] + first_party_warning_flags,
+)
+test('devicetree devices', devicetree_tree_test)
 
 # Manifest policy is ordinary JSON and can be tested on the build machine without booting an image.
 # Boost.JSON's implementation unit is compiled beside it, as for the Loader.

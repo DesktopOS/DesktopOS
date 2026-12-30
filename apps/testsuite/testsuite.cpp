@@ -4744,6 +4744,10 @@ static int readBootArchive() {
       // system disk is behind.
       "/Desktop/Services/Acpi",
 #endif
+#ifdef __aarch64__
+      // Its counterpart where the machine describes itself with a devicetree.
+      "/Desktop/Services/Devicetree",
+#endif
       "/Desktop/Manifests/logger.json",
       "/Desktop/Manifests/terminal.json",
       "/Desktop/Manifests/compositor.json",
@@ -4758,6 +4762,9 @@ static int readBootArchive() {
       "/Desktop/Manifests/nvme.json",
 #ifdef __x86_64__
       "/Desktop/Manifests/acpi.json",
+#endif
+#ifdef __aarch64__
+      "/Desktop/Manifests/devicetree.json",
 #endif
       "/Desktop/Manifests/ramdisk.json",
       "/Desktop/Manifests/xhci.json",

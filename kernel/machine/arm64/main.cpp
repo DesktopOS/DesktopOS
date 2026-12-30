@@ -70,6 +70,26 @@ static void releaseIdentityMap() {
                : "=&r"(root)::"memory");
 }
 
+static MemoryRange devicetreeRange() {
+  return {DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize)};
+}
+
+// Marks the pages from `start` to `end` as the kernel's, but for those of the ranges in `except`.
+static void reserveOutside(physaddr_t start, physaddr_t end, const MemoryRange *except,
+                           size_t count) {
+  if (!count) {
+    if (start < end) {
+      markPageRangeInUse(start, end - start);
+    }
+    return;
+  }
+
+  auto from = alignDown(except->start, kPageSize);
+  auto to = alignUp(except->start + except->size, kPageSize);
+  reserveOutside(start, std::min(end, from), except + 1, count - 1);
+  reserveOutside(std::max(start, to), end, except + 1, count - 1);
+}
+
 // Reads the memory map from the devicetree, and what the firmware reserved of it.
 static void describeMemory() {
   // Static, as in memory/init.cpp and memory/physical_test.cpp: kMaxMemoryRanges entries is too
@@ -97,37 +117,26 @@ static void describeMemory() {
     panic("The devicetree reserves more ranges than this kernel expects");
   }
 
-  auto ramdiskEnd = alignUp(Ramdisk.start + Ramdisk.size, kPageSize);
+  // A boot loader may list what it passes, as m1n1 does the ramdisk and the tree, and a page
+  // reserved is not a device's. markBootArchivePages has seen to the ramdisk, and the tree stays
+  // where it is as a device, which the Devicetree service reads.
+  auto tree = devicetreeRange();
+  const MemoryRange passed[] = {Ramdisk, tree};
+  markDevicePages(tree.start, tree.size);
   for (size_t i = 0; i < reservations; ++i) {
     DbgPrintf("Firmware reservation %lx-%lx", reserved[i].start,
               reserved[i].start + reserved[i].size);
-
-    // A boot loader may list the ramdisk it passes, as m1n1 does. markBootArchivePages has reserved
-    // it, the disks in it as devices, which they would not be if they were reserved again here.
-    if ((reserved[i].start >= Ramdisk.start) &&
-        (reserved[i].start + reserved[i].size <= ramdiskEnd)) {
-      continue;
-    }
-
     for (size_t bank = 0; bank < count; ++bank) {
       auto start = std::max(reserved[i].start, banks[bank].start);
       auto end =
           std::min(reserved[i].start + reserved[i].size, banks[bank].start + banks[bank].size);
-      if (start < end) {
-        markPageRangeInUse(start, end - start);
-      }
+      reserveOutside(start, end, passed, countof(passed));
     }
   }
 
   // One region per bank, so a board whose RAM starts a gigabyte up pays nothing for the gigabyte
   // below. The database splits banks that cross 4 GB itself.
   initializePageDatabase(banks, count);
-}
-
-// Reserves the devicetree, which the firmware left in RAM. Nothing has copied it, and the memory
-// map was just read from it.
-static void markDevicetreePages() {
-  markPageRangeInUse(DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize));
 }
 
 // Reserves the disks behind the boot archive, and takes what is theirs off the archive's range. An
@@ -363,14 +372,12 @@ static void startIommus() {
   }
 }
 
-// Builds the device table from the devicetree for user space. Done here rather than in startup()
-// because the builder uses the kernel heap, and nothing before this needs it: the table is read by
-// the first program, not the kernel.
+// Builds the device table for user space. Done here rather than in startup() because the builder
+// uses the kernel heap, and nothing before this needs it: the table is read by the first program,
+// not the kernel.
 void buildDeviceTable() {
   DeviceTableBuilder builder;
-  auto found = devicetreeDevices(Devicetree, builder);
-
-  DbgPrintf("The devicetree describes %llu devices", static_cast<unsigned long long>(found));
+  devicetreeDevices(Devicetree, devicetreeRange(), builder);
   for (unsigned i = 0; i < RamDiskCount; ++i) {
     builder.addRamDisk(i, RamDisks[i].start, RamDisks[i].size);
   }
@@ -506,7 +513,6 @@ void startup(uintptr_t devicetree) {
   }
 
   reserveKernelImage();
-  markDevicetreePages();
   markBootArchivePages();
   describeMemory();
 
@@ -541,6 +547,7 @@ void startup(uintptr_t devicetree) {
   initializeKernel();
   initializeRandom();
   addDevicetreeSeed();
+  eraseDevicetreeSeeds(Devicetree);
   seedStackGuard();
 
   // The process manager starts the system initialization thread and does not return.

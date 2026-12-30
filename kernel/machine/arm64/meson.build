@@ -8,11 +8,10 @@
 #   kernel/arch/aarch64/README.md.
 #############################################################
 
-kernel_cpp_sources += files(
+kernel_cpp_sources += devicetree_source + files(
   'boot_variables.cpp',
   'devices.cpp',
   'devicetree.cpp',
-  'devicetree_node.cpp',
   'main.cpp',
   'power.cpp',
   'serial.cpp',

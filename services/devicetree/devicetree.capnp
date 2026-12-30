@@ -1,0 +1,66 @@
+@0xa6d1f4837c25be90;
+
+using Gpio = import "/gpio.capnp";
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# A pin of a GPIO controller, as a device's node names one (`spien-gpios`, say). The controller is
+# named by its path, the name its device is published and bound under, so a driver finds it among the
+# `gpio` class's devices.
+struct DevicetreePin {
+  controller @0 :Text;
+  pin @1 :UInt16;
+  activeLow @2 :Bool;
+}
+
+# What a pin has to be connected to for a device to work: a function of the controller's own
+# numbering, zero being the plain GPIO.
+struct DevicetreePinFunction {
+  controller @0 :Text;
+  pin @1 :UInt16;
+  function @2 :UInt8;
+}
+
+# A device under another one, which only the other one's driver can reach, such as one on an SPI bus.
+struct DevicetreeChild {
+  # Its path, which is unique, and its identifiers, most specific first, as devices are matched by.
+  name @0 :Text;
+  identifiers @1 :List(Text);
+
+  # The first cell of its reg, its address on the bus: a chip select, on SPI.
+  address @2 :UInt32;
+}
+
+# One device's node in the devicetree, for its driver: the transport of every device the Devicetree
+# service publishes. It describes and powers that node and what the node refers to, and nothing else.
+# See services/devicetree/devicetree.md.
+interface DevicetreeNode {
+  # A property's bytes, as they are in the tree, where numbers are big-endian cells of 32 bits.
+  property @0 (name :Text) -> (present :Bool, value :Data);
+
+  # Turns on the power domains the node names, and before each the ones it depends on, and replies
+  # once they are on. A driver calls it before it touches the device's registers: a processor that
+  # reads those of a device without power stops. Succeeds for a node that names none.
+  #
+  # Nothing turns a domain off. kTimedOut if one did not come on, and kNotFound for a domain the
+  # service does not know how to drive.
+  powerOn @1 () -> ();
+
+  # The functions the node's default pin state asks for (`pinctrl-0`), which the driver has the pins'
+  # controller select. Empty for a node that asks for none.
+  pins @2 () -> (pins :List(DevicetreePinFunction));
+
+  # Entry `index` of a property that lists pins. kNotFound if there is none.
+  pin @3 (property :Text, index :UInt32) -> (pin :DevicetreePin);
+
+  # The device's interrupt, where it is a pin of a GPIO controller rather than a line of the
+  # interrupt controller, which bind passes. `present` is false where there is none.
+  interrupt @4 () -> (interrupt :Gpio.GpioInterrupt);
+
+  # The frequency of entry `index` of the node's clocks. kNotFound if there is none, or its rate is
+  # not fixed.
+  clock @5 (index :UInt32) -> (hertz :UInt32);
+
+  # The devices under this one, and the node of one of them, for the driver to pass on to its own.
+  children @6 () -> (children :List(DevicetreeChild));
+  child @7 (name :Text) -> (node :UInt32 $Rpc.handle(channel));
+}

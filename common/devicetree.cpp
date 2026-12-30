@@ -3,14 +3,14 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Devicetree nodes
- *   Desktop Kernel Core Component
+ *   Devicetree reading
+ *   Desktop Common Component
  **********************************************************/
-#include "devicetree_node.h"
-#include <arch/interrupt_lines.h>
 #include <cstring>
+#include <desktop/devicetree.h>
+#include <desktop/interrupt_lines.h>
 
-namespace desktop::kernel::boot {
+namespace desktop {
 
 uint64_t DevicetreeProperty::number(uint32_t index, uint32_t count) const {
   uint64_t value = 0;
@@ -232,4 +232,4 @@ bool DevicetreeInterrupts::decode(const DevicetreeProperty &property, uint32_t a
   interrupt.activeLow = (trigger == kEdgeFalling) || (trigger == kLevelLow);
   return true;
 }
-} // namespace desktop::kernel::boot
+} // namespace desktop

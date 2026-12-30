@@ -3,8 +3,8 @@
 The `Acpi` service owns the ACPI tables, the namespace and the AML interpreter.
 It runs [ACPICA](../../external/acpica) on an operating system layer built on
 system calls, as an ordinary service with no kernel privilege. It exists on
-x86-64 only; the aarch64 boards describe themselves with a devicetree the kernel
-reads.
+x86-64 only; an aarch64 machine describes itself with a
+[devicetree](../devicetree/devicetree.md).
 
 ## What the kernel keeps
 

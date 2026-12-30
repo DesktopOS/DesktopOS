@@ -262,6 +262,10 @@ hid_report_source = files('drivers/hid/report.cpp')
 # reads it, and they cannot share an object.
 device_table_source = files('common/device_table.cpp')
 
+# The same for a devicetree, which the kernel starts from and the Devicetree service reads devices
+# out of.
+devicetree_source = files('common/devicetree.cpp')
+
 # The same for LZ4's block format, which both sides produce and read: the volume writer compresses
 # with tools/lz4.py and DesktopFs decompresses, while the kernel's compressed page store does both.
 # One implementation serves user space.
@@ -627,14 +631,11 @@ test('idle state choice', idle_choice_native_test)
 # of. Built for either architecture, since it touches no hardware.
 devicetree_native_test = executable(
   'devicetree-test',
-  files(
-    'kernel/machine/arm64/devicetree_node.cpp',
-    'kernel/machine/arm64/devicetree_test.cpp',
-  ),
+  devicetree_source + files('common/devicetree_test.cpp'),
   native: true,
   cpp_args: [
     '-std=gnu++23',
-    '-I' + meson.project_source_root() / 'kernel/arch/aarch64/include',
+    '-I' + meson.project_source_root() / 'common-include',
   ] + first_party_warning_flags,
 )
 test('devicetree reading', devicetree_native_test)
@@ -2180,6 +2181,12 @@ boot_service_manifests = files(
 if arch == 'x86_64'
   boot_service_programs += ['Acpi']
   boot_service_manifests += files('services/acpi/acpi.json')
+endif
+
+# Its counterpart on a machine that describes itself with a devicetree, for the same reason.
+if arch == 'aarch64'
+  boot_service_programs += ['Devicetree']
+  boot_service_manifests += files('services/devicetree/devicetree.json')
 endif
 
 # The RAM disk driver. When a boot loader has placed disks in memory, they hold the system volume, so

@@ -3,8 +3,8 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Devicetree nodes (internal)
- *   Desktop Kernel Core Component
+ *   Devicetree reading
+ *   Desktop Common Component
  **********************************************************/
 #pragma once
 #include <cstddef>
@@ -12,11 +12,12 @@
 
 // Reading a flattened devicetree: its nodes, their properties, and the two things that depend on a
 // node's ancestors, where its registers are and what its interrupts are numbered. What boot wants
-// to know is built on this in devicetree.cpp.
+// to know is built on this in kernel/machine/arm64/devicetree.cpp, and what drivers do in
+// services/devicetree.
 //
 // Nothing here allocates, logs or throws, since placeKernel reads the tree before any of that
 // works.
-namespace desktop::kernel::boot {
+namespace desktop {
 // The header of the blob. Every field is big-endian, as everything else in it is.
 struct FdtHeader {
   uint32_t magic;
@@ -181,7 +182,31 @@ bool withCompatible(const FdtHeader *fdt, const char *compatible, Visit &&visit)
   });
 }
 
-// An interrupt as the kernel numbers it (<arch/interrupt_lines.h>), and how the line signals.
+// Calls `found` with each of a PCI host bridge's memory windows: its physical address, its size and
+// what the devices behind it call that address. Not its I/O ports, which programs have no way to
+// reach. The first cell of a child address has a top byte that says which a window is: I/O (1),
+// 32-bit memory (2) or 64-bit memory (3).
+template <typename Found> void forEachPciWindow(const DevicetreeNode &host, Found &&found) {
+  constexpr uint32_t kChildCells = 3;
+  if (!host.parent() || (host.cell("#address-cells", 2) != kChildCells)) {
+    return;
+  }
+
+  auto windows = host.property("ranges");
+  auto parentCells = host.parent()->cell("#address-cells", 2);
+  auto sizeCells = host.cell("#size-cells", 1);
+  auto stride = kChildCells + parentCells + sizeCells;
+  for (uint32_t at = 0; at + stride <= windows.cells(); at += stride) {
+    auto space = (windows.cell(at) >> 24) & 3;
+    auto size = windows.number(at + kChildCells + parentCells, sizeCells);
+    auto address = windows.number(at + kChildCells, parentCells);
+    if (((space == 2) || (space == 3)) && size && host.reach(address, size)) {
+      found(address, size, windows.number(at + 1, 2));
+    }
+  }
+}
+
+// An interrupt as the kernel numbers it (<desktop/interrupt_lines.h>), and how the line signals.
 struct DevicetreeInterrupt {
   unsigned line = 0;
   bool level = false;
@@ -249,4 +274,4 @@ private:
   uint32_t cells_ = 0;
   Kind kind_ = Kind::kOther;
 };
-} // namespace desktop::kernel::boot
+} // namespace desktop

@@ -7,10 +7,10 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
-#include "devicetree_node.h"
 #include <algorithm>
 #include <arch/boot.h>
 #include <cstring>
+#include <desktop/devicetree.h>
 #include <desktop/types.h>
 #include <kernel/boot.h>
 #include <kernel/boot_archive.h>
@@ -176,9 +176,12 @@ struct IommuDescription {
 // entry naming a node that is not one, is left out with a line saying so.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description);
 
-// Adds every device the tree describes to the builder, and returns how many. See the definition for
-// which nodes those are.
-size_t devicetreeDevices(const FdtHeader *fdt, DeviceTableBuilder &builder);
+// Adds to the builder the devices the kernel describes itself, the tree at `tree` among them. See
+// the definition.
+void devicetreeDevices(const FdtHeader *fdt, const MemoryRange &tree, DeviceTableBuilder &builder);
+
+// Wipes the seeds from the tree, once nothing more is to be read of them.
+void eraseDevicetreeSeeds(const FdtHeader *fdt);
 
 void startup(uintptr_t devicetree);
 } // namespace desktop::kernel::boot

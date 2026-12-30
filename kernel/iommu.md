@@ -259,8 +259,8 @@ Out of user space's reach:
 
 - **The units' registers.** `pagesetCreatePhysical` refuses them, as it refuses RAM the kernel uses. Otherwise any
   holder of `physical-memory`, among them the ACPI service running firmware's bytecode, could turn
-  translation off. The SMMU's devicetree node is also left out of the device table, so the Device
-  Manager never offers it, or its interrupts, to a driver.
+  translation off. The Devicetree service also leaves out the SMMU's node, so the Device Manager
+  never offers it, or its interrupts, to a driver.
 - **The unit's PCI function.** Its configuration space holds AMD-Vi's base address. PciBus can
   write it and must leave it alone; it is trusted with that as it is with the requesters it
   publishes.

@@ -4,12 +4,12 @@
  *   SPDX-License-Identifier: MIT
  *
  *   Devicetree reading test
- *   Desktop Kernel Core Component
+ *   Desktop Common Component
  **********************************************************/
-// devicetree_node.h on the build machine, with a tree that has what the virt board's lacks and a
-// Mac's has: buses under buses, some of whose addresses are translated, some of whose devices are
+// <desktop/devicetree.h> on the build machine, with a tree that has what the virt board's lacks and
+// a Mac's has: buses under buses, some of whose addresses are translated, some of whose devices are
 // off or not in memory at all, and Apple's interrupt specifiers.
-#include "devicetree_node.h"
+#include "devicetree_builder.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace desktop::kernel::boot {
+namespace desktop {
 namespace {
 int failures = 0;
 
@@ -28,85 +28,11 @@ void check(const char *what, bool passed) {
   }
 }
 
-// Builds a flattened tree in the order its calls come.
-class Tree {
-public:
-  Tree &begin(const char *name) {
-    cell(kFdtBeginNode);
-    bytes(name, strlen(name) + 1);
-    return *this;
-  }
-
-  Tree &end() {
-    cell(kFdtEndNode);
-    return *this;
-  }
-
-  Tree &cells(const char *name, const std::vector<uint32_t> &values) {
-    std::vector<uint32_t> encoded;
-    for (auto value : values) {
-      encoded.push_back(readBigEndian(value));
-    }
-    return property(name, encoded.data(), encoded.size() * sizeof(uint32_t));
-  }
-
-  // Several strings are one text with NULs between them.
-  Tree &text(const char *name, const std::string &value) {
-    return property(name, value.c_str(), value.size() + 1);
-  }
-
-  Tree &flag(const char *name) { return property(name, nullptr, 0); }
-
-  const FdtHeader *finish() {
-    constexpr uint32_t kFdtEnd = 9;
-    cell(kFdtEnd);
-
-    // The structure, then the strings, after the header.
-    auto structureSize = static_cast<uint32_t>(structure_.size() * sizeof(uint32_t));
-    FdtHeader header{};
-    header.structureOffset = readBigEndian(sizeof(header));
-    header.structureSize = readBigEndian(structureSize);
-    header.stringsOffset = readBigEndian(sizeof(header) + structureSize);
-    header.stringsSize = readBigEndian(static_cast<uint32_t>(strings_.size()));
-
-    blob_.resize((sizeof(header) + structureSize + strings_.size()) / sizeof(uint32_t) + 1);
-    auto at = reinterpret_cast<uint8_t *>(blob_.data());
-    memcpy(at, &header, sizeof(header));
-    memcpy(at + sizeof(header), structure_.data(), structureSize);
-    memcpy(at + sizeof(header) + structureSize, strings_.data(), strings_.size());
-    return reinterpret_cast<const FdtHeader *>(blob_.data());
-  }
-
-private:
-  void cell(uint32_t value) { structure_.push_back(readBigEndian(value)); }
-
-  void bytes(const void *from, size_t size) {
-    auto at = structure_.size();
-    structure_.resize(at + (size + sizeof(uint32_t) - 1) / sizeof(uint32_t));
-    if (size) {
-      memcpy(&structure_[at], from, size);
-    }
-  }
-
-  Tree &property(const char *name, const void *value, size_t size) {
-    cell(kFdtProperty);
-    cell(static_cast<uint32_t>(size));
-    cell(static_cast<uint32_t>(strings_.size()));
-    strings_.append(name, strlen(name) + 1);
-    bytes(value, size);
-    return *this;
-  }
-
-  std::vector<uint32_t> structure_;
-  std::string strings_;
-  std::vector<uint32_t> blob_;
-};
-
 constexpr uint32_t kAic = 1;
 constexpr uint32_t kGic = 2;
 constexpr uint32_t kGpio = 3;
 
-const FdtHeader *build(Tree &tree) {
+const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.begin("").cells("#address-cells", {2}).cells("#size-cells", {2});
   tree.cells("interrupt-parent", {kAic});
 
@@ -246,11 +172,11 @@ void interrupts(const FdtHeader *fdt) {
   check("a node with none", interruptsOf(fdt, "/soc/on@0").empty());
 }
 } // namespace
-} // namespace desktop::kernel::boot
+} // namespace desktop
 
 int main() {
-  using namespace desktop::kernel::boot;
-  Tree tree;
+  using namespace desktop;
+  DevicetreeBuilder tree;
   auto fdt = build(tree);
   paths(fdt);
   properties(fdt);

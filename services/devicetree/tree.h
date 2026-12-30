@@ -1,0 +1,89 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *   SPDX-License-Identifier: MIT
+ *
+ *   What the devicetree says of devices
+ *   Desktop Devicetree Service
+ **********************************************************/
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <desktop/devicetree.h>
+#include <optional>
+#include <string>
+#include <vector>
+
+// The questions the service answers, on the reader the kernel shares. A node is named by its path.
+// Kept apart from the service so it can be tested on the build machine.
+namespace desktop::devicetree {
+struct Window {
+  uint64_t address = 0;
+  uint64_t size = 0;
+
+  // What the devices behind a bus call the address. The same, except for a PCI host's windows.
+  uint64_t busAddress = 0;
+};
+
+struct Description {
+  std::string path;
+  std::vector<std::string> identifiers;
+  std::vector<Window> registers;
+  std::optional<DevicetreeInterrupt> interrupt;
+};
+
+struct Pin {
+  std::string controller;
+  uint16_t pin = 0;
+
+  // The cells after the pin's number, whose meaning is the property's: a function, or flags.
+  uint32_t flags = 0;
+};
+
+struct Child {
+  std::string path;
+  std::vector<std::string> identifiers;
+  uint32_t address = 0;
+};
+
+// The register that turns a power domain on, and what to call it.
+struct PowerDomain {
+  uint64_t address = 0;
+  std::string label;
+};
+
+class Tree {
+public:
+  // `fdt` is a whole blob, which stays where it is.
+  explicit Tree(const FdtHeader *fdt) : fdt_(fdt) {}
+
+  // Every device whose registers a processor reaches, in the tree's order. Left out are those the
+  // kernel or the service has itself, and those nothing may drive.
+  std::vector<Description> devices() const;
+
+  // The paths of the devices nothing may drive that the tree has, for the log.
+  std::vector<std::string> withheldDevices() const;
+
+  // A property's bytes, or nothing if the node does not have it.
+  std::optional<std::vector<uint8_t>> property(const std::string &path, const char *name) const;
+
+  // The power domains a node needs, in the order to turn them on: each after the ones it depends
+  // on. Nothing if one is of a kind the service does not drive.
+  std::optional<std::vector<PowerDomain>> powerDomains(const std::string &path) const;
+
+  // Entry `index` of a property listing pins as a controller and a specifier of two cells.
+  std::optional<Pin> pin(const std::string &path, const char *property, uint32_t index) const;
+
+  // The functions of the node's default pin state, with each pin's function as its flags.
+  std::vector<Pin> pinFunctions(const std::string &path) const;
+
+  // The node's first interrupt if it goes to a GPIO controller, with its trigger as the flags.
+  std::optional<Pin> pinInterrupt(const std::string &path) const;
+
+  std::optional<uint32_t> clock(const std::string &path, uint32_t index) const;
+  std::vector<Child> children(const std::string &path) const;
+
+private:
+  const FdtHeader *fdt_;
+};
+} // namespace desktop::devicetree

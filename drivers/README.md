@@ -9,17 +9,18 @@ unit and QEMU run with `--iommu`, these restrictions do not isolate device DMA f
 physical RAM: a driver can still program its device to reach any address.
 
 ```text
-devicetree / firmware -> kernel device table -> Device Manager -> DriverProvider.bind
+firmware / boot loader -> kernel device table -> Device Manager -> DriverProvider.bind
                                                     ^                   |
                                            bus publication              v
 applications -> DeviceRegistry.open("block/0") -> DeviceProvider -> Block
 ```
 
-On the PC the kernel's table holds the firmware scanout, the ACPI service, and
-any disks the boot loader placed in memory; everything with an `acpi:` identifier
-is published by the ACPI service, which owns the namespace and the interpreter in
-user space, except devices on an I2C bus, which their controller's driver
-publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
+The kernel's table holds the firmware scanout, any disks the boot loader placed in
+memory, and the firmware's description of the machine. A service in user space reads
+that and publishes the devices in it: the [ACPI service](../services/acpi/acpi.md) on a
+PC, which owns the namespace and the interpreter, and the
+[Devicetree service](../services/devicetree/devicetree.md) on an ARM machine. Neither
+publishes a device on an I2C or SPI bus, which its controller's driver does. See
 [i2c.md](i2c.md).
 
 [Sound devices](audio.md) describes the `audio-output` and `audio-input` device classes
@@ -53,6 +54,7 @@ framebuffer layouts.
 Identifier prefixes distinguish firmware and bus naming schemes:
 
 - `dt:virtio,mmio`: devicetree compatible string.
+- `firmware:acpi` and `firmware:devicetree`: the firmware's description of the machine.
 - `acpi:PNP0501`: ACPI hardware or compatible ID.
 - `firmware:framebuffer`: the screen firmware or the boot loader lit, and its pixel layout.
 - `firmware:ramdisk`: a disk image the boot loader placed in memory, served by
@@ -454,7 +456,8 @@ archive, or the firmware's
 [runtime services](../kernel/boot.md#runtime-services), which the kernel calls on the PC.
 `pagesetCreatePhysical` refuses such a range with `kAccessDenied`. It accepts the
 other holes in the memory map, such as device registers and memory firmware keeps
-for itself, and RAM disks, the one part of RAM the kernel publishes as a device.
+for itself, and RAM disks and the devicetree, the parts of RAM the kernel publishes as
+devices.
 
 A driver normally needs no System right: the handles bind brings, its device handle
 among them, cover what it does. A few declare one. amdgpu holds `physical-memory` for
@@ -464,7 +467,9 @@ OpRegion and its surfaces in stolen memory, found the same way. Tpm and VirtioEn
 hold `seed-random`, to add what their devices give to the kernel's generator
 ([kernel/random.md](../kernel/random.md)). The ACPI service holds `physical-memory` and
 `io-ports` for the reasons [below](#io-ports), and
-[two more](../services/acpi/acpi.md#how-the-service-is-reached).
+[two more](../services/acpi/acpi.md#how-the-service-is-reached). The Devicetree service
+holds `physical-memory` for the registers of
+[power domains](../services/devicetree/devicetree.md#power-domains).
 The manifest records startup grants; subsequent handle transfer can delegate them.
 See [manifest.h](../services/loader/manifest.h) for accepted keys and validation.
 Input, audio and display drivers also declare a `priority`, which the Loader applies
@@ -1285,9 +1290,10 @@ AHCI controller, so on the PC the drives attach to it and the firmware boots the
 first through its own AHCI driver; the virt board has no storage controller, so one
 is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialized
 standard VGA adapter, driven through the
-[firmware framebuffer](firmwarefb/README.md). The virt board keeps virtio-gpu, and the
-[Mac model](../tools/macmodel/README.md) has a panel the loader left lit. This tests
-the UEFI display handoff without relying on a QEMU-specific display driver.
+[firmware framebuffer](firmwarefb/README.md), which tests the UEFI display handoff
+without relying on a QEMU-specific display driver. The virt board keeps virtio-gpu. The
+[Mac model](../tools/macmodel/README.md) has a panel the loader left lit, and a
+MacBook's own keyboard and touchpad in place of the USB keyboard.
 
 ## NVMe
 
