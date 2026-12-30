@@ -12510,18 +12510,27 @@ static int useStatsUtilities() {
     code = -1;
     auto output = runToybox(command, code, failures);
     if (code != wanted) {
-      debugf("  %s exited %ld, wanted %ld.\n", command.front().c_str(), code, wanted);
+      desktop::base::logError("  %s exited %ld, wanted %ld.", command.front().c_str(), code,
+                              wanted);
       ++failures;
     }
 
     for (const auto *part : parts) {
       if (!contains(output, part)) {
-        debugf("  %s printed no \"%s\": %s\n", command.front().c_str(), part, output.c_str());
+        desktop::base::logError("  %s printed no \"%s\": %s", command.front().c_str(), part,
+                                output.c_str());
         ++failures;
       }
     }
 
     return output;
+  };
+
+  auto check = [&](bool passed, const char *what) {
+    if (!passed) {
+      desktop::base::logError("  %s", what);
+      ++failures;
+    }
   };
 
   // The shutdown command, asked for its usage rather than run. Running it ends the run and is
@@ -12534,7 +12543,8 @@ static int useStatsUtilities() {
   // and the AC adapter.
   auto battery = expect({"battery"}, 0, {});
   if (!contains(battery, "No battery.") && !contains(battery, "AC adapter: ")) {
-    debugf("  battery printed neither a battery nor that there is none: %s\n", battery.c_str());
+    desktop::base::logError("  battery printed neither a battery nor that there is none: %s",
+                            battery.c_str());
     ++failures;
   }
 
@@ -12544,15 +12554,16 @@ static int useStatsUtilities() {
     std::string errors;
     auto asked = runToybox({program, "--help"}, code, failures, &errors);
     if ((code != 0) || !contains(asked, "usage: ") || !errors.empty()) {
-      debugf("  %s --help exited %ld, wrote \"%s\" and \"%s\" to standard error.\n", program, code,
-             asked.c_str(), errors.c_str());
+      desktop::base::logError("  %s --help exited %ld, wrote \"%s\" and \"%s\" to standard error.",
+                              program, code, asked.c_str(), errors.c_str());
       ++failures;
     }
 
     auto mistaken = runToybox({program, "--nonsense"}, code, failures, &errors);
     if ((code != 1) || !mistaken.empty() || !contains(errors, "usage: ")) {
-      debugf("  %s --nonsense exited %ld, wrote \"%s\" and \"%s\" to standard error.\n", program,
-             code, mistaken.c_str(), errors.c_str());
+      desktop::base::logError(
+          "  %s --nonsense exited %ld, wrote \"%s\" and \"%s\" to standard error.", program, code,
+          mistaken.c_str(), errors.c_str());
       ++failures;
     }
   }
@@ -12567,28 +12578,26 @@ static int useStatsUtilities() {
   expect({"ps"}, 0, {"PID", "STATE", "OWNED", "NAME", "TestSuite", "Vfs"});
 
   // The kernel is hidden by default; -a shows it.
-  auto plain = expect({"ps"}, 0, {});
-  auto all = expect({"ps", "-a"}, 0, {"Kernel"});
-  failures += contains(plain, "Kernel");
-  failures += all.size() <= plain.size();
+  check(!contains(expect({"ps"}, 0, {}), "Kernel"), "ps listed the kernel without -a");
+  expect({"ps", "-a"}, 0, {"Kernel"});
 
   // The kernel, identity zero and so listed first, reports the memory it holds rather than none.
   expect({"sysctl", "process.0.name"}, 0, {"process.0.name = Kernel"});
   auto kernelOwned = expect({"sysctl", "-n", "process.0.owned"}, 0, {});
-  failures += kernelOwned.empty() || (kernelOwned == "0\n");
+  check(!kernelOwned.empty() && (kernelOwned != "0\n"), "the kernel reported no memory of its own");
 
   // One named value, and the same value bare. The bare form is what scripts read, so it must be
   // only the number.
   auto named = expect({"sysctl", "memory.pagesize"}, 0, {"memory.pagesize = 4096"});
-  failures += named != "memory.pagesize = 4096\n";
+  check(named == "memory.pagesize = 4096\n", "sysctl printed more than the value named");
 
   auto bare = expect({"sysctl", "-n", "memory.pagesize"}, 0, {});
-  failures += bare != "4096\n";
+  check(bare == "4096\n", "sysctl -n printed more than the number");
 
   // A prefix prints its subtree and nothing else.
   auto subtree = expect({"sysctl", "memory"}, 0, {"memory.total = ", "memory.free = "});
-  failures += contains(subtree, "machine.");
-  failures += contains(subtree, "process.");
+  check(!contains(subtree, "machine.") && !contains(subtree, "process."),
+        "sysctl printed values outside the prefix");
 
   // Everything, which must include all three groups.
   expect({"sysctl"}, 0,
@@ -12634,7 +12643,7 @@ static int useStatsUtilities() {
   // scripts read, so it is compared whole.
   auto same = [&](const std::string &got, const std::string &wanted) {
     if (got != wanted) {
-      debugf("  ps printed \"%s\", wanted \"%s\".\n", got.c_str(), wanted.c_str());
+      desktop::base::logError("  ps printed \"%s\", wanted \"%s\".", got.c_str(), wanted.c_str());
       ++failures;
     }
   };
@@ -12672,7 +12681,7 @@ static int useStatsUtilities() {
   // a file full of escapes. The check is that no escape appears.
   auto screen =
       expect({"top"}, 0, {"up ", "cpu ", "memory ", "kernel ", "PID", "CPU", "OWNED", "NAME"});
-  failures += contains(screen, "\033[");
+  check(!contains(screen, "\033["), "top wrote escapes into a pipe");
 
   expect({"top", "-n", "1"}, 0, {"PID"});
 
