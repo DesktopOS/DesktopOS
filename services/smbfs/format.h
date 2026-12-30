@@ -103,6 +103,9 @@ public:
   uint64_t readAhead(filesystem::Inode file) const override;
   bool gone(filesystem::Inode file) const override { return !nodes_.count(file); }
 
+  // Each waits for the server to answer, so one at a time would leave the link idle in between.
+  unsigned storesAtOnce() const override { return 8; }
+
   // Copied by the server, between files of this share or of another connected through the same
   // session, whose format `source` then is.
   bool copiesRanges() const override { return true; }
@@ -168,6 +171,7 @@ private:
   struct Owed {
     std::optional<uint64_t> length;
     std::optional<uint64_t> modified;
+    bool operator==(const Owed &) const = default;
   };
 
   // The path of a name the format listed or made, relative to the share; false for one it does

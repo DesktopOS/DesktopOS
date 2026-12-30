@@ -93,6 +93,9 @@ directory ([vms.md](vms.md#linux-files-on-the-host)).
   `Format::store`, up to the file's last byte rather than the end of its page. The volume's
   `Reader` has no device: its staging buffers are memory of the process's own, and a block
   transfer fails.
+- **It may store several runs at once** (`Format::storesAtOnce`), since each waits for a server to
+  answer: writeback collects up to that many 256 KB buffers of a file, stores them beside each
+  other, and waits for them all. Any that fail are kept and stored again first the next time.
 - **A run it cannot fetch fails whole.** What failed is the server rather than a block of the
   file, so the pages around it are not tried alone, as a [disk's are](#reads-that-fail).
 - **Others change it** (`Format::changedElsewhere`). A directory's listing serves for a
@@ -1070,15 +1073,17 @@ See [memory.md](../kernel/memory/memory.md).
 ## Writes and durability
 
 A supplied file page initially maps read-only. The first write sends a pager write
-request so the format can allocate backing storage or refuse the operation before
-the mapping becomes writable. Grants and dirty state are tracked per page. A
-refused store faults, so `write()` does not rely on it: it calls `File.allocate`,
-which grows the file, allocates the range, supplies the whole pages past the old end
-as zeroes and grants its cached pages, and maps a refusal to ENOSPC before copying
-anything. A write of more than 1 MB is allocated whole, so it still fails before
-anything is copied, but its pages are supplied and granted 1 MB at a time, and `write()`
-asks for each part once it has copied the one before (`rest` and `more` in
-[filesystem.capnp](filesystem.capnp)). `posix_fallocate` makes the same call without the
+request so the format can allocate backing storage or refuse the operation before the
+mapping becomes writable. Grants and dirty state are tracked per page. A refused store
+faults, so `write()` does not rely on it: it calls `File.allocate`, which grows the
+file, allocates the range, supplies the whole pages past the old end as zeroes and
+grants its cached pages, and maps a refusal to ENOSPC before copying anything. A write
+of more than 1 MB is allocated whole, so it still fails before anything is copied, but
+its pages are supplied and granted 1 MB at a time, and `write()` asks for each part once
+it has copied the one before (`rest` and `more` in
+[filesystem.capnp](filesystem.capnp)). A [format without a
+device](#formats-without-a-device) sets no space aside, so there a full volume is
+reported as the file is written back. `posix_fallocate` makes the same call without the
 copy, so later writes to the range cannot fail for space; it grants nothing, and never
 shortens a file. See [storage.md](storage.md#transactions-and-free-space).
 
@@ -1109,23 +1114,24 @@ has collected and not finished writing over whatever it reads for a file's pages
 reads again if a page it is reading is collected meanwhile. The same goes for a run whose
 write failed.
 
-The filesystem retains grants for clean pages in a collected run, unless it is
-[holding writers back](#holding-writers-back): those pages can still be written without
-another pager request, even after their dirty neighbors have been flushed. A collection
-that fails part way, as when no page can be had for a copy, still returns the bitmask of
-what it copied, and leaves the rest dirty, so no page becomes clean without reaching the
-filesystem. Writeback collects only the runs the filesystem has recorded, so
-when a length change drops a run, `pagerRevokeWrites` first withdraws the grants of
-its clean pages. Their next write asks again, as a collected page's does; dirty
-pages keep their grants until the writeback that follows collects them.
-Writeback keeps a copy of a collected run if its block write fails, and retries that
-copy before newer writes to the same file. The collected pages are not granted
-again, so a store to one asks the format for a block first; see
-[storage.md](storage.md#transactions-and-free-space). A failed `File.flush` reports the error;
-the next flush or timer pass can retry it. Writeback, write grants and size changes
-on one file are serialized so a size change cannot free blocks under an outstanding
-writeback. A pass over a file lets the others in after every 1 MB. It writes what the
-file held when it started, so it ends however fast a program goes on writing.
+The filesystem retains grants for clean pages in a collected run, unless it is [holding
+writers back](#holding-writers-back): those pages can still be written without another
+pager request, even after their dirty neighbors have been flushed. A collection that
+fails part way, as when no page can be had for a copy, still returns the bitmask of what
+it copied, and leaves the rest dirty, so no page becomes clean without reaching the
+filesystem. Writeback collects only the runs the filesystem has recorded, so when a
+length change drops a run, `pagerRevokeWrites` first withdraws the grants of its clean
+pages. Their next write asks again, as a collected page's does; dirty pages keep their
+grants until the writeback that follows collects them. Writeback keeps a copy of a
+collected run if its block write fails, and retries that copy before newer writes to the
+same file. The collected pages are not granted again, so a store to one asks the format
+for a block first; see [storage.md](storage.md#transactions-and-free-space). A failed
+`File.flush` reports the error; the next flush or timer pass can retry it. Writeback,
+write grants and size changes on one file are serialized so a size change cannot free
+blocks under an outstanding writeback. A pass over a file lets the others in after every
+1 MB, or every 2 MB on a share, where [that much is stored at
+once](#formats-without-a-device). It writes what the file held when it started, so it
+ends however fast a program goes on writing.
 
 The kernel does not initiate writeback. Dirty pages are skipped during reclamation;
 the filesystem flushes on explicit requests, on its timer, and when it holds

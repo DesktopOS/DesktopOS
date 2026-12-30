@@ -57,6 +57,10 @@ constexpr size_t kPieceSize = kBackgroundBufferSize;
 // mounted borrows one.
 constexpr size_t kBuffers = 4;
 
+// How many buffers spare() has, which with the claim() writeback starts from makes 2 MB on its way
+// to a server at once: what a link of 100 MB/s carries in 20 ms.
+constexpr size_t kSpareBuffers = 7;
+
 // The pools. Format reads use the first; a cache fill holds one from the second while the format
 // reads that fill it run, so a single pool could leave a fill waiting for a buffer it holds. The
 // third is for background reads, a prefetch's, and is borrowed through the background connection,
@@ -65,9 +69,10 @@ constexpr size_t kBuffers = 4;
 constexpr unsigned kReadPool = 0;
 constexpr unsigned kFillPool = 1;
 constexpr unsigned kBackgroundPool = 2;
-constexpr unsigned kPools = 3;
+constexpr unsigned kSparePool = 3;
+constexpr unsigned kPools = 4;
 constexpr size_t kPoolBufferSize[kPools] = {kReadBufferSize, kClaimBufferSize,
-                                            kBackgroundBufferSize};
+                                            kBackgroundBufferSize, kClaimBufferSize};
 
 // How long quiet() waits after the last transfer something waits for. Background work that holds
 // the device up is held back until then: a discard keeps a solid-state device from answering reads
@@ -123,11 +128,12 @@ class BufferAwaiter;
 
 // One pool: its buffers, the free ones, and the waiters.
 struct Pool {
-  // Grows to kBuffers as reads need them, and never shrinks while mounted.
+  // Grows to kBuffers, or kSpareBuffers for spare()'s, as they are needed, and never shrinks while
+  // mounted.
   std::vector<std::unique_ptr<Buffer>> buffers;
 
   // A fixed free list, since buffers are returned in ~Held, possibly while a read is failing.
-  size_t free[kBuffers] = {};
+  size_t free[std::max(kBuffers, kSpareBuffers)] = {};
   size_t freeCount = 0;
 
   // Buffers being borrowed from the driver, which count against kBuffers already.
@@ -138,7 +144,7 @@ struct Pool {
   // was woken for.
   std::deque<BufferAwaiter *> waiting;
 
-  Pool() { buffers.reserve(kBuffers); }
+  Pool() { buffers.reserve(std::size(free)); }
 };
 } // namespace
 
@@ -211,6 +217,10 @@ struct Reader::State {
   // A buffer from one pool: a free one, a new one if the pool has not borrowed all it may, or the
   // next one released. kNone if the volume is gone or the pool has none and could borrow none.
   base::Async<size_t> acquire(unsigned pool);
+
+  // Adds a buffer of this process's own memory to a pool, for a reader with no device, and takes
+  // it. kNone if there is no memory for it.
+  size_t make(unsigned pool);
 
   void release(unsigned pool, size_t index) noexcept;
 };
@@ -355,6 +365,18 @@ base::Async<bool> Reader::State::openBackground() {
   co_return true;
 }
 
+size_t Reader::State::make(unsigned pool) {
+  auto &buffers = pools[pool].buffers;
+  try {
+    auto pages = base::Pageset::create(kPoolBufferSize[pool]);
+    pages.alloc(0, kPoolBufferSize[pool]);
+    buffers.push_back(std::make_unique<Buffer>(0, std::move(pages), kPoolBufferSize[pool]));
+  } catch (const std::exception &) {
+    return kNone;
+  }
+  return buffers.size() - 1;
+}
+
 base::Async<size_t> Reader::State::acquire(unsigned pool) {
   if (!active) {
     co_return kNone;
@@ -373,15 +395,11 @@ base::Async<size_t> Reader::State::acquire(unsigned pool) {
     co_return co_await BufferAwaiter(*this, pool);
   }
 
-  // With no device, a buffer is memory of this process's own, which no transfer names.
+  // With no device, a buffer is memory of this process's own, which no transfer names. Out of
+  // memory, this waits for one the pool already has, if it has one.
   if (!block) {
-    try {
-      auto pages = base::Pageset::create(kPoolBufferSize[pool]);
-      pages.alloc(0, kPoolBufferSize[pool]);
-      taken.buffers.push_back(std::make_unique<Buffer>(0, std::move(pages), kPoolBufferSize[pool]));
-      co_return taken.buffers.size() - 1;
-    } catch (const std::exception &) {
-      // Out of memory: wait for a buffer this pool already has, if it has one.
+    if (auto made = make(pool); made != kNone) {
+      co_return made;
     }
     if (taken.buffers.empty()) {
       co_return kNone;
@@ -888,6 +906,17 @@ base::Async<Held> Reader::claim() {
     co_return Held();
   }
   co_return co_await hold(*this, *state_, kFillPool);
+}
+
+Held Reader::spare() {
+  if (!state_->active || state_->block) {
+    return Held();
+  }
+  auto index = state_->take(kSparePool);
+  if ((index == State::kNone) && (state_->pools[kSparePool].buffers.size() < kSpareBuffers)) {
+    index = state_->make(kSparePool);
+  }
+  return (index == State::kNone) ? Held() : Held(*this, kSparePool, index);
 }
 
 base::Async<Held> Reader::claimBackground() {

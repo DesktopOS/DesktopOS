@@ -10633,8 +10633,27 @@ static int useSmbMount() {
   watchedExecutor.drain();
 
   // The server restarting loses every connection to it, and the share is connected again for what
-  // is asked of it next: its directory, listed again once a second old, and a file made in it.
-  run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/restart"}, 0);
+  // is asked of it next: its directory, listed again once a second old, and a file made in it. What
+  // was written before and not yet sent is written then, of which several parts are on their way at
+  // once.
+  {
+    std::string pattern(8 * 1024 * 1024 + 99, '\0');
+    for (size_t at = 0; at < pattern.size(); ++at) {
+      pattern[at] = static_cast<char>(at % 249);
+    }
+    auto held = open((target + "/across.bin").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    check((held >= 0) &&
+              (write(held, pattern.data(), pattern.size()) == static_cast<ssize_t>(pattern.size())),
+          "writing a file before the server restarted failed");
+    run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/restart"}, 0);
+    check(!fsync(held), "a file written before the server restarted was not written after");
+    close(held);
+    const auto copy = onTestData("/smb-across.bin");
+    run({"smb", "get", url + "/across.bin", copy}, 0);
+    check(read(copy) == pattern, "a file written across a restart is not whole on the server");
+    unlink(copy.c_str());
+    check(!unlink((target + "/across.bin").c_str()), "removing it failed");
+  }
   usleep(1200 * 1000);
   {
     std::ofstream(target + "/after-restart.txt") << "connected again\n";

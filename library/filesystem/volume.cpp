@@ -55,9 +55,9 @@ constexpr size_t kPageSize = 0x1000;
 constexpr uint64_t kFlushInterval = 5000000;
 
 // The most a write() may store before asking for more of the range File.allocate prepared for it,
-// and the most written back before a file's writers are let at it again. A write of any size then
-// holds only this much more than the volume's limit, and one waits for no more than this to be
-// written.
+// and the most written back before a file's writers are let at it again, but for a format that has
+// more on its way at once (Format::storesAtOnce). A write of any size then holds only this much
+// more than the volume's limit, and one waits for no more than this to be written.
 constexpr uint64_t kAtOnce = 1024 * 1024;
 
 // How long writers go by what the kernel last said of memory.
@@ -240,14 +240,15 @@ struct Volume::State {
     // detach).
     filesystem::GrantedRuns granted;
 
-    // A collected run stays here if its block write fails. Collection makes the cached page clean
-    // and reclaimable, so retrying from the page is unsafe; the staging bytes must be retained.
+    // A collected run stays here if its write fails. Collection makes the cached page clean and
+    // reclaimable, so retrying from the page is unsafe; the staging bytes must be retained.
     struct Pending {
       uint64_t offset = 0;
       uint64_t length = 0;
       uint64_t dirty = 0;
       std::vector<uint8_t> bytes;
-    } pending;
+    };
+    std::vector<Pending> pending;
 
     // Bytes collected while they are on their way to the volume: clean in memory like those of
     // `pending`, so that their pages may go before the volume has them.
@@ -256,7 +257,8 @@ struct Volume::State {
       uint64_t length = 0;
       uint64_t dirty = 0;
       const uint8_t *const *bytes = nullptr;
-    } sending;
+    };
+    std::list<Sending> sending;
 
     // Copies of the pages of a range that were collected and may not be on the volume yet, which
     // would give what they held before. `at` is into the range.
@@ -281,7 +283,7 @@ struct Volume::State {
     // Whether bytes collected are on their way to the volume, so that the file holds something
     // unwritten though no run or pending copy says so.
     bool writing = false;
-    bool unwritten() const { return writing || !granted.empty() || !pending.bytes.empty(); }
+    bool unwritten() const { return writing || !granted.empty() || !pending.empty(); }
 
     // A size change must wait for any collected bytes to reach their old blocks. A pager write
     // grant must also wait, since it may change the format's allocation while writeback uses it.
@@ -777,14 +779,17 @@ struct Volume::State {
   // Writes back a file's dirty granted pages while retaining clean grants for later writes: all of
   // them, or the oldest `most` bytes of its runs. With `withdraw`, clean grants go too.
   //
-  // writeBack is a pass over what the file holds as it starts, kAtOnce at a time, each piece under
-  // the file's write lock, which writers get in between. writeBackLocked is for a caller holding
-  // the lock, and keeps it. Both write pieces with writePiece, which takes `most` bytes of runs and
-  // sets `wrote` if any were dirty, and finish with wroteBack.
+  // writeBack is a pass over what the file holds as it starts, pieceSize() at a time, each piece
+  // under the file's write lock, which writers get in between. writeBackLocked is for a caller
+  // holding the lock, and keeps it. Both write pieces with writePiece, which takes `most` bytes of
+  // runs and sets `wrote` if any were dirty, and finish with wroteBack.
   base::Async<bool> writeBack(size_t index, uint64_t most = UINT64_MAX, bool withdraw = false);
   base::Async<bool> writeBackLocked(size_t index);
   base::Async<bool> writePiece(File &file, uint64_t most, bool withdraw, bool &wrote);
   void wroteBack(File &file, bool wrote);
+
+  // How much is written back at a time: kAtOnce, or as much as the format has on its way at once.
+  uint64_t pieceSize() const;
 
   // Writes what writePiece collected.
   //
@@ -2629,7 +2634,7 @@ base::Async<bool> Volume::State::releaseOrphan(size_t index) {
   // go with the pageset, and a failed write's copy with this.
   dropAhead(file);
   file.granted.clear();
-  file.pending.bytes.clear();
+  file.pending.clear();
 
   // A withdrawn volume's storage is not this session's to free; its device has gone.
   auto freed = !active || co_await format->release(*reader, file.inode);
@@ -3156,8 +3161,10 @@ base::Async<SystemCallError> Volume::State::punch(size_t index, uint64_t offset,
 
   // A run whose block write failed holds bytes collected from the file, which its retry would put
   // in blocks the hole frees, so it is written first.
-  const auto &pending = file.pending;
-  if (pending.length && (pending.offset < end) && (offset < pending.offset + pending.length) &&
+  auto overlaps = [&](const File::Pending &run) {
+    return (run.offset < end) && (offset < run.offset + run.length);
+  };
+  if (std::any_of(file.pending.begin(), file.pending.end(), overlaps) &&
       !co_await writeBackLocked(index)) {
     co_return SystemCallError::kNoMemory;
   }
@@ -3360,11 +3367,11 @@ std::vector<Volume::State::File::Unsent> Volume::State::File::unsent(uint64_t of
       }
     }
   };
-  if (!pending.bytes.empty()) {
-    add(pending.offset, pending.length, pending.dirty, pending.bytes.data());
+  for (const auto &run : pending) {
+    add(run.offset, run.length, run.dirty, run.bytes.data());
   }
-  if (sending.bytes) {
-    add(sending.offset, sending.length, sending.dirty, *sending.bytes);
+  for (const auto &run : sending) {
+    add(run.offset, run.length, run.dirty, *run.bytes);
   }
   return found;
 }
@@ -3806,7 +3813,7 @@ base::Async<bool> Volume::State::allocateUngranted(size_t index, uint64_t offset
 
     // Writing the file back settles what its earlier writes replaced, which the format can then
     // free. Only once, and only if there is something to write.
-    if (attempt || (file.granted.empty() && file.pending.bytes.empty()) ||
+    if (attempt || (file.granted.empty() && file.pending.empty()) ||
         !co_await writeBackLocked(index)) {
       co_return false;
     }
@@ -3980,8 +3987,14 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, Range &range) 
   // What was freed since the last commit is not free until a commit releases it, which allocation
   // makes when it runs short. So growth that does not fit commits and is measured again, rather
   // than being refused space that allocating it would have found.
+  //
+  // A format that moves bytes itself sets nothing aside, and answers for its space by asking a
+  // server, so it is asked only for growth that says something of what is to come, as setting a
+  // length or posix_fallocate() may.
   constexpr uint64_t kCheckedGrowth = 1024 * 1024;
-  if ((end > before) && (end - std::max(offset, before) >= kCheckedGrowth)) {
+  constexpr uint64_t kCheckedElsewhere = 64 * kCheckedGrowth;
+  if ((end > before) && (end - std::max(offset, before) >=
+                         (format->movesBytes() ? kCheckedElsewhere : kCheckedGrowth))) {
     auto growth = end - std::max(offset, before);
     Space space;
     auto tooLarge = co_await format->space(*reader, space) && space.blockSize &&
@@ -4132,6 +4145,10 @@ void Volume::State::startFlushing() {
   }
 }
 
+uint64_t Volume::State::pieceSize() const {
+  return std::max(kAtOnce, uint64_t{format->storesAtOnce()} * reader->claimSize());
+}
+
 base::Async<bool> Volume::State::writeBack(size_t index, uint64_t most, bool withdraw) {
   auto &file = *files[index];
 
@@ -4155,7 +4172,7 @@ base::Async<bool> Volume::State::writeBack(size_t index, uint64_t most, bool wit
       file.datedBefore = file.dated;
       file.dated = false;
     }
-    auto piece = std::min(left, kAtOnce);
+    auto piece = std::min(left, pieceSize());
     ok = co_await writePiece(file, piece, withdraw, wrote);
     left -= piece;
     if (!ok || !left) {
@@ -4177,7 +4194,7 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   auto wrote = false;
   auto left = file.granted.bytes();
   do {
-    auto piece = std::min(left, kAtOnce);
+    auto piece = std::min(left, pieceSize());
     ok = co_await writePiece(file, piece, false, wrote);
     left -= piece;
   } while (ok && left);
@@ -4315,7 +4332,7 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
   if (!active) {
     co_return false;
   }
-  if (file.released || (file.pending.bytes.empty() && file.granted.empty())) {
+  if (file.released || (file.pending.empty() && file.granted.empty())) {
     co_return true;
   }
 
@@ -4323,15 +4340,17 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
     desktop::base::logWarning("What was written to %s is lost: another machine removed or replaced "
                               "it first.",
                               file.name.c_str());
-    file.pending.bytes.clear();
+    file.pending.clear();
     file.granted.clear();
     forgetPages(file, file.size);
     drained.notify();
     co_return false;
   }
 
-  auto scratch = co_await reader->claim();
-  if (!scratch) {
+  // The buffers nothing is being written from: one, and more as stores go on beside each other.
+  std::vector<Held> idle;
+  idle.push_back(co_await reader->claim());
+  if (!idle.back()) {
     co_return false;
   }
 
@@ -4355,16 +4374,20 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
 
   // A failed transfer left a snapshot in ordinary memory. Retry it before collecting newer
   // grants, so a later write to the same page cannot be overwritten by an older snapshot.
-  if (!file.pending.bytes.empty()) {
-    memcpy(scratch.data(), file.pending.bytes.data(), file.pending.length);
-    const uint8_t *pending = file.pending.bytes.data();
+  while (!file.pending.empty()) {
+    // Copied, since a volume withdrawn meanwhile drops it.
+    const auto run = file.pending.front();
+    memcpy(idle.front().data(), run.bytes.data(), run.length);
+    const uint8_t *pending = run.bytes.data();
     std::vector<uint8_t> unused;
-    if (!co_await writeCollected(file, scratch, pending, unused, file.pending.offset,
-                                 file.pending.length, file.pending.dirty, limit)) {
+    if (!co_await writeCollected(file, idle.front(), pending, unused, run.offset, run.length,
+                                 run.dirty, limit)) {
       desktop::base::logError("Retrying a file write to its volume failed.");
       co_return false;
     }
-    file.pending.bytes.clear();
+    if (!file.pending.empty()) {
+      file.pending.erase(file.pending.begin());
+    }
   }
 
   // The lock keeps new grants out until these runs have been collected. A write after collection
@@ -4385,8 +4408,49 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
     }
   }
 
+  // What was collected and is on its way to the volume: one buffer of it at a time, or as many as
+  // the format stores at once.
+  struct Store {
+    Held scratch;
+    uint64_t at = 0;
+    uint64_t length = 0;
+    uint64_t dirty = 0;
+
+    // What was collected, kept apart in `plain` when the format encrypts in the buffer.
+    std::vector<uint8_t> plain;
+    const uint8_t *collected = nullptr;
+    std::list<File::Sending>::iterator sending;
+    std::unique_ptr<base::Async<bool>> written;
+  };
+  std::list<Store> stores;
+  auto began = base::MonotonicClock::now();
+  auto finish = [&]() -> base::Async<bool> {
+    auto stored = true;
+    uint64_t bytes = 0;
+    for (auto &store : stores) {
+      auto written = co_await *store.written;
+      file.sending.erase(store.sending);
+      bytes += static_cast<uint64_t>(std::popcount(store.dirty)) * kPageSize;
+      if (!written) {
+        // Collection has already cleaned the cached pages, which may now be reclaimed. Keep the
+        // exact bytes until a retry succeeds, including pages written before the failing block.
+        file.pending.push_back(
+            {store.at, store.length, store.dirty,
+             std::vector<uint8_t>(store.collected, store.collected + store.length)});
+        stored = false;
+      }
+      idle.push_back(std::move(store.scratch));
+    }
+    if (stored && bytes) {
+      auto took = std::chrono::duration_cast<std::chrono::microseconds>(
+          base::MonotonicClock::now() - began);
+      pace.wrote(bytes, static_cast<uint64_t>(took.count()));
+    }
+    stores.clear();
+    co_return stored;
+  };
+
   // Where collection stopped if it failed: the run, and how far into it.
-  std::vector<uint8_t> plain;
   size_t which = 0;
   uint64_t done = 0;
   for (; which < runs.size(); ++which) {
@@ -4401,6 +4465,17 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
       if (want > reader->claimSize()) {
         want = reader->claimSize();
       }
+
+      // Another buffer if one is free, or those in use once they are written.
+      if (idle.empty()) {
+        if (auto another = reader->spare()) {
+          idle.push_back(std::move(another));
+        } else if (!co_await finish()) {
+          ok = false;
+          break;
+        }
+      }
+      auto &scratch = idle.back();
 
       // What the kernel actually returns is a subset of what was granted: pages collected by an
       // earlier flush are clean, and reclaimed pages are gone. The result has a bit per page
@@ -4440,39 +4515,32 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
         continue;
       }
 
-      // What was collected, kept apart from the buffer when the format encrypts in it.
-      plain.clear();
+      auto &store = stores.emplace_back();
+      store.scratch = std::move(scratch);
+      idle.pop_back();
+      store.at = at;
+      store.length = want;
+      store.dirty = dirty;
       if (format->encrypts()) {
-        plain.assign(scratch.data(), scratch.data() + want);
+        store.plain.assign(store.scratch.data(), store.scratch.data() + want);
       }
-      const auto *collected = plain.empty() ? scratch.data() : plain.data();
+      store.collected = store.plain.empty() ? store.scratch.data() : store.plain.data();
 
       collectedAny = true;
       wrote = true;
-      file.sending = {at, want, dirty, &collected};
+      store.sending =
+          file.sending.insert(file.sending.end(), File::Sending{at, want, dirty, &store.collected});
       for (auto &reading : file.readings) {
         reading.overtaken =
             reading.overtaken || !file.unsent(reading.offset, reading.length).empty();
       }
-      auto began = base::MonotonicClock::now();
-      auto written =
-          co_await writeCollected(file, scratch, collected, plain, at, want, dirty, limit);
-      file.sending = {};
-      if (written) {
-        auto took = std::chrono::duration_cast<std::chrono::microseconds>(
-            base::MonotonicClock::now() - began);
-        pace.wrote(static_cast<uint64_t>(std::popcount(dirty)) * kPageSize,
-                   static_cast<uint64_t>(took.count()));
-      } else {
-        // Collection has already cleaned the cached pages, which may now be reclaimed. Keep the
-        // exact bytes until a retry succeeds, including pages written before the failing block.
-        file.pending.offset = at;
-        file.pending.length = want;
-        file.pending.dirty = dirty;
-        file.pending.bytes.assign(collected, collected + want);
-        done += want;
+      if (stores.size() == 1) {
+        began = base::MonotonicClock::now();
+      }
+      store.written.reset(new base::Async<bool>(writeCollected(
+          file, store.scratch, store.collected, store.plain, at, want, dirty, limit)));
+      if ((stores.size() >= format->storesAtOnce()) && !co_await finish()) {
         ok = false;
-        break;
       }
 
       done += want;
@@ -4485,15 +4553,20 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
       break;
     }
   }
+  if (!co_await finish()) {
+    ok = false;
+  }
 
   // What was not collected keeps its grant. What was is not granted again, even though its
   // transfer failed: its pages are write-protected, and a store to one asks the format again. The
   // retry writes the pending copy to wherever the format puts the page by then.
   if (!ok) {
-    const auto &run = runs[which];
-    file.granted.add({run.offset + done, run.length - done});
-    for (auto after = which + 1; after < runs.size(); ++after) {
-      file.granted.add(runs[after]);
+    if (which < runs.size()) {
+      const auto &run = runs[which];
+      file.granted.add({run.offset + done, run.length - done});
+      for (auto after = which + 1; after < runs.size(); ++after) {
+        file.granted.add(runs[after]);
+      }
     }
     desktop::base::logError("Writing a file back to its volume failed.");
   }
@@ -4988,7 +5061,7 @@ void Volume::State::withdrawServed() {
   for (auto &file : files) {
     dropAhead(*file);
     file->granted.clear();
-    file->pending.bytes.clear();
+    file->pending.clear();
     file->stale = true;
     if (file->extent) {
       (void)base::pagerDiscardPages(pager.handle(), file->pages.handle(), 0,

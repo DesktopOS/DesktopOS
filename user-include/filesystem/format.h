@@ -310,6 +310,12 @@ public:
   // and that read must not wait for a buffer the fill is holding.
   base::Async<Held> claim();
 
+  // Another buffer like claim()'s if one is to be had without waiting, for writeback to a format
+  // that stores several at once (Format::storesAtOnce): from a pool of its own, so that filling
+  // pages does not wait for what is on its way to a server. Empty when none is, and always from a
+  // reader with a device.
+  Held spare();
+
   // A buffer for background reading, as a prefetch does, from a pool of its own of the largest
   // buffers a driver lends, 1 MB: size() says how much it holds. Its transfers, and discard()'s,
   // go through a second connection to the device, a window the reader opens within its own, which
@@ -736,6 +742,11 @@ public:
     (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
     co_return false;
   }
+
+  // How many stores of a file writeback may have under way at once, in any order and each of its
+  // own part of the file: more than one where each waits for a server to answer. See
+  // services/files.md#formats-without-a-device.
+  virtual unsigned storesAtOnce() const { return 1; }
 
   // For a format whose volume is changed elsewhere: whether a file is out of reach for good,
   // because another machine removed or replaced it, so that store() has nowhere to put what was

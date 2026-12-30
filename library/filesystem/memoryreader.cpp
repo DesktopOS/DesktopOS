@@ -186,6 +186,8 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
 
 base::Async<Held> Reader::claim() { co_return Held(*this, kClaimPool, state_->take(kClaimPool)); }
 
+Held Reader::spare() { return Held(); }
+
 base::Async<Held> Reader::claimBackground() {
   co_return Held(*this, kBackgroundPool, state_->take(kBackgroundPool));
 }

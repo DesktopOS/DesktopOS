@@ -90,15 +90,17 @@ share's maximal access):
   same name.
 - **Modes**: SMB keeps none, only a read-only attribute, so modes are FAT's: 0755, or 0555 for a
   file with that attribute. Times are the last write time, to the second.
-- **Reading** a file takes one READ per fill, and **writing back** WRITEs of up to a megabyte,
-  through a handle the format keeps open: up to 32 are, the least recently used closed first, and
-  one whose file a later listing describes with another length or time is closed, since the name
-  may now be another file.
+- **Reading** a file takes one READ per fill, and **writing back** WRITEs of up to 256 KB, eight of
+  them on their way at once so that a link with some delay is kept busy
+  (`Format::storesAtOnce`), through a handle the format keeps open: up to 32 are, the least recently
+  used closed first, and one whose file a later listing describes with another length or time is
+  closed, since the name may now be another file.
 - **Lengths and times** set by writing are owed to the server rather than sent at each `write()`:
   a file growing is lengthened, and a time it was given set, at the next commit, which the volume's
   five-second writeback timer makes, or at `fsync`, after what was written into it has been, so a
   file written a few bytes at a time costs no round trip a write. Shortening is sent at once, before
-  anything is written past the new end. A commit and `fsync` also FLUSH what was written.
+  anything is written past the new end. A commit and `fsync` also FLUSH what was written, and a
+  commit does so for eight files at once.
 - **Copying** a file within the share, or to another share of the same server connected as the same
   user, is done by the server (`FSCTL_SRV_COPYCHUNK_WRITE`), up to 16 MB a request, which is what
   `cp` and Files ask for ([files.md](files.md#copying-within-a-file-system)). A server that cannot
@@ -123,7 +125,8 @@ share's maximal access):
   `open()`, so one the login may not read fails then, with `EIO`.
 - **A full share or quota** is reported when the file is written back, by `fsync` or `close`,
   rather than by `write()`, as NFS and Linux's SMB client report it, since nothing is reserved on
-  the server ahead.
+  the server ahead. The server is asked for its free space only before a file grows by 64 MB or more
+  in one step, as when its length is set, which is refused if it cannot fit.
 - **Free space** is `FileFsFullSizeInformation`'s, for `df` and `statvfs`.
 - **Changes made elsewhere** are seen as a [format without a
   device](files.md#formats-without-a-device) sees them: a directory used a second or more after it
@@ -245,8 +248,8 @@ beside these changes. After that:
 - a file is copied by the server (`copy_file_range`) within the share, to the fixture's other share,
   and into the middle of a file, with its offsets moved and a range over itself refused, and by
   `cp`;
-- a file is written and read back after the fixture's server restarts (`/smb/restart`), which loses
-  every connection to it;
+- an 8 MB file written as the fixture's server restarts (`/smb/restart`), which loses every
+  connection to it, reaches the server whole, and a file is written and read back after;
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through
   Samba's own client);
 - logging on again with `remember` keeps the password in the agent's store;

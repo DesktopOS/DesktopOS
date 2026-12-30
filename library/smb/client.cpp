@@ -78,6 +78,11 @@ constexpr uint16_t kLeaseAcknowledgmentSize = 36;
 // A version 2 lease context's data: key, state, flags, duration, parent key, epoch and two reserved
 // bytes ([MS-SMB2] 2.2.13.2.10).
 constexpr uint32_t kLeaseContextData = 52;
+
+// The names of the contexts an open carries: a lease, and asking what identifies the file on its
+// server ([MS-SMB2] 2.2.13.2.9), which has no data.
+constexpr const char *kLeaseContext = "RqLs";
+constexpr const char *kIdentityContext = "QFid";
 // What a named pipe is opened with: reading and writing its data, attributes and extended
 // attributes, as Windows opens one.
 constexpr uint32_t kPipeAccess = 0x0012019f;
@@ -1152,18 +1157,31 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
   if (name.empty()) {
     writer.u8(0);
   }
-  if (open.lease) {
-    // One context, "RqLs": its header, its name padded to eight bytes, then its data.
+
+  // The contexts: each its header, its name padded to eight bytes, then its data, the header giving
+  // where the next begins.
+  size_t first = 0;
+  size_t last = 0;
+  auto begin = [&](const char *called, uint32_t length) {
     writer.align(8);
     auto start = writer.size();
-    writer.u32(0);  // Next: none
-    writer.u16(16); // NameOffset
-    writer.u16(4);  // NameLength
-    writer.u16(0);  // Reserved
-    writer.u16(24); // DataOffset
-    writer.u32(kLeaseContextData);
-    writer.bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>("RqLs"), 4));
+    if (first) {
+      writer.put32(last, static_cast<uint32_t>(start - last));
+    } else {
+      first = start;
+    }
+    last = start;
+    writer.u32(0);               // Next: none yet
+    writer.u16(16);              // NameOffset
+    writer.u16(4);               // NameLength
+    writer.u16(0);               // Reserved
+    writer.u16(length ? 24 : 0); // DataOffset
+    writer.u32(length);
+    writer.bytes(std::span<const uint8_t>(reinterpret_cast<const uint8_t *>(called), 4));
     writer.u32(0);
+  };
+  if (open.lease) {
+    begin(kLeaseContext, kLeaseContextData);
     writer.bytes(open.lease->key);
     writer.u32(open.lease->state);
     writer.u32(open.lease->parent ? kLeaseParentKeySet : 0);
@@ -1171,8 +1189,13 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
     writer.bytes(open.lease->parent.value_or(LeaseKey{}));
     writer.u16(0); // Epoch
     writer.u16(0); // Reserved
-    writer.put32(contextsAt, static_cast<uint32_t>(kHeaderSize + start));
-    writer.put32(contextsAt + 4, static_cast<uint32_t>(writer.size() - start));
+  }
+  if (open.identify) {
+    begin(kIdentityContext, 0);
+  }
+  if (first) {
+    writer.put32(contextsAt, static_cast<uint32_t>(kHeaderSize + first));
+    writer.put32(contextsAt + 4, static_cast<uint32_t>(writer.size() - first));
   }
   auto response = co_await session_->connection_->state_->transact(std::move(request));
   if (response.status) {
@@ -1192,12 +1215,10 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
     co_return kInvalidNetworkResponse;
   }
 
-  // What was granted of a lease is in the response's own "RqLs" context.
+  // What was granted of a lease, and the file's identity, are in the response's own contexts.
   into.lease = 0;
   into.epoch = 0;
-  if ((oplockLevel != kOplockLevelLease) || !open.lease) {
-    co_return kSuccess;
-  }
+  into.identity = 0;
   for (size_t at = contexts; contextsLength && (at < contexts + contextsLength);) {
     reader.seek(at);
     auto next = reader.u32();
@@ -1210,7 +1231,12 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
     if (!reader.ok()) {
       co_return kInvalidNetworkResponse;
     }
-    if ((nameLength == 4) && !memcmp(named.data(), "RqLs", 4) && (dataLength >= 32)) {
+    if ((nameLength == 4) && !memcmp(named.data(), kIdentityContext, 4) && (dataLength >= 8)) {
+      reader.seek(at + dataOffset);
+      into.identity = reader.u64();
+    }
+    if ((nameLength == 4) && !memcmp(named.data(), kLeaseContext, 4) && (dataLength >= 32) &&
+        (oplockLevel == kOplockLevelLease) && open.lease) {
       reader.seek(at + dataOffset);
       auto key = reader.bytes(16);
       auto state = reader.u32();
@@ -1222,10 +1248,9 @@ base::Async<Status> Tree::create(const Open &open, Opened &into) {
         reader.seek(at + dataOffset + 48);
         into.epoch = reader.u16();
       }
-      if (!reader.ok()) {
-        co_return kInvalidNetworkResponse;
-      }
-      break;
+    }
+    if (!reader.ok()) {
+      co_return kInvalidNetworkResponse;
     }
     if (!next) {
       break;

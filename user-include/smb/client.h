@@ -138,13 +138,19 @@ struct Open {
   uint32_t options = 0;
   uint32_t attributes = 0;
   std::optional<LeaseRequest> lease;
+
+  // Whether to answer Opened::identity.
+  bool identify = false;
 };
 
 // `lease` is what the server granted of what was asked for, none if it granted no lease, and
-// `epoch` counts the lease's changes of state, which breaks go on counting.
+// `epoch` counts the lease's changes of state, which breaks go on counting. `identity` is what
+// Tree::identity() answers, if it was asked for and the server says it with an open, and zero
+// otherwise.
 struct Opened {
   FileId id;
   Attributes attributes;
+  uint64_t identity = 0;
   uint32_t lease = 0;
   uint16_t epoch = 0;
 };

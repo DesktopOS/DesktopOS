@@ -27,6 +27,9 @@ namespace {
 constexpr size_t kHandles = 32;
 constexpr size_t kListings = 16;
 
+// How many files a commit settles with the server at once, each some requests that wait for it.
+constexpr size_t kSettledAtOnce = 8;
+
 // How far the volume reads a file ahead of a reader going through it in order, while a lease lets
 // this machine cache the file's reads (Format::readAhead): at a film's few megabits a second, many
 // seconds of a network that stalls, and as much as Linux's SMB client reads ahead at most.
@@ -563,6 +566,8 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
           handle.flushed = false;
         }
       }
+      auto &size = entries_[file].size;
+      size = std::max(size, offset + length);
       co_return true;
     }
     if (lost(status)) {
@@ -815,6 +820,7 @@ base::Async<SystemCallError> ShareFormat::create(filesystem::Reader &, filesyste
   open.attributes = isDirectory                         ? smb::kAttributeDirectory
                     : !(mode & filesystem::kOwnerWrite) ? smb::kAttributeReadOnly
                                                         : 0;
+  open.identify = true;
   // Asked for with a key of its own, which becomes the new name's once its inode is known; and with
   // the directory's, whose lease making the name then does not break.
   auto connection = tree_->session()->connection();
@@ -838,8 +844,10 @@ base::Async<SystemCallError> ShareFormat::create(filesystem::Reader &, filesyste
                    static_cast<unsigned>(status));
     co_return reasonOf(status);
   }
-  uint64_t id = 0;
-  (void)co_await tree_->identity(opened.id, id);
+  auto id = opened.identity;
+  if (!id) {
+    (void)co_await tree_->identity(opened.id, id);
+  }
   auto inode = identify(id, directory, name);
   nameIs(inode, directory, name);
   recordChange(inode);
@@ -1110,7 +1118,8 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
         auto seen = generation_;
         smb::Status status = smb::kSuccess;
         auto kept = co_await handle(file, true, status);
-        if (kept && owe.length) {
+        // Writing the file's last bytes gave it its length already.
+        if (kept && owe.length && (*owe.length != entries_[file].size)) {
           status = co_await tree_->setLength(kept->id, *owe.length);
         }
         if (kept && !status && owe.modified) {
@@ -1126,7 +1135,10 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
       auto &entry = entries_[file];
       entry.size = owe.length.value_or(entry.size);
       entry.modified = owe.modified.value_or(entry.modified);
-      owed_.erase(file);
+      // What was set since is still owed.
+      if (auto now = owed_.find(file); (now != owed_.end()) && (now->second == owe)) {
+        owed_.erase(now);
+      }
       recordChange(file);
     }
   }
@@ -1264,8 +1276,14 @@ base::Async<bool> ShareFormat::commit(filesystem::Reader &) {
   std::sort(files.begin(), files.end());
   files.erase(std::unique(files.begin(), files.end()), files.end());
   auto ok = true;
-  for (auto file : files) {
-    ok = co_await settle(file) && ok;
+  for (size_t first = 0; first < files.size(); first += kSettledAtOnce) {
+    std::vector<std::unique_ptr<base::Async<bool>>> settling;
+    for (auto at = first; at < std::min(files.size(), first + kSettledAtOnce); ++at) {
+      settling.emplace_back(new base::Async<bool>(settle(files[at])));
+    }
+    for (auto &each : settling) {
+      ok = co_await *each && ok;
+    }
   }
   for (const auto &path : std::exchange(undeleted_, {})) {
     if (lost(co_await deleting(path, false, std::nullopt))) {
