@@ -80,6 +80,9 @@ private:
   bool held_ = false;
 };
 
+// See debugUsePort.
+bool PortOff;
+
 // The most recent text written, for debugLogRead. A byte's position counts every byte kept since
 // boot, so its place in the ring is its position modulo the ring's size.
 constexpr size_t kLogRingSize = 1u << 20;
@@ -157,11 +160,12 @@ void debugWrite(const char *buffer, size_t length) {
 
     keep(buffer[i]);
 
-    if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
-      kernel::machineDebugPut('\r');
+    if (!PortOff) {
+      if ((buffer[i] == '\n') && (!i || (buffer[i - 1] != '\r'))) {
+        kernel::machineDebugPut('\r');
+      }
+      kernel::machineDebugPut(buffer[i]);
     }
-
-    kernel::machineDebugPut(buffer[i]);
 
     // The same lock covers the console, keeping processors from interleaving mid-glyph as well.
     // Does nothing on a machine without a console.
@@ -170,6 +174,11 @@ void debugWrite(const char *buffer, size_t length) {
   }
 
   writeBackKept(first);
+}
+
+void debugUsePort(bool use) {
+  PortLock lock;
+  PortOff = !use;
 }
 
 size_t debugLogCopy(uint64_t position, char *buffer, size_t capacity, uint64_t &start) {

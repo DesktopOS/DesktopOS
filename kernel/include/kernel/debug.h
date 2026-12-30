@@ -55,6 +55,10 @@ void reportPrintf(const char *message, ...) __attribute__((format(printf, 1, 2))
 // Present without DBG, unlike DbgPrintf: panics and logs both need it.
 void debugWrite(const char *buffer, size_t length);
 
+// Whether debugWrite's text goes to the debug port, as it does until this is called, or only to the
+// ring and the console. A panic's always goes to the port. For the `serial` boot option.
+void debugUsePort(bool use);
+
 // Copies up to `capacity` of the most recent bytes debugWrite kept, from `position` of everything
 // written since boot. `start` receives the position of the first byte copied, later than `position`
 // if those bytes were overwritten. Returns how many were copied. Takes debugWrite's lock, so the

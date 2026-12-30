@@ -493,6 +493,7 @@ void startup(uintptr_t devicetree) {
   size_t argumentsLength = 0;
   if (devicetreeBootArguments(Devicetree, arguments, argumentsLength)) {
     setCommandLine(arguments, argumentsLength);
+    debugUsePort(commandLineNumber("serial", 1));
   }
 
   // Then the screen, since a machine may have no other way to say why it stopped.

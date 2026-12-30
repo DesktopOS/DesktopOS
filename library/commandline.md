@@ -24,6 +24,7 @@ the log and trace settings to child environments.
 | `watchdog=0` | none | Seconds the hardware watchdog waits for the kernel's next sign of life before resetting the machine, at least 45; `0` leaves it off. Absent is 60. See [kernel/watchdog.md](../kernel/watchdog.md#the-hardware-watchdog) |
 | `panicrestart=0` | none | A panic halts the machine once its report is saved, where it would otherwise restart it; see [kernel/watchdog.md](../kernel/watchdog.md#restarting-after-a-panic) |
 | `keepconsole=1` | none | Draw kernel output on screen, and keep drawing after a display driver takes it |
+| `serial=0` | none | Send no kernel output or logs to the serial port but a panic's. The kernel waits for the port, so on a machine with a slow one, such as a Mac's at 115,200 baud, output takes about 7 ms a line |
 | `user=desktopfs:<uuid>` | none | The volume mounted at `/User`, in place of the one volume marked as a user volume or the lock screen's question when several are; if it is encrypted, the lock screen starts at it. `user=none` means no `/User` or `/Home`. See [storage.md](../services/storage.md#the-system-and-user-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |
 | `audiotest=required` | none | Set by `tools/run.py test --audio`; the audio suite fails if no playback driver bound. `audiotest=recording`, set where the device also records, runs the microphone suite as well |

@@ -430,6 +430,7 @@ void startup(const BootInfo *bootInfo) {
     clearRandomSeed(const_cast<uint8_t *>(bootInfo->randomSeed));
   }
   setCommandLine(Boot.commandLine, sizeof(Boot.commandLine));
+  debugUsePort(commandLineNumber("serial", 1));
 
   // Set up the framebuffer console before anything that can fail. A real PC has no debug port, so
   // until this runs the kernel cannot report anything, and the most likely report is why it stopped
