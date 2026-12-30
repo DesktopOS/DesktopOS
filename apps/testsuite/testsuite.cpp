@@ -10450,6 +10450,67 @@ static int useSmbMount() {
   refused(!opendir((target + "/Closed").c_str()), EACCES,
           "listing a directory the server does not let be read said");
 
+  // A file another client replaces, as an editor saves one, is a new file by the old name, which is
+  // what renaming it here then renames.
+  {
+    std::ofstream(target + "/saved.txt") << "first\n";
+  }
+  check(read(target + "/saved.txt") == "first\n", "a file to be replaced did not read");
+  run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/replace"}, 0);
+  auto replacement =
+      std::string("saved elsewhere, in a new file longer than the one it replaced\n");
+  auto replaced = false;
+  for (int tries = 0; !replaced && (tries < 60); ++tries) {
+    replaced = read(target + "/saved.txt") == replacement;
+    if (!replaced) {
+      usleep(50 * 1000);
+    }
+  }
+  check(replaced, "a file another client replaced did not read as what replaced it");
+  check(!rename((target + "/saved.txt").c_str(), (target + "/kept.txt").c_str()),
+        "renaming a file another client replaced failed");
+  struct stat renamed{};
+  check(!stat((target + "/kept.txt").c_str(), &renamed) &&
+            (static_cast<size_t>(renamed.st_size) == replacement.size()),
+        "a file another client replaced had its old length once renamed");
+  check(read(target + "/kept.txt") == replacement,
+        "a file another client replaced did not read once renamed");
+  check(!unlink((target + "/kept.txt").c_str()), "removing a replaced file failed");
+
+  // Removing a file depends on its directory, not on the file, which SMB has the other way round.
+  {
+    std::ofstream(target + "/readonly.txt") << "read-only\n";
+  }
+  check(!chmod((target + "/readonly.txt").c_str(), 0444) &&
+            !unlink((target + "/readonly.txt").c_str()),
+        "removing a read-only file failed");
+  auto remaining = listing("");
+  check((remaining.find("readonly.txt") == std::string::npos) &&
+            (remaining.find(".smbfs-removed-") == std::string::npos),
+        "a read-only file removed was left on the server");
+
+  // A directory holding only files removed from it is empty: one still open here, which goes on
+  // being read, and one another machine left as it stopped.
+  {
+    check(!mkdir((target + "/left").c_str(), 0755), "making a directory failed");
+    std::ofstream(target + "/left/open.txt") << "still open\n";
+  }
+  {
+    auto held = open((target + "/left/open.txt").c_str(), O_RDONLY);
+    check((held >= 0) && !unlink((target + "/left/open.txt").c_str()),
+          "removing an open file from a directory failed");
+    run({"curl", "-sS", "-o", "/dev/null", "http://10.0.2.2:" + *http + "/smb/leave"}, 0);
+    check(listing("left").find(".smbfs-removed-left-1") != std::string::npos,
+          "the fixture left no removed file");
+    check(!rmdir((target + "/left").c_str()),
+          "a directory holding only files removed from it was not removed");
+    check(listing("").find("left") == std::string::npos, "a removed directory is on the server");
+    char text[32] = {};
+    check(pread(held, text, sizeof(text) - 1, 0) == 11,
+          "a file did not read once its directory was removed");
+    close(held);
+  }
+
   // Removed while open: still read through what has it, and gone from the share once closed.
   {
     std::ofstream(target + "/open.txt") << "still here\n";

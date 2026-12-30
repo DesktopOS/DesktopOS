@@ -848,6 +848,9 @@ login_fixture: sshlogin.Logins | None = None
 smb_fixture_directory: str | None = None
 SMB_FIXTURE_CHANGED = "after, and longer than before\n"
 
+# What /smb/replace has the SMB fixture's plain/saved.txt hold, in a file of its own renamed over it.
+SMB_FIXTURE_SAVED = "saved elsewhere, in a new file longer than the one it replaced\n"
+
 # The build's Netboot directory, which FixtureHandler serves under /install/ for --install's sysinstall --from checks.
 install_fixture: str | None = None
 
@@ -862,15 +865,16 @@ display_fixture_size = (1280, 800)
 
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
-    """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
-    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as
-    FIXTURE_LOGIN), POST /echo, /v2/, what the suite put there by PUT, with the type it gave, as a registry of images
-    serves it, /ssh/client and /ssh/host.pub, the SSH fixture's keys, /login/key, the key this machine logs in to the
-    guest with, POST /login, which logs in as the JSON it is given says and answers with the exit status on a line and
-    then what was printed (tools/sshlogin.py), /smb/change and /smb/flip, which
-    change a file on the SMB fixture's plain share, /smb/add, which adds one through Samba, /smb/restart, which
-    restarts its server, /smb/connections, how many connections its server has, /display/unplug/N and
-    /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
+    """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern), /redirect
+    (to /hello), /gzip (/hello compressed, with Content-Encoding), /login (needs Basic authentication as FIXTURE_LOGIN),
+    POST /echo, /v2/, what the suite put there by PUT, with the type it gave, as a registry of images serves it,
+    /ssh/client and /ssh/host.pub, the SSH fixture's keys, /login/key, the key this machine logs in to the guest with,
+    POST /login, which logs in as the JSON it is given says and answers with the exit status on a line and then what was
+    printed (tools/sshlogin.py), /smb/change and /smb/flip, which change a file on the SMB fixture's plain share,
+    /smb/add, which adds one through Samba, /smb/replace, which replaces one with another as an editor saving it does,
+    /smb/leave, which adds one named as SmbFs names a file removed while open, as a machine that stopped leaves it,
+    /smb/restart, which restarts its server, /smb/connections, how many connections its server has, /display/unplug/N
+    and /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
     as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not the one
     served."""
 
@@ -908,6 +912,16 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
         elif self.path == "/smb/add" and smb_fixture_directory:
             if put_smb_file("elsewhere.txt", "from elsewhere\n"):
                 self.reply(200, b"added\n")
+            else:
+                self.reply(500, b"smbclient could not add the file\n")
+        elif self.path == "/smb/replace" and smb_fixture_directory:
+            if put_smb_file("saved.new", SMB_FIXTURE_SAVED) and smb_command("rename saved.new saved.txt -f"):
+                self.reply(200, b"replaced\n")
+            else:
+                self.reply(500, b"smbclient could not replace the file\n")
+        elif self.path == "/smb/leave" and smb_fixture_directory:
+            if put_smb_file(".smbfs-removed-left-1", "left behind\n", "left"):
+                self.reply(200, b"left\n")
             else:
                 self.reply(500, b"smbclient could not add the file\n")
         elif self.path == "/smb/restart" and smb_fixture_directory:
@@ -1265,18 +1279,25 @@ def launch_smbd() -> bool:
     return False
 
 
-def put_smb_file(name: str, contents: str | bytes) -> bool:
-    """Writes a file on the SMB fixture's plain share through Samba's own client, as another machine would, so that
-    Samba breaks the leases on it and tells whoever waits on the share's changes. It hears nothing of a file written
-    into its directory on its own machine: it has no kernel notifications on macOS, and leases cover only what changes
-    through it."""
-    assert smb_fixture_server and smb_fixture_directory
-    smbclient = hosttools.find("smbclient")
-    if not smbclient:
-        return False
+def put_smb_file(name: str, contents: str | bytes, folder: str = "") -> bool:
+    """Writes a file on the SMB fixture's plain share, in `folder` if given, through Samba's own client; see
+    smb_command."""
+    assert smb_fixture_directory
     local = os.path.join(smb_fixture_directory, "put-" + name)
     with open(local, "wb") as out:
         out.write(contents if isinstance(contents, bytes) else contents.encode())
+    return smb_command(f"put {local} {folder + '/' if folder else ''}{name}")
+
+
+def smb_command(command: str) -> bool:
+    """Runs one command of Samba's own client on the SMB fixture's plain share, as another machine would, so that Samba
+    breaks the leases on what it changes and tells whoever waits on the share's changes. It hears nothing of a file
+    written into its directory on its own machine: it has no kernel notifications on macOS, and leases cover only what
+    changes through it."""
+    assert smb_fixture_server
+    smbclient = hosttools.find("smbclient")
+    if not smbclient:
+        return False
     _, config, port = smb_fixture_server
     added = subprocess.run(
         [
@@ -1288,7 +1309,7 @@ def put_smb_file(name: str, contents: str | bytes) -> bool:
             f"{getpass.getuser()}%{SMB_FIXTURE_PASSWORD}",
             "//127.0.0.1/plain",
             "-c",
-            f"put {local} {name}",
+            command,
         ],
         capture_output=True,
         check=False,

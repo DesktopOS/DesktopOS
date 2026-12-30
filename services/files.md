@@ -106,7 +106,10 @@ directory ([vms.md](vms.md#linux-files-on-the-host)).
   file back takes back its clean pages' grants, so a file written here is checked as any
   other once its writes are back; its next store asks for a grant again, which costs the
   pager a request and the server nothing. A file something holds open and reads without
-  looking its directory up again is not checked, unless a break says it changed.
+  looking its directory up again is not checked, unless a break says it changed. A file another
+  machine removed or replaced has nowhere to be written back to (`Format::gone`): writeback then
+  drops what was written to it here, says so in the log and fails once, rather than keeping it to
+  try again.
 - **What it let the volume keep, it may take back** (`Format::awaitBreak`), as SMB's lease
   breaks do. The library waits for breaks from mounting on, and does what each asks, each
   beside the others: writes the file back and has the format sync it, before the server lets

@@ -84,7 +84,9 @@ share's maximal access):
   them.
 - **Inodes** are the server's file identifiers, which listings give (`FileIdFullDirectoryInformation`);
   where a server gives none, one is made up for the mount's life. SMB opens files by path, so the
-  format keeps the directory and name of everything it has listed.
+  format keeps the directory and name of everything it has listed, and forgets what a later listing
+  no longer shows. A file another machine replaces, as an editor saves one, is another file by the
+  same name.
 - **Modes**: SMB keeps none, only a read-only attribute, so modes are FAT's: 0755, or 0555 for a
   file with that attribute. Times are the last write time, to the second.
 - **Reading** a file takes one READ per fill, and **writing back** WRITEs of up to a megabyte,
@@ -100,10 +102,15 @@ share's maximal access):
   rename replaces goes on for whoever has it open until it is closed, as the server keeps it.
 - **Removing an open file**: SMB keeps a name until its last handle closes, so the file is renamed
   to a hidden name in its directory (`.smbfs-removed-…`, which listings leave out) and deleted once
-  nothing here has it. A file nothing has open is renamed and deleted at once. A connection lost
-  meanwhile leaves the hidden file on the share.
+  nothing here has it, or once the share is disconnected. A file nothing has open is renamed and
+  deleted at once. One the server could not be reached to delete is deleted at a later commit.
+- **Removing a directory** that holds nothing but such hidden files works, as they are not listed:
+  one still open here moves to the directory above, and any other, as a machine that stopped leaves
+  behind, is deleted.
 - **`chmod`** sets and clears a file's read-only attribute from the owner's write bit, as on FAT; a
-  directory's attribute is left alone.
+  directory's attribute is left alone. A read-only file can be removed, as
+  [elsewhere](files.md#permissions): the attribute is cleared first, since a server refuses to
+  delete a file that has it.
 - **What the server refuses** is told as what it is, in the answer the volume library passes on
   (`reasonOf` in [format.cpp](smbfs/format.cpp)): a change or a listing the login may not make is
   `EACCES`, a file another machine has open and does not share `EBUSY`, a name the server cannot
@@ -135,9 +142,11 @@ files, and on directories from 4.22 on (`smb3 directory leases`); a server that 
 as without them. What the leases are for:
 
 - **Writes kept here.** Another client opening a file this machine holds writes to breaks the
-  lease's write caching, and before the break is answered the volume writes the file back, and the
-  format sends the length and time it owes and FLUSHes, so the other client reads what was written
-  here rather than what the five-second writeback last sent.
+  lease's write caching, and one about to rename, replace or remove it breaks the handle caching.
+  Before either break is answered the volume writes the file back, and the format sends the length
+  and time it owes and FLUSHes, so the other client reads what was written here rather than what
+  the five-second writeback last sent, and nothing is owed to a name that may next be another
+  file's.
 - **Reads.** Another client changing a file breaks the read caching, and the volume drops the
   file's pages, so a program holding the file open reads it afresh rather than what it read
   before, and lists its directory again when next used, for its length. While the lease lets this
@@ -148,10 +157,12 @@ as without them. What the leases are for:
   lasts; up to 16 are. Its listing then serves for 30 seconds rather than one, since the server
   breaks the lease when another client changes the directory.
 
-A break is answered by closing what the format keeps open under the lease, which ends it, rather
-than by acknowledging it; the next use opens the file or directory again and asks for the lease
-afresh. A file opened afresh whose length or time is not what the volume last knew, as after a
-lease ended unbroken with its handle or the connection was lost, is read afresh too.
+A break is answered by closing what the format keeps open under the lease, which ends it, and then
+by acknowledging it where the server asks for that, since an open or a listing under way when the
+break came holds the lease too. The server has other clients wait until it is answered, for 35
+seconds with Samba. The next use opens the file or directory again and asks for the lease afresh. A
+file opened afresh whose length or time is not what the volume last knew, as after a lease ended
+unbroken with its handle or the connection was lost, is read afresh too.
 
 ## Lost connections
 
@@ -195,6 +206,8 @@ the [saved shares](#saved-shares) are connected again after SmbFs ends or the ma
   seconds for one a lease holds, and a file held open and read without its directory being used or
   watched is not checked for it.
 - Byte-range locks are this machine's alone, as on any volume.
+- What a program wrote to a file is lost if another machine removes or replaces the file before it
+  is written back and no lease says so. The log names the file, and `fsync` fails.
 
 ## Tests
 
@@ -209,7 +222,9 @@ the plain share connected. Writing is checked through `smb get` and
 synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a file and into a new
 directory, renaming a directory with one listed inside it, a directory refusing removal while it
 holds a file, a file removed while open read
-through what had it and gone from the server once closed, `chmod` setting the read-only attribute
+through what had it and gone from the server once closed, a read-only file removed, a directory
+removed that holds only a file removed while open and one the fixture left as a machine that
+stopped would (`/smb/leave`), `chmod` setting the read-only attribute
 and a time set reaching the server and staying set here, and changes and a listing the server does
 not allow failing with `EACCES`. The share's directory is watched from the
 renames on, as Files watches the folder it shows, so the listings its notifications set off run
@@ -220,6 +235,8 @@ beside these changes. After that:
 - a file the fixture changes through Samba's own client (`/smb/change`) reads afresh through a
   descriptor that held it open, as the lease on it breaks, and with its new length once looked up
   again;
+- a file the fixture replaces with another, as an editor saves one (`/smb/replace`), reads as what
+  replaced it, and has its length and contents once renamed;
 - a file is written and read back after the fixture's server restarts (`/smb/restart`), which loses
   every connection to it;
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through

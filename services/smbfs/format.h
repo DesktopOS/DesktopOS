@@ -12,11 +12,13 @@
 #include <base/waiters.h>
 #include <deque>
 #include <filesystem/format.h>
+#include <filesystem/name.h>
 #include <functional>
 #include <list>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <smb/client.h>
 #include <string>
 #include <unordered_map>
@@ -99,6 +101,7 @@ public:
   base::Async<bool> answer(filesystem::Reader &reader, const Break &done) override;
   bool listingHeld(filesystem::Inode directory) const override;
   uint64_t readAhead(filesystem::Inode file) const override;
+  bool gone(filesystem::Inode file) const override { return !nodes_.count(file); }
   base::Async<bool> commit(filesystem::Reader &reader) override;
   base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 
@@ -126,6 +129,20 @@ private:
     std::string name;
   };
 
+  // Orders names by directory and then as names are compared, so a directory's are together.
+  struct NameOrder {
+    bool operator()(const Node &left, const Node &right) const {
+      return (left.parent != right.parent) ? (left.parent < right.parent)
+                                           : (filesystem::compareNames(left.name, right.name) < 0);
+    }
+  };
+
+  // What a name was last seen to be, and the listing that last showed it.
+  struct Named {
+    filesystem::Inode inode = 0;
+    uint64_t listing = 0;
+  };
+
   // A file kept open, with what its CREATE said of it, so a listing that says otherwise can tell
   // the file changed and the handle may read another's bytes. `writable` if it was opened for
   // writing, and `written` while what was written through it is not yet flushed.
@@ -149,9 +166,18 @@ private:
   bool pathOf(filesystem::Inode inode, std::string &into) const;
 
   // The inode a name is known by: the server's identifier, or one made up for the mount's life
-  // where the server has none. inodeOf() also records the name as where the inode is.
+  // where the server has none.
   filesystem::Inode identify(uint64_t fileId, filesystem::Inode parent, const std::string &name);
-  filesystem::Inode inodeOf(uint64_t fileId, filesystem::Inode parent, const std::string &name);
+
+  // Records that a name is an inode, and so where the inode is. What had the name before, as where
+  // another machine saves a file by replacing it, is retired. unname() records that a name is gone.
+  void nameIs(filesystem::Inode inode, filesystem::Inode parent, const std::string &name);
+  void unname(filesystem::Inode parent, const std::string &name);
+
+  // Forgets the inodes whose names went elsewhere (retired_), and what was below those that were
+  // directories, but for what the format still has open, which a later listing sees to. What it
+  // owed the server for one goes with it: the name it would be told by may be another file's now.
+  void forgetRetired();
 
   // The inode of the name `name` in `directory`, if the format has seen it.
   std::optional<filesystem::Inode> named(filesystem::Inode directory,
@@ -209,6 +235,18 @@ private:
   // Closes the handle awaitChange() keeps for a directory, which ends what waits on it.
   base::Async<bool> closeWatched(filesystem::Inode directory);
 
+  // Deletes what a path names, clearing the read-only attribute first where that is what has the
+  // server refuse: removing a file depends on its directory, not on the file
+  // (services/files.md#permissions).
+  base::Async<smb::Status> deleting(const std::string &path, bool directory,
+                                    std::optional<smb::LeaseRequest> lease);
+
+  // Clears a directory the server says is not empty of the files removed from it that listings
+  // hide: one something here still has moves to the directory above, and one left behind when a
+  // machine lost its connection, or stopped, is deleted. False if there were none, or if the
+  // directory holds anything else.
+  base::Async<bool> clearRemoved(filesystem::Inode directory, const std::string &path);
+
   // Closes whatever the format keeps open below a directory, files, listings and watches, since a
   // server may refuse to rename a directory below which the connection has something open, as
   // Samba does.
@@ -242,7 +280,12 @@ private:
   bool readOnly_ = true;
   filesystem::Inode root_ = 1;
 
+  // Where each inode is, and what each name is: a file with several names on the server is where
+  // it was last listed.
   std::unordered_map<filesystem::Inode, Node> nodes_;
+  std::map<Node, Named, NameOrder> names_;
+  uint64_t listed_ = 0;
+  std::set<filesystem::Inode> retired_;
 
   // Counts the format's changes to inodes (recordChange()), and, while any listing is under way,
   // the count at each inode's latest, which a listing compares with the count when it began.
@@ -259,6 +302,10 @@ private:
   std::unordered_map<filesystem::Inode, std::string> removed_;
   uint64_t removals_ = 0;
 
+  // Hidden names that could not be deleted because the server could not be reached, which commit()
+  // tries again.
+  std::vector<std::string> undeleted_;
+
   // A directory awaitChange() waits on, kept open so the server holds what changes between waits,
   // with the connection's generation it was opened in.
   struct Watched {
@@ -273,12 +320,13 @@ private:
   base::AsyncMutex opening_;
 
   // A lease's key, made when first asked for and kept for the mount's life, and what the server
-  // last said the lease is: `breaking` while a break is being done, which no open meanwhile
-  // undoes.
+  // last said the lease is: `breaking` while a break, the latest of which is `breakingToken`, is
+  // being done, which no open meanwhile undoes.
   struct Lease {
     smb::LeaseKey key{};
     uint32_t state = 0;
     std::optional<uint32_t> breaking;
+    uint64_t breakingToken = 0;
   };
   std::unordered_map<filesystem::Inode, Lease> leases_;
   std::map<smb::LeaseKey, filesystem::Inode> leased_;

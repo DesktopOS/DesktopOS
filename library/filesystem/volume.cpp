@@ -4193,6 +4193,17 @@ base::Async<bool> Volume::State::writePiece(File &file, uint64_t most, bool with
     co_return true;
   }
 
+  if (format->gone(file.inode)) {
+    desktop::base::logWarning("What was written to %s is lost: another machine removed or replaced "
+                              "it first.",
+                              file.name.c_str());
+    file.pending.bytes.clear();
+    file.granted.clear();
+    forgetPages(file, file.size);
+    drained.notify();
+    co_return false;
+  }
+
   auto scratch = co_await reader->claim();
   if (!scratch) {
     co_return false;

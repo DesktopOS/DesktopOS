@@ -729,11 +729,21 @@ public:
 
   // For a format that moves its files' bytes itself: writes `length` bytes of a file at `offset`,
   // as writeback does instead of writing where extent() says. The range ends at the file's length
-  // or on a page boundary. False if they were not written; writeback keeps them and tries again.
+  // or on a page boundary. False if they were not written; writeback keeps them and tries again,
+  // unless the file is gone().
   virtual base::Async<bool> store(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                                   uint64_t length) {
     (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
     co_return false;
+  }
+
+  // For a format whose volume is changed elsewhere: whether a file is out of reach for good,
+  // because another machine removed or replaced it, so that store() has nowhere to put what was
+  // written to it here. Writeback then drops that and fails once, rather than keeping it to try
+  // again.
+  virtual bool gone(Inode file) const {
+    (void)file;
+    return false;
   }
 
   // Everything below modifies the volume. A read-only format leaves the default implementations,
