@@ -97,7 +97,8 @@ public:
   base::Async<bool> convertPass(Reader &reader) override;
   bool encryption(Encryption &into) const override;
 
-  base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
+  base::Async<SystemCallError> list(Reader &reader, Inode directory,
+                                    std::vector<Entry> &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
 
   // A file's data goes to new blocks each time it is written back, which place() takes and
@@ -126,23 +127,25 @@ public:
 
   base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
                              uint64_t modified, Entry &into) override;
-  base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
-                             Entry &into) override;
+  base::Async<SystemCallError> truncate(Reader &reader, const Place &file, uint64_t size,
+                                        uint64_t modified, Entry &into) override;
   bool punches() const override { return !superblock_.sealed() && !snapshotOf_; }
   base::Async<bool> punch(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
                           uint64_t modified, Entry &into) override;
-  base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
-                                Entry &into) override;
-  base::Async<bool> setMode(Reader &reader, const Place &target, uint16_t mode,
-                            Entry &into) override;
-  base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                           bool isDirectory, uint16_t mode, uint64_t modified,
-                           Entry &into) override;
-  base::Async<bool> createLink(Reader &reader, Inode directory, const std::string &name,
-                               const std::string &target, uint64_t modified, Entry &into) override;
-  base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
-  base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
-                           Inode &into) override;
+  base::Async<SystemCallError> setModified(Reader &reader, const Place &target, uint64_t modified,
+                                           Entry &into) override;
+  base::Async<SystemCallError> setMode(Reader &reader, const Place &target, uint16_t mode,
+                                       Entry &into) override;
+  base::Async<SystemCallError> create(Reader &reader, Inode directory, const std::string &name,
+                                      bool isDirectory, uint16_t mode, uint64_t modified,
+                                      Entry &into) override;
+  base::Async<SystemCallError> createLink(Reader &reader, Inode directory, const std::string &name,
+                                          const std::string &target, uint64_t modified,
+                                          Entry &into) override;
+  base::Async<SystemCallError> remove(Reader &reader, Inode directory,
+                                      const std::string &name) override;
+  base::Async<SystemCallError> orphan(Reader &reader, Inode directory, const std::string &name,
+                                      Inode &into) override;
   base::Async<bool> release(Reader &reader, Inode orphan) override;
 
   // Drafts and exchanges, which together save a file safely in place. See
@@ -158,9 +161,9 @@ public:
   bool moves() const override { return true; }
   bool replaces() const override { return true; }
   bool entriesAsListed() const override { return true; }
-  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name, Inode into,
-                           const std::string &to, bool replace, Entry &renamed,
-                           Inode &displaced) override;
+  base::Async<SystemCallError> rename(Reader &reader, Inode directory, const std::string &name,
+                                      Inode into, const std::string &to, bool replace,
+                                      Entry &renamed, Inode &displaced) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
                           uint64_t length) override;
   std::optional<uint64_t> allocated(Inode file) const override {
@@ -594,8 +597,9 @@ private:
   void installContents(Object &object, std::vector<desktopfs::Pointer> written, uint64_t size);
 
   // Names a new object in a directory: create() and createLink(). A link's target is its contents.
-  base::Async<bool> make(Reader &reader, Inode directory, const std::string &name, uint16_t type,
-                         uint16_t mode, const std::string &target, uint64_t modified, Entry &into);
+  base::Async<SystemCallError> make(Reader &reader, Inode directory, const std::string &name,
+                                    uint16_t type, uint16_t mode, const std::string &target,
+                                    uint64_t modified, Entry &into);
 
   // Whether the in-memory map has a block in use, and changing it. mark and unmark record the map
   // block they changed for the next commit to rewrite.

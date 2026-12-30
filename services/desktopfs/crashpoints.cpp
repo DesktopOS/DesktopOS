@@ -110,6 +110,11 @@ template <typename T> T finish(base::Executor &executor, base::Async<T> &&async)
   return async.wait();
 }
 
+// The same, for an operation that answers why it failed.
+bool succeeds(base::Executor &executor, base::Async<SystemCallError> &&async) {
+  return finish(executor, std::move(async)) == SystemCallError::kSuccess;
+}
+
 // A volume's contents as the model has them: every name, by path, with the object it names and
 // whether that is a directory, and each file's bytes.
 struct State {
@@ -225,7 +230,7 @@ struct Mounted {
 
   bool walk(Inode directory, const std::string &path, Walked &into, std::string &why) {
     std::vector<Entry> entries;
-    if (!finish(executor, format.list(reader, directory, entries))) {
+    if (!succeeds(executor, format.list(reader, directory, entries))) {
       why = "listing " + (path.empty() ? std::string("/") : path) + " failed";
       return false;
     }
@@ -568,6 +573,10 @@ private:
     return finish(mounted_->executor, std::move(async));
   }
 
+  bool succeeds(base::Async<SystemCallError> &&async) {
+    return run(std::move(async)) == SystemCallError::kSuccess;
+  }
+
   std::vector<uint64_t> pick(bool directories, bool files, bool held = false) const {
     std::vector<uint64_t> found;
     for (const auto &[id, object] : objects_) {
@@ -615,8 +624,9 @@ private:
     }
     return done(call(what, Kind::kOther, 0, [&] {
       Entry entry;
-      if (!run(mounted_->format.create(mounted_->reader, objects_[parent].inode, name, directory,
-                                       directory ? kDirectoryMode : kFileMode, now(), entry))) {
+      if (!succeeds(mounted_->format.create(mounted_->reader, objects_[parent].inode, name,
+                                            directory, directory ? kDirectoryMode : kFileMode,
+                                            now(), entry))) {
         return false;
       }
       objects_[id] =
@@ -637,7 +647,7 @@ private:
     auto what = "truncate " + describe(id) + " to " + std::to_string(size);
     return call(what, Kind::kOther, 0, [&] {
       Entry entry;
-      if (!run(mounted_->format.truncate(mounted_->reader, placeOf(id), size, now(), entry))) {
+      if (!succeeds(mounted_->format.truncate(mounted_->reader, placeOf(id), size, now(), entry))) {
         return false;
       }
       auto kept = (size >= before) ? (before + kPage - 1) / kPage
@@ -918,9 +928,9 @@ private:
     auto ok = call(what, Kind::kOther, 0, [&] {
       Entry renamed;
       auto &object = objects_[id];
-      if (!run(mounted_->format.rename(mounted_->reader, objects_[object.parent].inode, object.name,
-                                       objects_[into].inode, to, existing.has_value(), renamed,
-                                       displaced))) {
+      if (!succeeds(mounted_->format.rename(mounted_->reader, objects_[object.parent].inode,
+                                            object.name, objects_[into].inode, to,
+                                            existing.has_value(), renamed, displaced))) {
         return false;
       }
       if (existing) {
@@ -964,7 +974,7 @@ private:
     if (object.directory) {
       breaking();
       return done(call(what, Kind::kOther, 0, [&] {
-        if (!run(mounted_->format.remove(mounted_->reader, directory, name))) {
+        if (!succeeds(mounted_->format.remove(mounted_->reader, directory, name))) {
           return false;
         }
         objects_.erase(id);
@@ -974,7 +984,7 @@ private:
 
     auto ok = call(what, Kind::kOther, 0, [&] {
       Inode orphan = 0;
-      if (!run(mounted_->format.orphan(mounted_->reader, directory, name, orphan))) {
+      if (!succeeds(mounted_->format.orphan(mounted_->reader, directory, name, orphan))) {
         return false;
       }
       objects_[id].inode = orphan;
@@ -1808,20 +1818,20 @@ bool changeOutside(Mounted &source, std::mt19937_64 &random, uint64_t when, bool
   auto root = format.root();
   Entry extra;
   std::vector<Entry> listed;
-  if (!finish(executor, format.list(reader, root, listed))) {
+  if (!succeeds(executor, format.list(reader, root, listed))) {
     return false;
   }
   auto found = std::find_if(listed.begin(), listed.end(),
                             [](const Entry &entry) { return entry.name == "Extra"; });
   if (found != listed.end()) {
     extra = *found;
-  } else if (!finish(executor, format.create(reader, root, "Extra", true, 0755, when, extra))) {
+  } else if (!succeeds(executor, format.create(reader, root, "Extra", true, 0755, when, extra))) {
     return false;
   }
 
   auto file = [&](const std::string &name, Entry &into) {
     std::vector<Entry> inside;
-    if (!finish(executor, format.list(reader, extra.inode, inside))) {
+    if (!succeeds(executor, format.list(reader, extra.inode, inside))) {
       return false;
     }
     for (const auto &entry : inside) {
@@ -1830,7 +1840,7 @@ bool changeOutside(Mounted &source, std::mt19937_64 &random, uint64_t when, bool
         return true;
       }
     }
-    return finish(executor, format.create(reader, extra.inode, name, false, 0644, when, into));
+    return succeeds(executor, format.create(reader, extra.inode, name, false, 0644, when, into));
   };
   auto bytes = [&](size_t length) {
     Bytes made(length);
@@ -1864,8 +1874,8 @@ bool changeOutside(Mounted &source, std::mt19937_64 &random, uint64_t when, bool
   // end, and then lengthened with a hole; a clone, and an exchange.
   Entry entry;
   if (!writeDirect(source, place(big), 130 * kBlock + 100, bytes(300), when) ||
-      !finish(executor, format.truncate(reader, place(big), 140 * kBlock + 5, when, entry)) ||
-      !finish(executor, format.truncate(reader, place(big), 200 * kBlock, when, entry)) ||
+      !succeeds(executor, format.truncate(reader, place(big), 140 * kBlock + 5, when, entry)) ||
+      !succeeds(executor, format.truncate(reader, place(big), 200 * kBlock, when, entry)) ||
       !finish(executor, format.commit(reader)) ||
       !finish(executor, format.clone(reader, place(one), place(copy), when, entry))) {
     return false;
@@ -2101,8 +2111,8 @@ bool runSparse(const Options &options, uint64_t seed) {
   // Whether a mounted volume reads as a state at every sample.
   auto reads = [&](Mounted &mounted, const SparseState &state, std::string &why) {
     std::vector<Entry> listed;
-    if (!finish(mounted.executor,
-                mounted.format.list(mounted.reader, mounted.format.root(), listed))) {
+    if (!succeeds(mounted.executor,
+                  mounted.format.list(mounted.reader, mounted.format.root(), listed))) {
       why = "listing the root failed";
       return false;
     }
@@ -2193,9 +2203,9 @@ bool runSparse(const Options &options, uint64_t seed) {
   // Two files a terabyte long on a volume of a few megabytes, which hold nothing yet.
   for (const auto *name : {"Disk", "Copy"}) {
     Entry entry;
-    if (!finish(executor, format.create(reader, root, name, false, 0644, ++clock, entry)) ||
-        !finish(executor,
-                format.truncate(reader, Place{root, name, entry.inode}, kLength, ++clock, entry))) {
+    if (!succeeds(executor, format.create(reader, root, name, false, 0644, ++clock, entry)) ||
+        !succeeds(executor, format.truncate(reader, Place{root, name, entry.inode}, kLength,
+                                            ++clock, entry))) {
       return fail(std::string("making ") + name + " failed");
     }
     files[name] = entry;
@@ -2248,8 +2258,8 @@ bool runSparse(const Options &options, uint64_t seed) {
         auto cut = std::next(disk.blocks.begin(), static_cast<long>(disk.blocks.size() / 2))->first;
         auto length = cut * kBlock + 100;
         Entry entry;
-        if (!finish(executor, format.truncate(reader, place("Disk"), length, ++clock, entry)) ||
-            !finish(executor, format.truncate(reader, place("Disk"), kLength, ++clock, entry))) {
+        if (!succeeds(executor, format.truncate(reader, place("Disk"), length, ++clock, entry)) ||
+            !succeeds(executor, format.truncate(reader, place("Disk"), kLength, ++clock, entry))) {
           return false;
         }
         disk.blocks.erase(disk.blocks.upper_bound(cut), disk.blocks.end());
@@ -2297,7 +2307,7 @@ bool runSparse(const Options &options, uint64_t seed) {
   if (!phase("letting go", [&] {
         Entry entry;
         if (!finish(executor, format.punch(reader, place("Disk"), 0, kLength, ++clock, entry)) ||
-            !finish(executor, format.truncate(reader, place("Copy"), 0, ++clock, entry))) {
+            !succeeds(executor, format.truncate(reader, place("Copy"), 0, ++clock, entry))) {
           return false;
         }
         state["Disk"].blocks.clear();

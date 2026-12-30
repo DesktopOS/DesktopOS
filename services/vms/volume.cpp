@@ -44,6 +44,37 @@ agent::Writer request(agent::Type type) {
 agent::Reader readerOf(const std::string &payload) {
   return agent::Reader(reinterpret_cast<const uint8_t *>(payload.data()), payload.size());
 }
+
+// Why Linux refused a change, from the errno it answered with, as the volume library says it
+// (filesystem/format.h).
+SystemCallError reasonOf(uint32_t error) {
+  switch (error) {
+  case ENOENT:
+  case ENOTDIR:
+    return SystemCallError::kNotFound;
+  case EACCES:
+  case EPERM:
+  case EROFS:
+    return SystemCallError::kAccessDenied;
+  case EEXIST:
+    return SystemCallError::kExists;
+  case ENOTEMPTY:
+    return SystemCallError::kNotReady;
+  case ENOSPC:
+  case EDQUOT:
+    return SystemCallError::kNoMemory;
+  case EINVAL:
+  case ENAMETOOLONG:
+    return SystemCallError::kBadFormat;
+  case EFBIG:
+    return SystemCallError::kInvalid;
+  case EBUSY:
+  case ETXTBSY:
+    return SystemCallError::kBusy;
+  default:
+    return SystemCallError::kUnexpected;
+  }
+}
 } // namespace
 
 FilesLink::FilesLink(base::Executor &executor, base::Channel channel)
@@ -285,22 +316,22 @@ base::Async<FilesLink::Answer> HomeFormat::ask(const std::string &message) {
   co_return FilesLink::Answer{FilesLink::kLost, {}};
 }
 
-base::Async<bool> HomeFormat::list(filesystem::Reader &, filesystem::Inode directory,
-                                   std::vector<filesystem::Entry> &into) {
+base::Async<SystemCallError> HomeFormat::list(filesystem::Reader &, filesystem::Inode directory,
+                                              std::vector<filesystem::Entry> &into) {
   std::string path;
   if (!pathOf(directory, path)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   // The volume lists its root as it is mounted, which starts no guest: with none running, the root
   // is empty until it is next used, which is a second or more later and lists it again.
   if (!std::exchange(mounted_, true) && !co_await link(false)) {
     into.clear();
-    co_return true;
+    co_return SystemCallError::kSuccess;
   }
   auto answer = co_await ask(request(agent::Type::kList).text(path).finish());
   if (!answer.ok()) {
     base::logDebug("Listing %s in Linux failed (%u).", path.c_str(), answer.error);
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   into.clear();
   // Names no longer listed are forgotten, but for orphans, which only their handles reach.
@@ -327,7 +358,7 @@ base::Async<bool> HomeFormat::list(filesystem::Reader &, filesystem::Inode direc
   for (auto inode : gone) {
     forget(inode);
   }
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> HomeFormat::readLink(filesystem::Reader &, filesystem::Inode link,
@@ -536,21 +567,21 @@ base::Async<bool> HomeFormat::allocate(filesystem::Reader &, const filesystem::P
   co_return true;
 }
 
-base::Async<bool> HomeFormat::change(const filesystem::Place &target, uint32_t what,
-                                     uint64_t length, uint64_t modified, uint16_t mode,
-                                     filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::change(const filesystem::Place &target, uint32_t what,
+                                                uint64_t length, uint64_t modified, uint16_t mode,
+                                                filesystem::Entry &into) {
   std::string path;
   uint32_t kept = 0;
   std::shared_ptr<FilesLink> session;
   if (target.orphan()) {
     auto handle = co_await this->handle(target.inode, false);
     if (!handle || (handle->link != links_)) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
     kept = handle->id;
     session = link_;
   } else if (!pathOf(target.inode, path) || path.empty()) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
   auto message = request(agent::Type::kChange)
                      .u32(what)
@@ -563,53 +594,56 @@ base::Async<bool> HomeFormat::change(const filesystem::Place &target, uint32_t w
   auto answer = session ? co_await session->ask(message) : co_await ask(message);
   if (!answer.ok()) {
     base::logDebug("Changing %s in Linux failed (%u).", path.c_str(), answer.error);
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   auto reader = readerOf(answer.payload());
   auto entry = entryOf(reader);
   if (reader.failed()) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
   entry.inode = target.inode;
   into = record(entry, target.orphan() ? filesystem::Inode{0} : target.directory, target.name);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> HomeFormat::truncate(filesystem::Reader &, const filesystem::Place &file,
-                                       uint64_t size, uint64_t modified, filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::truncate(filesystem::Reader &,
+                                                  const filesystem::Place &file, uint64_t size,
+                                                  uint64_t modified, filesystem::Entry &into) {
   co_return co_await change(file, agent::kChangeLength | agent::kChangeTime, size, modified, 0,
                             into);
 }
 
-base::Async<bool> HomeFormat::setModified(filesystem::Reader &, const filesystem::Place &target,
-                                          uint64_t modified, filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::setModified(filesystem::Reader &,
+                                                     const filesystem::Place &target,
+                                                     uint64_t modified, filesystem::Entry &into) {
   co_return co_await change(target, agent::kChangeTime, 0, modified, 0, into);
 }
 
-base::Async<bool> HomeFormat::setMode(filesystem::Reader &, const filesystem::Place &target,
-                                      uint16_t mode, filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::setMode(filesystem::Reader &,
+                                                 const filesystem::Place &target, uint16_t mode,
+                                                 filesystem::Entry &into) {
   co_return co_await change(target, agent::kChangeMode, 0, 0, mode, into);
 }
 
-base::Async<bool> HomeFormat::make(filesystem::Inode directory, const std::string &name,
-                                   uint32_t type, uint16_t mode, const std::string &target,
-                                   filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::make(filesystem::Inode directory, const std::string &name,
+                                              uint32_t type, uint16_t mode,
+                                              const std::string &target, filesystem::Entry &into) {
   std::string parent;
   if (!pathOf(directory, parent)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   auto path = joined(parent, name);
   auto answer = co_await ask(
       request(agent::Type::kMake).u32(type).u32(mode).text(path).text(target).finish());
   if (!answer.ok()) {
     base::logDebug("Making %s in Linux failed (%u).", path.c_str(), answer.error);
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   auto reader = readerOf(answer.payload());
   auto entry = entryOf(reader);
   auto kept = reader.u32();
   if (reader.failed()) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
   into = record(entry, directory, name);
   // A new file is written next, so its handle is kept for that.
@@ -617,28 +651,28 @@ base::Async<bool> HomeFormat::make(filesystem::Inode directory, const std::strin
     auto held = co_await opening_.lock();
     (void)co_await keep(into.inode, Handle{kept, true, links_});
   }
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> HomeFormat::create(filesystem::Reader &, filesystem::Inode directory,
-                                     const std::string &name, bool isDirectory, uint16_t mode,
-                                     uint64_t, filesystem::Entry &into) {
+base::Async<SystemCallError> HomeFormat::create(filesystem::Reader &, filesystem::Inode directory,
+                                                const std::string &name, bool isDirectory,
+                                                uint16_t mode, uint64_t, filesystem::Entry &into) {
   co_return co_await make(directory, name, isDirectory ? S_IFDIR : S_IFREG, mode, std::string(),
                           into);
 }
 
-base::Async<bool> HomeFormat::createLink(filesystem::Reader &, filesystem::Inode directory,
-                                         const std::string &name, const std::string &target,
-                                         uint64_t, filesystem::Entry &into) {
+base::Async<SystemCallError>
+HomeFormat::createLink(filesystem::Reader &, filesystem::Inode directory, const std::string &name,
+                       const std::string &target, uint64_t, filesystem::Entry &into) {
   co_return co_await make(directory, name, S_IFLNK, filesystem::kLinkMode, target, into);
 }
 
-base::Async<bool> HomeFormat::remove(filesystem::Reader &, filesystem::Inode directory,
-                                     const std::string &name) {
+base::Async<SystemCallError> HomeFormat::remove(filesystem::Reader &, filesystem::Inode directory,
+                                                const std::string &name) {
   auto inode = named(directory, name);
   std::string parent;
   if (!inode || !pathOf(directory, parent)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   (void)co_await drop(*inode);
   auto isDirectory = entries_[*inode].directory();
@@ -648,24 +682,24 @@ base::Async<bool> HomeFormat::remove(filesystem::Reader &, filesystem::Inode dir
                                  .finish());
   if (!answer.ok()) {
     base::logDebug("Removing %s in Linux failed (%u).", name.c_str(), answer.error);
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   forget(*inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> HomeFormat::orphan(filesystem::Reader &, filesystem::Inode directory,
-                                     const std::string &name, filesystem::Inode &into) {
+base::Async<SystemCallError> HomeFormat::orphan(filesystem::Reader &, filesystem::Inode directory,
+                                                const std::string &name, filesystem::Inode &into) {
   auto inode = named(directory, name);
   std::string parent;
   if (!inode || !pathOf(directory, parent)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   (void)co_await drop(*inode);
   auto answer = co_await ask(
       request(agent::Type::kRemove).u32(agent::kRemoveKeep).text(joined(parent, name)).finish());
   if (!answer.ok()) {
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   auto reader = readerOf(answer.payload());
   auto kept = reader.u32();
@@ -674,7 +708,7 @@ base::Async<bool> HomeFormat::orphan(filesystem::Reader &, filesystem::Inode dir
     orphans_[*inode] = Handle{kept, true, links_};
   }
   into = *inode;
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> HomeFormat::release(filesystem::Reader &, filesystem::Inode orphan) {
@@ -688,15 +722,16 @@ base::Async<bool> HomeFormat::release(filesystem::Reader &, filesystem::Inode or
   co_return true;
 }
 
-base::Async<bool> HomeFormat::rename(filesystem::Reader &, filesystem::Inode directory,
-                                     const std::string &name, filesystem::Inode into,
-                                     const std::string &to, bool replace,
-                                     filesystem::Entry &renamed, filesystem::Inode &displaced) {
+base::Async<SystemCallError> HomeFormat::rename(filesystem::Reader &, filesystem::Inode directory,
+                                                const std::string &name, filesystem::Inode into,
+                                                const std::string &to, bool replace,
+                                                filesystem::Entry &renamed,
+                                                filesystem::Inode &displaced) {
   auto inode = named(directory, name);
   std::string from;
   std::string destination;
   if (!inode || !pathOf(*inode, from) || !pathOf(into, destination)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   destination = joined(destination, to);
   auto replaced = replace ? named(into, to) : std::nullopt;
@@ -708,7 +743,7 @@ base::Async<bool> HomeFormat::rename(filesystem::Reader &, filesystem::Inode dir
   if (!answer.ok()) {
     base::logDebug("Renaming %s to %s in Linux failed (%u).", from.c_str(), destination.c_str(),
                    answer.error);
-    co_return false;
+    co_return reasonOf(answer.error);
   }
   auto reader = readerOf(answer.payload());
   auto kept = reader.u32();
@@ -734,7 +769,7 @@ base::Async<bool> HomeFormat::rename(filesystem::Reader &, filesystem::Inode dir
   renamed = entries_[*inode];
   renamed.inode = *inode;
   renamed.name = to;
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> HomeFormat::awaitChange(filesystem::Reader &, filesystem::Inode directory) {

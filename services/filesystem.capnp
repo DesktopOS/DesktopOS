@@ -327,21 +327,21 @@ interface Directory {
   # with its umask; a format that cannot store them all keeps what it can (services/files.md).
   # Returns a File channel only for a file, which may write whatever `mode` says, as POSIX's
   # open(O_CREAT) gives a writable descriptor to a file it makes read-only; use openDirectory after
-  # directory creation. kExists means a duplicate name, kAccessDenied read-only access,
-  # kIllegalSequence a name that is not UTF-8 (library/text.md), and kBadFormat a name the format
-  # cannot store.
+  # directory creation. kExists means a duplicate name, kAccessDenied read-only access or a server
+  # that refuses, kIllegalSequence a name that is not UTF-8 (library/text.md), kBadFormat a name the
+  # format cannot store, and kNoMemory no room for it.
   create @4 (name :Text, directory :Bool, mode :UInt16)
       -> (file :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"));
 
   # Makes `name` a symbolic link to `target`. The target is stored as given and not resolved, so it
-  # need not exist, and a relative one is relative to this directory. kExists means a duplicate name,
-  # kAccessDenied read-only access,
-  # kIllegalSequence a name or target that is not UTF-8, kOutOfBounds an empty target or one longer
-  # than kMaximumLinkLength (user-include/filesystem/name.h), kBadFormat a name the format cannot
-  # store or no room for the link, and kNoCall a file system with no links.
+  # need not exist, and a relative one is relative to this directory. Errors as for create, and
+  # kOutOfBounds for an empty target or one longer than kMaximumLinkLength
+  # (user-include/filesystem/name.h), kIllegalSequence for one that is not UTF-8 and kNoCall from a
+  # file system with no links.
   createLink @10 (name :Text, target :Text) -> ();
 
-  # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
+  # Removes a name. kNotFound if absent, kNotReady for a nonempty directory, kAccessDenied as for
+  # create, and kBusy for one another machine has open and does not share.
   # A file stays readable and writable for whoever still has it (a File channel, a handle
   # to its pages, or a mapping) and its storage is freed once nothing does, as POSIX
   # unlink requires. See services/files.md.
@@ -354,7 +354,7 @@ interface Directory {
   # reports as EXDEV. kNoCall if this file system cannot move a name between directories.
   #
   # kIllegalSequence if `to` is not UTF-8, as for create. Without `replace`, kExists if the
-  # destination exists. With it, an existing destination of the same kind is replaced, as POSIX
+  # destination exists; other errors as for create and remove. With `replace`, an existing destination of the same kind is replaced, as POSIX
   # rename() does: kInvalid if the kinds differ, and kNotReady for a non-empty destination
   # directory. kInvalid too for moving a directory into itself or one below it. The replacement is
   # one request, so no other request to this service and no watcher sees the destination missing.
@@ -365,8 +365,8 @@ interface Directory {
 
   # Sets a name's modification time. A parent operation, since formats such as FAT store the
   # timestamp in the parent. The value is whole seconds since the epoch; access times are not part
-  # of the file system contract. The owner may date what it may not write, so only the mount and
-  # this channel can refuse, with kAccessDenied.
+  # of the file system contract. The owner may date what it may not write, so only the mount, this
+  # channel and a server the files are on can refuse, with kAccessDenied.
   setModified @8 (name :Text, modified :UInt64) -> ();
 
   # Sets a name's permission bits, as chmod does, and returns what the format kept: one that stores
@@ -496,10 +496,10 @@ interface File {
   # format's commit waits for the writeback timer. See services/files.md#writes-and-durability.
   flush @2 (durable :Bool = true) -> ();
 
-  # Sets and returns file length. kAccessDenied means read-only; kNoMemory means no space; kBusy
-  # means it would shorten a program or library something runs, whose pages cannot go
-  # (library/loader.md#code-files). After growth, remap to reach pages beyond the existing mapping's
-  # bounds.
+  # Sets and returns file length. kAccessDenied means read-only or a server that refuses; kNoMemory
+  # means no space; kInvalid means longer than the format can store; kBusy means it would shorten a
+  # program or library something runs, whose pages cannot go (library/loader.md#code-files). After
+  # growth, remap to reach pages beyond the existing mapping's bounds.
   setSize @3 (size :UInt64) -> (size :UInt64);
 
   # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to

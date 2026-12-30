@@ -42,7 +42,8 @@ public:
   const std::string &identifier() const override { return identifier_; }
   Inode root() const override { return geometry_.rootCluster; }
 
-  base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
+  base::Async<SystemCallError> list(Reader &reader, Inode directory,
+                                    std::vector<Entry> &into) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
   // Nothing but this volume changes what a file holds, so a reader going through one in order is
@@ -52,23 +53,24 @@ public:
 
   base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
                              uint64_t modified, Entry &into) override;
-  base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
-                             Entry &into) override;
-  base::Async<bool> setMode(Reader &reader, const Place &place, uint16_t mode,
-                            Entry &into) override;
-  base::Async<bool> setModified(Reader &reader, const Place &place, uint64_t modified,
-                                Entry &into) override;
-  base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                           bool isDirectory, uint16_t mode, uint64_t modified,
-                           Entry &into) override;
-  base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
-  base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
-                           Inode &into) override;
+  base::Async<SystemCallError> truncate(Reader &reader, const Place &file, uint64_t size,
+                                        uint64_t modified, Entry &into) override;
+  base::Async<SystemCallError> setMode(Reader &reader, const Place &place, uint16_t mode,
+                                       Entry &into) override;
+  base::Async<SystemCallError> setModified(Reader &reader, const Place &place, uint64_t modified,
+                                           Entry &into) override;
+  base::Async<SystemCallError> create(Reader &reader, Inode directory, const std::string &name,
+                                      bool isDirectory, uint16_t mode, uint64_t modified,
+                                      Entry &into) override;
+  base::Async<SystemCallError> remove(Reader &reader, Inode directory,
+                                      const std::string &name) override;
+  base::Async<SystemCallError> orphan(Reader &reader, Inode directory, const std::string &name,
+                                      Inode &into) override;
   base::Async<bool> release(Reader &reader, Inode orphan) override;
   bool moves() const override { return true; }
-  base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name, Inode into,
-                           const std::string &to, bool replace, Entry &renamed,
-                           Inode &displaced) override;
+  base::Async<SystemCallError> rename(Reader &reader, Inode directory, const std::string &name,
+                                      Inode into, const std::string &to, bool replace,
+                                      Entry &renamed, Inode &displaced) override;
 
   // Changed in the root directory's label record, which is made or deleted as it has to be, and in
   // the boot block's copy. See Format::setLabel.

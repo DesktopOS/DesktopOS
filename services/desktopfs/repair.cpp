@@ -406,8 +406,9 @@ base::Async<bool> DesktopFormat::reattach(Reader &reader, ScrubReport &into,
         Entry made;
         uint64_t now = 0;
         (void)base::clockGet(Clock::kRealtime, &now);
-        if (!lostFiles && co_await create(reader, desktopfs::kObjectRoot, kLostFiles, true, 0755,
-                                          now / desktopfs::kNanoseconds, made)) {
+        if (!lostFiles &&
+            (co_await create(reader, desktopfs::kObjectRoot, kLostFiles, true, 0755,
+                             now / desktopfs::kNanoseconds, made) == SystemCallError::kSuccess)) {
           lostFiles = made.inode;
         }
         if (!lostFiles) {

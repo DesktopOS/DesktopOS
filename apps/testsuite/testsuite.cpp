@@ -10429,6 +10429,27 @@ static int useSmbMount() {
         "removing a file and its directory failed");
   check(listing("").find("made") == std::string::npos, "a removed directory is on the server");
 
+  // What the server refuses is told as what it is (SMB_FIXTURE_REFUSING in tools/run.py).
+  auto refused = [&](bool failed, int wanted, const char *what) {
+    auto error = errno;
+    if (!failed || (error != wanted)) {
+      desktop::base::logError("On the share: %s %s.", what,
+                              failed ? strerror(error) : "was not refused");
+      ++failures;
+    }
+  };
+  refused(unlink((target + "/Locked/kept.txt").c_str()) != 0, EACCES,
+          "removing a file the server keeps said");
+  check(read(target + "/Locked/kept.txt") == "kept\n", "a file that was not removed did not read");
+  refused(open((target + "/Locked/new.txt").c_str(), O_WRONLY | O_CREAT, 0644) < 0, EACCES,
+          "making a file where the server allows none said");
+  refused(mkdir((target + "/Locked/new").c_str(), 0755) != 0, EACCES,
+          "making a directory where the server allows none said");
+  refused(rename((target + "/Locked/kept.txt").c_str(), (target + "/taken.txt").c_str()) != 0,
+          EACCES, "moving a file the server keeps said");
+  refused(!opendir((target + "/Closed").c_str()), EACCES,
+          "listing a directory the server does not let be read said");
+
   // Removed while open: still read through what has it, and gone from the share once closed.
   {
     std::ofstream(target + "/open.txt") << "still here\n";

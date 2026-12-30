@@ -279,6 +279,7 @@ public:
     context.results().setInode(inode_);
     context.results().setChanges(changes_.count());
     context.results().setMode(kNamespaceMode);
+    context.results().setReadOnly(true);
     context.reply();
     co_return;
   }

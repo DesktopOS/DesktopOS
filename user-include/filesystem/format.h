@@ -582,7 +582,8 @@ public:
   virtual uint16_t rootMode() const { return kDirectoryMode; }
 
   // Every entry in a directory, in the format's order.
-  virtual base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) = 0;
+  virtual base::Async<SystemCallError> list(Reader &reader, Inode directory,
+                                            std::vector<Entry> &into) = 0;
 
   // Whether the format stores symbolic links. A format that does overrides this, readLink and
   // createLink, and reports Kind::kSymlink in listings. For one that does not, the library answers
@@ -743,6 +744,14 @@ public:
   // modification time there. It also lets a file with no blocks acquire some, which for a format
   // whose inode is its first block (FAT) changes the file's inode. `into` receives the updated
   // entry, with the inode the file is known by afterwards, and with no name for an orphan.
+  //
+  // One that answers a SystemCallError says why it changed nothing, which the library passes to
+  // whoever asked and the C library turns into an errno (services/filesystem.capnp): kNotFound for
+  // a name that is not there, kExists for one that is, kNotReady for a directory that is not empty,
+  // kBadFormat for a name the format cannot store, kNoMemory for no room, kAccessDenied where a
+  // server the files are on refuses, kBusy for what another machine has open and does not share,
+  // and kUnexpected for a device or server that failed. A read-only format's answer kNoCall, the
+  // default, is never asked for.
 
   // Ensures the volume has space for bytes [offset, offset + length) of a file: allocates it, or
   // for a format that places() its writes, sets it aside for writeback to take.
@@ -756,55 +765,57 @@ public:
     co_return false;
   }
 
-  // Sets a file's length, allocating or freeing space.
-  virtual base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size,
-                                     uint64_t modified, Entry &into) {
+  // Sets a file's length, allocating or freeing space. kInvalid for one longer than the format
+  // stores.
+  virtual base::Async<SystemCallError> truncate(Reader &reader, const Place &file, uint64_t size,
+                                                uint64_t modified, Entry &into) {
     (void)reader, (void)file, (void)size, (void)modified, (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Changes only the modification time. Separate from truncate so directories and symbolic links
   // can be timestamped without a file length. The library asks whatever the entry's mode says,
   // since the owner may date what it may not write.
-  virtual base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
-                                        Entry &into) {
+  virtual base::Async<SystemCallError> setModified(Reader &reader, const Place &target,
+                                                   uint64_t modified, Entry &into) {
     (void)reader, (void)target, (void)modified, (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Sets a file's or directory's permission bits. A format that stores fewer keeps what it can and
   // reports in `into` what it kept, as FAT keeps only the owner's write bit, which the library
   // answers with; see services/files.md#permissions. Never asked of a symbolic link.
-  virtual base::Async<bool> setMode(Reader &reader, const Place &target, uint16_t mode,
-                                    Entry &into) {
+  virtual base::Async<SystemCallError> setMode(Reader &reader, const Place &target, uint16_t mode,
+                                               Entry &into) {
     (void)reader, (void)target, (void)mode, (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
-  // Adds a name to a directory with permission bits `mode`, kept as setMode() keeps them. False if
-  // the name exists, cannot be represented in this format, or there is no room.
-  virtual base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
-                                   bool isDirectory, uint16_t mode, uint64_t modified,
-                                   Entry &into) {
+  // Adds a name to a directory with permission bits `mode`, kept as setMode() keeps them.
+  virtual base::Async<SystemCallError> create(Reader &reader, Inode directory,
+                                              const std::string &name, bool isDirectory,
+                                              uint16_t mode, uint64_t modified, Entry &into) {
     (void)reader, (void)directory, (void)name, (void)isDirectory, (void)mode, (void)modified,
         (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Adds a name to a directory as a symbolic link to `target`, which the library has checked is
-  // neither empty nor longer than kMaximumLinkLength (filesystem/name.h). False on the same grounds
-  // as create().
-  virtual base::Async<bool> createLink(Reader &reader, Inode directory, const std::string &name,
-                                       const std::string &target, uint64_t modified, Entry &into) {
+  // neither empty nor longer than kMaximumLinkLength (filesystem/name.h).
+  virtual base::Async<SystemCallError> createLink(Reader &reader, Inode directory,
+                                                  const std::string &name,
+                                                  const std::string &target, uint64_t modified,
+                                                  Entry &into) {
     (void)reader, (void)directory, (void)name, (void)target, (void)modified, (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Removes a name and frees what it occupied. A non-empty directory is refused rather than
   // emptied. The library removes regular files with orphan() and release() instead.
-  virtual base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) {
+  virtual base::Async<SystemCallError> remove(Reader &reader, Inode directory,
+                                              const std::string &name) {
     (void)reader, (void)directory, (void)name;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Removes a regular file's name but keeps its storage, making it an orphan: a file no directory
@@ -814,10 +825,10 @@ public:
   //
   // Nothing on the volume records an orphan, so a volume stopped before release() keeps no trace
   // of the file's name; what its storage becomes depends on the format (see services/storage.md).
-  virtual base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
-                                   Inode &into) {
+  virtual base::Async<SystemCallError> orphan(Reader &reader, Inode directory,
+                                              const std::string &name, Inode &into) {
     (void)reader, (void)directory, (void)name, (void)into;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 
   // Frees what an orphan occupies. Its inode means nothing afterwards, and may be given to another
@@ -1107,17 +1118,18 @@ public:
   // naming it are rewritten. A moved directory is the library's to check: it never asks for one to
   // be moved into itself or below.
   //
-  // Without `replace`, false if `to` exists. `replace` is passed only to a format whose replaces()
-  // is true, which then replaces an existing `to` in the same step: a regular file is orphaned, as
-  // orphan() leaves one, and `displaced` receives its inode from then on; an empty directory or a
-  // link is removed. The library has checked that the two are of one kind; a non-empty directory
-  // is refused.
-  virtual base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
-                                   Inode into, const std::string &to, bool replace, Entry &renamed,
-                                   Inode &displaced) {
+  // Without `replace`, kExists if `to` exists. `replace` is passed only to a format whose
+  // replaces() is true, which then replaces an existing `to` in the same step: a regular file is
+  // orphaned, as orphan() leaves one, and `displaced` receives its inode from then on; an empty
+  // directory or a link is removed. The library has checked that the two are of one kind; a
+  // non-empty directory is refused.
+  virtual base::Async<SystemCallError> rename(Reader &reader, Inode directory,
+                                              const std::string &name, Inode into,
+                                              const std::string &to, bool replace, Entry &renamed,
+                                              Inode &displaced) {
     (void)reader, (void)directory, (void)name, (void)into, (void)to, (void)replace, (void)renamed,
         (void)displaced;
-    co_return false;
+    co_return SystemCallError::kNoCall;
   }
 };
 } // namespace desktop::filesystem

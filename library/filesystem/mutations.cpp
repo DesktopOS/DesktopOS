@@ -56,6 +56,11 @@ template <typename T> T finish(base::Executor &executor, base::Async<T> &&async)
   return async.wait();
 }
 
+// The same, for an operation that answers why it failed.
+bool succeeds(base::Executor &executor, base::Async<SystemCallError> &&async) {
+  return finish(executor, std::move(async)) == SystemCallError::kSuccess;
+}
+
 // How a case ended, as its process's exit code.
 enum Outcome : int { kExercised = 0, kRefused = 10, kStuck = 11 };
 
@@ -82,7 +87,7 @@ bool writeFile(Mounted<Kind> &mounted, Place &file, const Bytes &bytes, uint64_t
   auto &reader = mounted.reader;
   auto &executor = mounted.executor;
   Entry entry;
-  if (!finish(executor, format.truncate(reader, file, bytes.size(), when, entry))) {
+  if (!succeeds(executor, format.truncate(reader, file, bytes.size(), when, entry))) {
     return false;
   }
   file.inode = entry.inode;
@@ -185,7 +190,7 @@ template <typename Kind> void readFile(Mounted<Kind> &mounted, const Entry &entr
 template <typename Kind>
 std::vector<Entry> walk(Mounted<Kind> &mounted, Inode directory, int depth, Budget &budget) {
   std::vector<Entry> entries;
-  if (!finish(mounted.executor, mounted.format.list(mounted.reader, directory, entries))) {
+  if (!succeeds(mounted.executor, mounted.format.list(mounted.reader, directory, entries))) {
     return {};
   }
   for (const auto &entry : entries) {
@@ -218,11 +223,11 @@ template <typename Kind> std::string populate(Mounted<Kind> &mounted) {
   auto root = format.root();
 
   auto folder = [&](Inode in, const std::string &name, Entry &made) {
-    return finish(executor, format.create(reader, in, name, true, 0755, ++when, made));
+    return succeeds(executor, format.create(reader, in, name, true, 0755, ++when, made));
   };
   auto file = [&](Inode in, const std::string &name, size_t length) {
     Entry made;
-    if (!finish(executor, format.create(reader, in, name, false, 0644, ++when, made))) {
+    if (!succeeds(executor, format.create(reader, in, name, false, 0644, ++when, made))) {
       return false;
     }
     Bytes bytes(length);
@@ -264,8 +269,8 @@ template <typename Kind> std::string populate(Mounted<Kind> &mounted) {
   }
   if (format.links()) {
     Entry link;
-    if (!finish(executor,
-                format.createLink(reader, root, "link", "/Documents/large.bin", ++when, link))) {
+    if (!succeeds(executor,
+                  format.createLink(reader, root, "link", "/Documents/large.bin", ++when, link))) {
       return "a link";
     }
   }
@@ -286,15 +291,15 @@ void change(Mounted<Kind> &mounted, const std::vector<Entry> &listed, std::mt199
   auto root = format.root();
 
   Entry made, written;
-  if (finish(executor, format.create(reader, root, "Added", true, 0755, ++when, made)) &&
-      finish(executor,
-             format.create(reader, made.inode, "new.bin", false, 0644, ++when, written))) {
+  if (succeeds(executor, format.create(reader, root, "Added", true, 0755, ++when, made)) &&
+      succeeds(executor,
+               format.create(reader, made.inode, "new.bin", false, 0644, ++when, written))) {
     Place place{made.inode, "new.bin", written.inode};
     (void)writeFile(mounted, place, Bytes(3 * kPage + 5, 0x5a), ++when);
     Entry renamed;
     Inode displaced = 0;
-    (void)finish(executor, format.rename(reader, made.inode, "new.bin", root, "moved.bin", false,
-                                         renamed, displaced));
+    (void)succeeds(executor, format.rename(reader, made.inode, "new.bin", root, "moved.bin", false,
+                                           renamed, displaced));
   }
   for (int tries = 0; (tries < 4) && !listed.empty(); ++tries) {
     const auto &entry = listed[random() % listed.size()];
@@ -303,21 +308,21 @@ void change(Mounted<Kind> &mounted, const std::vector<Entry> &listed, std::mt199
     switch (random() % 4) {
     case 0:
       if (!entry.directory() && !entry.symlink()) {
-        (void)finish(executor,
-                     format.truncate(reader, place, random() % 3 ? 0 : 5 * kPage, ++when, after));
+        (void)succeeds(executor,
+                       format.truncate(reader, place, random() % 3 ? 0 : 5 * kPage, ++when, after));
       }
       break;
     case 1:
-      (void)finish(executor, format.remove(reader, root, entry.name));
+      (void)succeeds(executor, format.remove(reader, root, entry.name));
       break;
     case 2:
-      (void)finish(executor, format.setModified(reader, place, ++when, after));
+      (void)succeeds(executor, format.setModified(reader, place, ++when, after));
       break;
     default: {
       Inode displaced = 0;
-      (void)finish(executor,
-                   format.rename(reader, root, entry.name, root, "renamed " + std::to_string(tries),
-                                 false, after, displaced));
+      (void)succeeds(executor,
+                     format.rename(reader, root, entry.name, root,
+                                   "renamed " + std::to_string(tries), false, after, displaced));
     }
     }
   }

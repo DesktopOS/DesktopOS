@@ -1111,6 +1111,10 @@ SMB_FIXTURE_FLIPPING = 4 * 1024 * 1024
 # the share's volume does not read a reader striding through a file ahead of it (services/files.md#reading-ahead).
 SMB_FIXTURE_STRIDING = 32 * 1024 * 1024
 
+# Directories of the SMB fixture with modes that have Samba refuse the suite: one that may be listed and not changed,
+# holding kept.txt, and one that may not be listed.
+SMB_FIXTURE_REFUSING = {"plain/Locked": 0o555, "plain/Closed": 0o000}
+
 # How the SMB fixture's smbd is started, its program, configuration and port, which /smb/restart starts it with again.
 smb_fixture_server: tuple[str, str, int] | None = None
 
@@ -1124,9 +1128,9 @@ def start_smb_server() -> str:
     has no Samba (Homebrew's samba installs its server as samba-dot-org-smbd, beside macOS's own smbd, which is not
     Samba), and the suite then skips those checks.
 
-    Two shares: plain, which signs, holding hello.txt, Folder/nested.txt, big.bin and changing.txt, which /smb/change
-    rewrites through Samba; and secret, which demands encryption, holding secret.txt. Signing is mandatory and NTLMv1
-    and guests are refused, as a Synology's are.
+    Two shares: plain, which signs, holding hello.txt, Folder/nested.txt, big.bin, changing.txt, which /smb/change
+    rewrites through Samba, and the directories of SMB_FIXTURE_REFUSING; and secret, which demands encryption, holding
+    secret.txt. Signing is mandatory and NTLMv1 and guests are refused, as a Synology's are.
 
     A reaper started beside smbd kills every process naming this run's directory, smbd and the helpers it starts for
     share listing, which leave its session, once this program's end of a pipe to it closes, however this program ends.
@@ -1140,8 +1144,8 @@ def start_smb_server() -> str:
 
     # Under /tmp: Samba's messaging sockets are named under it, and a socket's path may not exceed 104 bytes.
     directory = tempfile.mkdtemp(prefix="dsmb-", dir="/tmp")
-    atexit.register(shutil.rmtree, directory, ignore_errors=True)
-    for name in ("private", "lock", "state", "cache", "pid", "log", "plain/Folder", "secret"):
+    atexit.register(remove_smb_fixture, directory)
+    for name in ("private", "lock", "state", "cache", "pid", "log", "plain/Folder", "secret", *SMB_FIXTURE_REFUSING):
         os.makedirs(os.path.join(directory, name))
     with open(os.path.join(directory, "plain", "hello.txt"), "w") as out:
         out.write("hello from samba\n")
@@ -1157,6 +1161,10 @@ def start_smb_server() -> str:
         out.write(b"\x11" * SMB_FIXTURE_FLIPPING)
     with open(os.path.join(directory, "plain", "striding.bin"), "wb") as out:
         out.write(b"\x33" * SMB_FIXTURE_STRIDING)
+    with open(os.path.join(directory, "plain", "Locked", "kept.txt"), "w") as out:
+        out.write("kept\n")
+    for name, mode in SMB_FIXTURE_REFUSING.items():
+        os.chmod(os.path.join(directory, name), mode)
     smb_fixture_directory = directory
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
@@ -1223,6 +1231,14 @@ def start_smb_server() -> str:
         return f"netsmb={port} netsmbuser={user}"
     print(f"Samba did not start; see {directory}/log. The suite's SMB checks will be skipped.", file=sys.stderr)
     return ""
+
+
+def remove_smb_fixture(directory: str) -> None:
+    """Removes the SMB fixture's directory, making what its modes keep from being removed removable first."""
+    for name in SMB_FIXTURE_REFUSING:
+        with contextlib.suppress(OSError):
+            os.chmod(os.path.join(directory, name), 0o755)
+    shutil.rmtree(directory, ignore_errors=True)
 
 
 def launch_smbd() -> bool:

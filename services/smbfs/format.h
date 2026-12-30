@@ -59,8 +59,8 @@ public:
   bool moves() const override { return true; }
   bool replaces() const override { return true; }
 
-  base::Async<bool> list(filesystem::Reader &reader, filesystem::Inode directory,
-                         std::vector<filesystem::Entry> &into) override;
+  base::Async<SystemCallError> list(filesystem::Reader &reader, filesystem::Inode directory,
+                                    std::vector<filesystem::Entry> &into) override;
   base::Async<filesystem::Extent> extent(filesystem::Reader &reader, filesystem::Inode file,
                                          uint64_t offset) override;
   base::Async<bool> fetch(filesystem::Reader &reader, filesystem::Inode file, uint64_t offset,
@@ -72,24 +72,27 @@ public:
   base::Async<bool> allocate(filesystem::Reader &reader, const filesystem::Place &file,
                              uint64_t offset, uint64_t length, uint64_t modified,
                              filesystem::Entry &into) override;
-  base::Async<bool> truncate(filesystem::Reader &reader, const filesystem::Place &file,
-                             uint64_t size, uint64_t modified, filesystem::Entry &into) override;
-  base::Async<bool> setModified(filesystem::Reader &reader, const filesystem::Place &target,
-                                uint64_t modified, filesystem::Entry &into) override;
-  base::Async<bool> setMode(filesystem::Reader &reader, const filesystem::Place &target,
-                            uint16_t mode, filesystem::Entry &into) override;
-  base::Async<bool> create(filesystem::Reader &reader, filesystem::Inode directory,
-                           const std::string &name, bool isDirectory, uint16_t mode,
-                           uint64_t modified, filesystem::Entry &into) override;
-  base::Async<bool> remove(filesystem::Reader &reader, filesystem::Inode directory,
-                           const std::string &name) override;
-  base::Async<bool> orphan(filesystem::Reader &reader, filesystem::Inode directory,
-                           const std::string &name, filesystem::Inode &into) override;
+  base::Async<SystemCallError> truncate(filesystem::Reader &reader, const filesystem::Place &file,
+                                        uint64_t size, uint64_t modified,
+                                        filesystem::Entry &into) override;
+  base::Async<SystemCallError> setModified(filesystem::Reader &reader,
+                                           const filesystem::Place &target, uint64_t modified,
+                                           filesystem::Entry &into) override;
+  base::Async<SystemCallError> setMode(filesystem::Reader &reader, const filesystem::Place &target,
+                                       uint16_t mode, filesystem::Entry &into) override;
+  base::Async<SystemCallError> create(filesystem::Reader &reader, filesystem::Inode directory,
+                                      const std::string &name, bool isDirectory, uint16_t mode,
+                                      uint64_t modified, filesystem::Entry &into) override;
+  base::Async<SystemCallError> remove(filesystem::Reader &reader, filesystem::Inode directory,
+                                      const std::string &name) override;
+  base::Async<SystemCallError> orphan(filesystem::Reader &reader, filesystem::Inode directory,
+                                      const std::string &name, filesystem::Inode &into) override;
   base::Async<bool> release(filesystem::Reader &reader, filesystem::Inode orphan) override;
-  base::Async<bool> rename(filesystem::Reader &reader, filesystem::Inode directory,
-                           const std::string &name, filesystem::Inode into, const std::string &to,
-                           bool replace, filesystem::Entry &renamed,
-                           filesystem::Inode &displaced) override;
+  base::Async<SystemCallError> rename(filesystem::Reader &reader, filesystem::Inode directory,
+                                      const std::string &name, filesystem::Inode into,
+                                      const std::string &to, bool replace,
+                                      filesystem::Entry &renamed,
+                                      filesystem::Inode &displaced) override;
   base::Async<bool> awaitChange(filesystem::Reader &reader, filesystem::Inode directory) override;
   base::Async<bool> stopAwaiting(filesystem::Reader &reader, filesystem::Inode directory) override;
   base::Async<std::optional<Break>> awaitBreak(filesystem::Reader &reader) override;
@@ -158,9 +161,9 @@ private:
   filesystem::Entry known(filesystem::Inode inode) const;
 
   // A handle to a file, opened by path if none is kept, for writing if `writing`; none if it
-  // cannot be opened.
+  // cannot be opened, with what the server answered in `status`.
   base::Async<std::optional<Handle>> handle(filesystem::Inode file, bool writing,
-                                            bool retried = false);
+                                            smb::Status &status, bool retried = false);
 
   // Closes the handle kept for a file, if one is.
   base::Async<bool> drop(filesystem::Inode file);

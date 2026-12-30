@@ -71,6 +71,40 @@ bool stale(smb::Status status) {
 std::string joined(const std::string &directory, const std::string &name) {
   return directory.empty() ? name : directory + "/" + name;
 }
+
+// Why the server refused a change, as the volume library says it (filesystem/format.h).
+SystemCallError reasonOf(smb::Status status) {
+  switch (status) {
+  case smb::kSuccess:
+    return SystemCallError::kSuccess;
+  case smb::kNoSuchFile:
+  case smb::kObjectNameNotFound:
+  case smb::kObjectPathNotFound:
+  case smb::kNotFound:
+  case smb::kNotADirectory:
+    return SystemCallError::kNotFound;
+  case smb::kAccessDenied:
+  case smb::kCannotDelete:
+  case smb::kMediaWriteProtected:
+    return SystemCallError::kAccessDenied;
+  case smb::kObjectNameCollision:
+    return SystemCallError::kExists;
+  case smb::kDirectoryNotEmpty:
+    return SystemCallError::kNotReady;
+  case smb::kObjectNameInvalid:
+  case smb::kNameTooLong:
+    return SystemCallError::kBadFormat;
+  case smb::kDiskFull:
+  case smb::kQuotaExceeded:
+    return SystemCallError::kNoMemory;
+  case smb::kSharingViolation:
+  case smb::kDeletePending:
+  case smb::kFileLockConflict:
+    return SystemCallError::kBusy;
+  default:
+    return SystemCallError::kUnexpected;
+  }
+}
 } // namespace
 
 ShareFormat::ShareFormat(base::Executor &executor, std::shared_ptr<smb::Tree> tree,
@@ -177,11 +211,11 @@ filesystem::Entry ShareFormat::known(filesystem::Inode inode) const {
   return entry;
 }
 
-base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode directory,
-                                    std::vector<filesystem::Entry> &into) {
+base::Async<SystemCallError> ShareFormat::list(filesystem::Reader &, filesystem::Inode directory,
+                                               std::vector<filesystem::Entry> &into) {
   std::string path;
   if (!pathOf(directory, path)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   // What the format changes while the server lists is newer than the listing may be.
   struct Underway {
@@ -225,7 +259,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
     if (attempt || !lost(status) || !co_await relink(seen, "listing", status)) {
       base::logDebug("Listing %s on %s failed: 0x%08x.", path.c_str(), identifier_.c_str(),
                      static_cast<unsigned>(status));
-      co_return false;
+      co_return reasonOf(status);
     }
   }
 
@@ -285,7 +319,7 @@ base::Async<bool> ShareFormat::list(filesystem::Reader &, filesystem::Inode dire
   for (auto inode : changed) {
     (void)co_await drop(inode);
   }
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<filesystem::Extent> ShareFormat::extent(filesystem::Reader &, filesystem::Inode,
@@ -295,8 +329,9 @@ base::Async<filesystem::Extent> ShareFormat::extent(filesystem::Reader &, filesy
   co_return filesystem::Extent{};
 }
 
-base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::Inode file,
-                                                                    bool writing, bool retried) {
+base::Async<std::optional<ShareFormat::Handle>>
+ShareFormat::handle(filesystem::Inode file, bool writing, smb::Status &status, bool retried) {
+  status = smb::kSuccess;
   std::optional<base::AsyncMutex::Guard> held;
   held.emplace(co_await opening_.lock());
   std::optional<smb::FileId> reading;
@@ -324,7 +359,7 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
   smb::Opened opened;
   auto seen = generation_;
   auto tree = tree_;
-  auto status = known ? co_await opening(tree, open, file, false, opened) : smb::kNotFound;
+  status = known ? co_await opening(tree, open, file, false, opened) : smb::kNotFound;
   if (reading && (generation_ == seen)) {
     (void)co_await tree->close(*reading);
   }
@@ -342,7 +377,7 @@ base::Async<std::optional<ShareFormat::Handle>> ShareFormat::handle(filesystem::
     if (!co_await relink(seen, "opening a file", status)) {
       co_return std::nullopt;
     }
-    co_return co_await handle(file, writing, true);
+    co_return co_await handle(file, writing, status, true);
   }
 
   // A file opened afresh may have changed since the volume last read it, with no lease to say so,
@@ -398,11 +433,11 @@ base::Async<bool> ShareFormat::fetch(filesystem::Reader &, filesystem::Inode fil
   auto most = tree_->session()->connection()->maxRead();
   for (int attempt = 0; attempt < 2; ++attempt) {
     auto seen = generation_;
-    auto kept = co_await handle(file, false);
+    smb::Status status = smb::kSuccess;
+    auto kept = co_await handle(file, false, status);
     if (!kept) {
       co_return false;
     }
-    smb::Status status = smb::kSuccess;
     for (uint64_t done = 0; done < length;) {
       smb::Bytes data;
       auto want = static_cast<uint32_t>(std::min<uint64_t>(length - done, most));
@@ -440,11 +475,11 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
   auto most = std::min(tree_->session()->connection()->maxWrite(), kWriteChunk);
   for (int attempt = 0; attempt < 2; ++attempt) {
     auto seen = generation_;
-    auto kept = co_await handle(file, true);
+    smb::Status status = smb::kSuccess;
+    auto kept = co_await handle(file, true, status);
     if (!kept) {
       co_return false;
     }
-    smb::Status status = smb::kSuccess;
     for (uint64_t done = 0; done < length;) {
       uint32_t written = 0;
       auto want = std::min<uint64_t>(length - done, most);
@@ -518,8 +553,9 @@ base::Async<bool> ShareFormat::allocate(filesystem::Reader &, const filesystem::
   co_return true;
 }
 
-base::Async<bool> ShareFormat::truncate(filesystem::Reader &, const filesystem::Place &file,
-                                        uint64_t size, uint64_t modified, filesystem::Entry &into) {
+base::Async<SystemCallError> ShareFormat::truncate(filesystem::Reader &,
+                                                   const filesystem::Place &file, uint64_t size,
+                                                   uint64_t modified, filesystem::Entry &into) {
   auto serverSize = entries_[file.inode].size;
   owed_[file.inode].modified = modified;
 
@@ -531,28 +567,32 @@ base::Async<bool> ShareFormat::truncate(filesystem::Reader &, const filesystem::
     owed_[file.inode].length = size;
   } else {
     auto seen = generation_;
-    auto kept = co_await handle(file.inode, true);
-    auto status = kept ? co_await tree_->setLength(kept->id, size) : smb::kNotFound;
-    if (lost(status) && co_await relink(seen, "shortening a file", status) &&
-        (kept = co_await handle(file.inode, true))) {
+    smb::Status status = smb::kSuccess;
+    auto kept = co_await handle(file.inode, true, status);
+    if (kept) {
+      status = co_await tree_->setLength(kept->id, size);
+    }
+    if (kept && lost(status) && co_await relink(seen, "shortening a file", status) &&
+        (kept = co_await handle(file.inode, true, status))) {
       status = co_await tree_->setLength(kept->id, size);
     }
     if (status) {
-      co_return false;
+      co_return reasonOf(status);
     }
     entries_[file.inode].size = size;
     owed_[file.inode].length.reset();
     recordChange(file.inode);
   }
   into = known(file.inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> ShareFormat::setModified(filesystem::Reader &, const filesystem::Place &target,
-                                           uint64_t modified, filesystem::Entry &into) {
+base::Async<SystemCallError> ShareFormat::setModified(filesystem::Reader &,
+                                                      const filesystem::Place &target,
+                                                      uint64_t modified, filesystem::Entry &into) {
   owed_[target.inode].modified = modified;
   into = known(target.inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 template <typename Change>
@@ -581,11 +621,12 @@ ShareFormat::changing(const std::string &path, uint32_t access, uint32_t options
   co_return status ? status : closed;
 }
 
-base::Async<bool> ShareFormat::setMode(filesystem::Reader &, const filesystem::Place &target,
-                                       uint16_t mode, filesystem::Entry &into) {
+base::Async<SystemCallError> ShareFormat::setMode(filesystem::Reader &,
+                                                  const filesystem::Place &target, uint16_t mode,
+                                                  filesystem::Entry &into) {
   std::string path;
   if (!pathOf(target.inode, path)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   auto isDirectory = known(target.inode).directory();
   uint32_t kept = 0;
@@ -608,20 +649,23 @@ base::Async<bool> ShareFormat::setMode(filesystem::Reader &, const filesystem::P
                                            attributes ? attributes : smb::kAttributeNormal);
       });
   if (status) {
-    co_return false;
+    co_return reasonOf(status);
   }
   entries_[target.inode].mode = modeOf(isDirectory, kept);
   recordChange(target.inode);
   into = known(target.inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode directory,
-                                      const std::string &name, bool isDirectory, uint16_t mode,
-                                      uint64_t, filesystem::Entry &into) {
+base::Async<SystemCallError> ShareFormat::create(filesystem::Reader &, filesystem::Inode directory,
+                                                 const std::string &name, bool isDirectory,
+                                                 uint16_t mode, uint64_t, filesystem::Entry &into) {
   std::string parent;
-  if (hidden(name) || !pathOf(directory, parent)) {
-    co_return false;
+  if (hidden(name)) {
+    co_return SystemCallError::kBadFormat;
+  }
+  if (!pathOf(directory, parent)) {
+    co_return SystemCallError::kNotFound;
   }
   smb::Open open;
   open.path = joined(parent, name);
@@ -654,7 +698,7 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
   if (status) {
     base::logDebug("Creating %s on %s failed: 0x%08x.", open.path.c_str(), identifier_.c_str(),
                    static_cast<unsigned>(status));
-    co_return false;
+    co_return reasonOf(status);
   }
   uint64_t id = 0;
   (void)co_await tree_->identity(opened.id, id);
@@ -688,17 +732,17 @@ base::Async<bool> ShareFormat::create(filesystem::Reader &, filesystem::Inode di
     handles_.emplace_front(inode, Handle{opened.id, 0, opened.attributes.written, true, true});
   }
   into = entry;
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode directory,
-                                      const std::string &name) {
+base::Async<SystemCallError> ShareFormat::remove(filesystem::Reader &, filesystem::Inode directory,
+                                                 const std::string &name) {
   auto inode = named(directory, name);
   std::string parent;
   if (!inode || !pathOf(directory, parent)) {
     base::logDebug("Removing %s on %s failed: where it is is not known.", name.c_str(),
                    identifier_.c_str());
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   (void)co_await drop(*inode);
   auto isDirectory = known(*inode).directory();
@@ -716,19 +760,19 @@ base::Async<bool> ShareFormat::remove(filesystem::Reader &, filesystem::Inode di
   if (status) {
     base::logDebug("Removing %s on %s failed: 0x%08x.", joined(parent, name).c_str(),
                    identifier_.c_str(), static_cast<unsigned>(status));
-    co_return false;
+    co_return reasonOf(status);
   }
   forget(*inode);
   recordChange(*inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode directory,
-                                      const std::string &name, filesystem::Inode &into) {
+base::Async<SystemCallError> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode directory,
+                                                 const std::string &name, filesystem::Inode &into) {
   auto inode = named(directory, name);
   std::string parent;
   if (!inode || !pathOf(directory, parent)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   char suffix[48];
   snprintf(suffix, sizeof(suffix), "%llx-%llu", static_cast<unsigned long long>(*inode),
@@ -741,13 +785,13 @@ base::Async<bool> ShareFormat::orphan(filesystem::Reader &, filesystem::Inode di
                                     co_return co_await tree_->rename(opened.id, target, false);
                                   });
   if (status) {
-    co_return false;
+    co_return reasonOf(status);
   }
   nodes_[*inode] = Node{directory, hiddenName};
   recordChange(*inode);
   removed_[*inode] = target;
   into = *inode;
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> ShareFormat::release(filesystem::Reader &, filesystem::Inode orphan) {
@@ -771,17 +815,21 @@ base::Async<bool> ShareFormat::release(filesystem::Reader &, filesystem::Inode o
   co_return !status;
 }
 
-base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode directory,
-                                      const std::string &name, filesystem::Inode into,
-                                      const std::string &to, bool replace,
-                                      filesystem::Entry &renamed, filesystem::Inode &displaced) {
+base::Async<SystemCallError> ShareFormat::rename(filesystem::Reader &, filesystem::Inode directory,
+                                                 const std::string &name, filesystem::Inode into,
+                                                 const std::string &to, bool replace,
+                                                 filesystem::Entry &renamed,
+                                                 filesystem::Inode &displaced) {
   auto inode = named(directory, name);
   std::string from;
   std::string destination;
-  if (!inode || !pathOf(*inode, from) || !pathOf(into, destination) || hidden(to)) {
+  if (hidden(to)) {
+    co_return SystemCallError::kBadFormat;
+  }
+  if (!inode || !pathOf(*inode, from) || !pathOf(into, destination)) {
     base::logDebug("Renaming %s on %s failed: where it is is not known.", name.c_str(),
                    identifier_.c_str());
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
   destination = joined(destination, to);
   auto replaced = replace ? named(into, to) : std::nullopt;
@@ -803,7 +851,7 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
   if (status) {
     base::logDebug("Renaming %s to %s on %s failed: 0x%08x.", from.c_str(), destination.c_str(),
                    identifier_.c_str(), static_cast<unsigned>(status));
-    co_return false;
+    co_return reasonOf(status);
   }
 
   // What the rename replaced: a file goes on for whoever has it, as an orphan the server has
@@ -822,7 +870,7 @@ base::Async<bool> ShareFormat::rename(filesystem::Reader &, filesystem::Inode di
   nodes_[*inode] = Node{into, to};
   recordChange(*inode);
   renamed = known(*inode);
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
@@ -845,8 +893,8 @@ base::Async<bool> ShareFormat::settle(filesystem::Inode file) {
       // lost connection is mended.
       for (int attempt = 0; attempt < 2; ++attempt) {
         auto seen = generation_;
-        auto kept = co_await handle(file, true);
-        auto status = kept ? smb::kSuccess : smb::kNotFound;
+        smb::Status status = smb::kSuccess;
+        auto kept = co_await handle(file, true, status);
         if (kept && owe.length) {
           status = co_await tree_->setLength(kept->id, *owe.length);
         }

@@ -1155,6 +1155,7 @@ int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
     return (opened.status == SystemCallError::kInvalid)        ? EINVAL
            : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
            : (opened.status == SystemCallError::kAccessDenied) ? EACCES
+           : (opened.status == SystemCallError::kUnexpected)   ? EIO
            : (opened.status == SystemCallError::kPeerClosed) ||
                    (opened.status == SystemCallError::kCanceled)
                ? ESTALE
@@ -1220,12 +1221,49 @@ struct ParentClient {
   rpc::Directory::Client *held;
 };
 
-// Why a directory refused a change to its names: EACCES if its mode does not let its owner write
-// it, or EROFS if the mount or the channel does not, which a refusal does not say itself.
+// Why a directory refused a change to its names, which a refusal does not say itself: EROFS if the
+// mount or the channel does not allow it, or EACCES if the directory's mode does not let its owner
+// write it, or if nothing here forbids the change and so a server the files are on does.
 int refusalIn(rpc::Directory::Client &directory) {
   auto described = directory.infoRequest().send().wait();
-  return (described.ok() && !(described.results().getMode() & filesystem::kOwnerWrite)) ? EACCES
-                                                                                        : EROFS;
+  if (!described.ok()) {
+    return EROFS;
+  }
+  auto writable = described.results().getMode() & filesystem::kOwnerWrite;
+  return (!writable || !described.results().getReadOnly()) ? EACCES : EROFS;
+}
+
+// Which of the two a refusal to change a file, to change a name's time or mode, or to make a link
+// is: EROFS wherever nothing may be written here, whatever kept it from being, or EACCES from a
+// server.
+template <typename Client> int refusalOf(Client &served) {
+  auto described = served.infoRequest().send().wait();
+  return (described.ok() && !described.results().getReadOnly()) ? EACCES : EROFS;
+}
+
+// What a file system answers a change it could not make with, for those that mean the same whatever
+// the change was. Zero for the rest.
+int changeError(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kNotFound:
+    return ENOENT;
+  case SystemCallError::kExists:
+    return EEXIST;
+  case SystemCallError::kNotReady:
+    return ENOTEMPTY;
+  case SystemCallError::kNoMemory:
+    return ENOSPC;
+  case SystemCallError::kBusy:
+    return EBUSY;
+  case SystemCallError::kIllegalSequence:
+    return EILSEQ;
+
+  // A name the file system cannot hold.
+  case SystemCallError::kBadFormat:
+    return EINVAL;
+  default:
+    return 0;
+  }
 }
 
 // Creating and removing a name, which are calls on the containing directory rather than on a path.
@@ -1275,22 +1313,16 @@ int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   switch (answer) {
   case SystemCallError::kSuccess:
     return 0;
-  case SystemCallError::kExists:
-    return EEXIST;
   case SystemCallError::kAccessDenied:
     return refusalIn(*in.held);
-  case SystemCallError::kNotFound:
-    return ENOENT;
-  case SystemCallError::kNotReady:
-    return ENOTEMPTY;
   case SystemCallError::kInvalid:
     return EINVAL;
-  case SystemCallError::kIllegalSequence:
-    return EILSEQ;
   case SystemCallError::kNoCall:
     return ENOSYS;
-  default:
-    return EIO;
+  default: {
+    auto error = changeError(answer);
+    return error ? error : EIO;
+  }
   }
 }
 
@@ -1310,9 +1342,12 @@ int changeModified(rpc::Directory::Client &root, uint64_t rootDevice, const std:
   request.setModified(modified);
   auto answer = request.send().wait().status();
 
-  return (answer == SystemCallError::kSuccess)        ? 0
-         : (answer == SystemCallError::kAccessDenied) ? EROFS
-         : (answer == SystemCallError::kNotFound)     ? ENOENT
+  if (answer == SystemCallError::kSuccess) {
+    return 0;
+  }
+  auto error = changeError(answer);
+  return error                                        ? error
+         : (answer == SystemCallError::kAccessDenied) ? refusalOf(*in.held)
          : (answer == SystemCallError::kNoCall)       ? ENOSYS
                                                       : EIO;
 }
@@ -1336,9 +1371,12 @@ int changeMode(rpc::Directory::Client &root, uint64_t rootDevice, const std::str
   request.setMode(mode);
   auto answer = request.send().wait().status();
 
-  return (answer == SystemCallError::kSuccess)        ? 0
-         : (answer == SystemCallError::kAccessDenied) ? EROFS
-         : (answer == SystemCallError::kNotFound)     ? ENOENT
+  if (answer == SystemCallError::kSuccess) {
+    return 0;
+  }
+  auto error = changeError(answer);
+  return error                                        ? error
+         : (answer == SystemCallError::kAccessDenied) ? refusalOf(*in.held)
          : (answer == SystemCallError::kInvalid)      ? EOPNOTSUPP
          : (answer == SystemCallError::kNoCall)       ? EPERM
                                                       : EIO;
@@ -1364,10 +1402,20 @@ int changeFile(base::rpc::Client *transport, bool flushing, bool durable, uint64
   request.setSize(length);
 
   auto sized = request.send().wait();
-  if (!sized.ok()) {
-    return (sized.status() == SystemCallError::kAccessDenied) ? EROFS
-           : (sized.status() == SystemCallError::kBusy)       ? ETXTBSY
-                                                              : ENOSPC;
+  switch (sized.status()) {
+  case SystemCallError::kSuccess:
+    break;
+  case SystemCallError::kAccessDenied:
+    return refusalOf(file);
+  case SystemCallError::kBusy:
+    return ETXTBSY;
+  case SystemCallError::kInvalid:
+    return EFBIG;
+  case SystemCallError::kNotFound:
+  case SystemCallError::kUnexpected:
+    return EIO;
+  default:
+    return ENOSPC;
   }
 
   size = sized.results().getSize();
@@ -1409,7 +1457,7 @@ int allocateFile(base::rpc::Client *transport, uint64_t length, bool append, boo
   if (!allocated.ok()) {
     switch (allocated.status()) {
     case SystemCallError::kAccessDenied:
-      return EROFS;
+      return refusalOf(file);
     case SystemCallError::kInvalid:
       return EFBIG;
     case SystemCallError::kUnexpected:
@@ -3235,11 +3283,9 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
   // The service replaces a destination of the same kind atomically, as POSIX rename() does, so
   // nothing sees it missing in between. Editors and the settings library rely on this: write
   // FILE.tmp completely, then rename it over FILE.
-  switch (request.send().wait().status()) {
+  switch (auto status = request.send().wait().status()) {
   case SystemCallError::kSuccess:
     return 0;
-  case SystemCallError::kExists:
-    return EEXIST;
   case SystemCallError::kAccessDenied: {
     // Either directory may have refused. The destination's went with the request, so it is found
     // again, which only a refusal costs.
@@ -3253,12 +3299,6 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     ParentClient there(*root_, std::move(again.directory));
     return refusalIn(*there.held);
   }
-  case SystemCallError::kNotFound:
-    return ENOENT;
-  case SystemCallError::kNotReady:
-    return ENOTEMPTY;
-  case SystemCallError::kIllegalSequence:
-    return EILSEQ;
 
   // The destination's directory is not one the source's service can move into, or that service
   // cannot move between directories at all.
@@ -3281,8 +3321,10 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     auto missing = locate(destination.c_str(), described, destinationDirectory, false);
     return (!missing && !destinationDirectory) ? ENOTDIR : EINVAL;
   }
-  default:
-    return EIO;
+  default: {
+    auto error = changeError(status);
+    return error ? error : EIO;
+  }
   }
 }
 
@@ -3318,25 +3360,21 @@ int Files::makeLink(const char *target, int directory, const char *path) {
   request.setName(parent.name.c_str());
   request.setTarget(target);
 
-  switch (request.send().wait().status()) {
+  switch (auto status = request.send().wait().status()) {
   case SystemCallError::kSuccess:
     return 0;
-  case SystemCallError::kExists:
-    return EEXIST;
   case SystemCallError::kAccessDenied:
-    return EROFS;
-  case SystemCallError::kNotFound:
-    return ENOENT;
-  case SystemCallError::kIllegalSequence:
-    return EILSEQ;
+    return refusalOf(*in.held);
   case SystemCallError::kOutOfBounds:
     return ENAMETOOLONG;
 
   // A file system with no links, which POSIX reports this way.
   case SystemCallError::kNoCall:
     return EPERM;
-  default:
-    return EIO;
+  default: {
+    auto error = changeError(status);
+    return error ? error : EIO;
+  }
   }
 }
 

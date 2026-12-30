@@ -104,6 +104,11 @@ share's maximal access):
   meanwhile leaves the hidden file on the share.
 - **`chmod`** sets and clears a file's read-only attribute from the owner's write bit, as on FAT; a
   directory's attribute is left alone.
+- **What the server refuses** is told as what it is, in the answer the volume library passes on
+  (`reasonOf` in [format.cpp](smbfs/format.cpp)): a change or a listing the login may not make is
+  `EACCES`, a file another machine has open and does not share `EBUSY`, a name the server cannot
+  hold `EINVAL`. A file is opened on the server when it is first read or written rather than by
+  `open()`, so one the login may not read fails then, with `EIO`.
 - **A full share or quota** is reported when the file is written back, by `fsync` or `close`,
   rather than by `write()`, as NFS and Linux's SMB client report it, since nothing is reserved on
   the server ahead.
@@ -205,7 +210,8 @@ synced and a shortening, a 2 MB file written 4 KB at a time, renaming over a fil
 directory, renaming a directory with one listed inside it, a directory refusing removal while it
 holds a file, a file removed while open read
 through what had it and gone from the server once closed, `chmod` setting the read-only attribute
-and a time set reaching the server and staying set here. The share's directory is watched from the
+and a time set reaching the server and staying set here, and changes and a listing the server does
+not allow failing with `EACCES`. The share's directory is watched from the
 renames on, as Files watches the folder it shows, so the listings its notifications set off run
 beside these changes. After that:
 

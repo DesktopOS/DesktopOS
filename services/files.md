@@ -493,6 +493,7 @@ POSIX's `st_mode` holds below the file's type; `Directory.setMode` sets one, and
 | Boot archive | Nothing | 0555 | `kAccessDenied` |
 | PosixFs | Nothing | Its directories 0555, devices and sockets 0666, made text 0444; `/etc`'s fixed files are the system volume's | `kNoCall` for a made name, `kAccessDenied` for a fixed one |
 | Namespace | Nothing | `/` and `/Volumes` 0555; a mount point is listed 0755, and its root is the volume's | `kAccessDenied` |
+| SMB shares | A file's read-only attribute | As FAT | As FAT; `kAccessDenied` where the server refuses ([smb.md](smb.md#files-on-a-share)) |
 
 A symbolic link is 0777, and `setMode` answers `kInvalid` for one, which `lchmod` reports as
 `EOPNOTSUPP`. The host writer ([mkdesktopfs.py](../tools/mkdesktopfs.py)) gives programs 0755,
@@ -523,6 +524,9 @@ The owner's three bits are checked, by the file system serving the name, so a pr
   checks a directory at each lookup. Removing a file depends on its directory, not on the file.
 - `setModified` and `setMode` are refused only by the mount and the channel, besides the search
   bit, since the owner may date and change the mode of what it may not write.
+- A server the files are on, an SMB share's or Linux's for its home directory, has rules of its
+  own, which no mode here shows. What it refuses is `kAccessDenied` too, and `EACCES`: the C library
+  answers `EROFS` only where `Directory.info` or `File.info` says nothing may be written.
 - The mount and the [view](#file-views) apply on top: a write needs all three. A mode is reported
   as stored on a read-only volume too, so a copy taken from one keeps the original's mode, and
   `access(W_OK)` answers `EROFS` where the mount or view refuses and `EACCES` where the mode does.

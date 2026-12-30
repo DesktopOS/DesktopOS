@@ -487,9 +487,10 @@ struct Volume::State {
   size_t openFile(Inode parent, const Entry &entry);
 
   // A directory's entries, read on first request, described by its parent's entry, or for the
-  // root by the format. `parent` is the directory it was opened from.
+  // root by the format. `parent` is the directory it was opened from. None if the format could not
+  // list it, with why in `status`.
   base::Async<Directory *> openDirectory(Inode inode, uint64_t modified, uint16_t mode,
-                                         bool readOnly, Inode parent);
+                                         bool readOnly, Inode parent, SystemCallError &status);
 
   // A channel to `directory`, through which nothing can be changed if `restricted`; see
   // Directory.restrict.
@@ -556,12 +557,12 @@ struct Volume::State {
 
   // Removes a claimed name from a directory. A regular file becomes an orphan the format keeps
   // until nothing uses it, which for a file nothing has open is at once; anything else is removed
-  // outright. False if the format refused.
+  // outright. Answers why if the format refused.
   //
   // The directory's entry goes as soon as the format has removed the name, before this suspends
   // again: opening the name by it would serve an inode that means nothing any more, or by then
   // another file.
-  base::Async<bool> unlink(Directory &directory, const Entry &entry);
+  base::Async<SystemCallError> unlink(Directory &directory, const Entry &entry);
 
   // What follows a regular file's name being removed with its storage kept (Format::orphan, or a
   // rename that replaced it): the cached copy, if one is open, goes on as an orphan. `cached` is
@@ -978,9 +979,10 @@ public:
 
     Entry made;
     auto mode = static_cast<uint16_t>(context.params().getMode() & kModeBits);
-    if (!co_await volume_.format->create(*volume_.reader, directory_.inode, name, directory, mode,
-                                         volume_.now(), made)) {
-      context.fail(SystemCallError::kBadFormat);
+    if (auto status = co_await volume_.format->create(*volume_.reader, directory_.inode, name,
+                                                      directory, mode, volume_.now(), made);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     volume_.startFlushing();
@@ -1067,9 +1069,10 @@ public:
     }
 
     Entry made;
-    if (!co_await volume_.format->createLink(*volume_.reader, directory_.inode, name, target,
-                                             volume_.now(), made)) {
-      context.fail(SystemCallError::kBadFormat);
+    if (auto status = co_await volume_.format->createLink(*volume_.reader, directory_.inode, name,
+                                                          target, volume_.now(), made);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     volume_.startFlushing();
@@ -1197,8 +1200,9 @@ public:
     // A format that cannot replace in the same step has the destination removed first.
     auto replacing = replaced && volume_.format->replaces();
     if (replaced && !replacing) {
-      if (!co_await volume_.unlink(*into, displaced)) {
-        context.fail(SystemCallError::kNotReady);
+      if (auto status = co_await volume_.unlink(*into, displaced);
+          status != SystemCallError::kSuccess) {
+        context.fail(status);
         co_return;
       }
     }
@@ -1214,15 +1218,15 @@ public:
 
     Entry renamed;
     Inode orphan = 0;
-    if (!co_await volume_.format->rename(*volume_.reader, directory_.inode, name, into->inode, to,
-                                         replacing, renamed, orphan)) {
+    if (auto status = co_await volume_.format->rename(*volume_.reader, directory_.inode, name,
+                                                      into->inode, to, replacing, renamed, orphan);
+        status != SystemCallError::kSuccess) {
       if (replaced && !replacing) {
         (void)co_await volume_.refresh(*into);
         into->changes.record(displaced.name, ::ChangeKind::REMOVED);
       }
 
-      context.fail((replacing && displaced.directory()) ? SystemCallError::kNotReady
-                                                        : SystemCallError::kBadFormat);
+      context.fail(status);
       co_return;
     }
 
@@ -1310,10 +1314,11 @@ public:
     auto stored = found->name;
 
     Entry updated;
-    if (!co_await volume_.format->setModified(*volume_.reader,
-                                              Place{directory_.inode, stored, found->inode},
-                                              context.params().getModified(), updated)) {
-      context.fail(SystemCallError::kBadFormat);
+    if (auto status = co_await volume_.format->setModified(
+            *volume_.reader, Place{directory_.inode, stored, found->inode},
+            context.params().getModified(), updated);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     volume_.startFlushing();
@@ -1384,9 +1389,10 @@ public:
     auto mode = static_cast<uint16_t>(context.params().getMode() & kModeBits);
 
     Entry updated;
-    if (!co_await volume_.format->setMode(
-            *volume_.reader, Place{directory_.inode, stored, found->inode}, mode, updated)) {
-      context.fail(SystemCallError::kBadFormat);
+    if (auto status = co_await volume_.format->setMode(
+            *volume_.reader, Place{directory_.inode, stored, found->inode}, mode, updated);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     volume_.startFlushing();
@@ -1450,8 +1456,9 @@ public:
     auto removed = *entry;
     auto stored = removed.name;
 
-    if (!co_await volume_.unlink(directory_, removed)) {
-      context.fail(SystemCallError::kNotReady);
+    if (auto status = co_await volume_.unlink(directory_, removed);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
       co_return;
     }
     volume_.startFlushing();
@@ -1545,10 +1552,11 @@ public:
       co_return;
     }
 
+    auto status = SystemCallError::kSuccess;
     auto *opened = co_await volume_.openDirectory(entry->inode, entry->modified, entry->mode,
-                                                  entry->readOnly, directory_.inode);
+                                                  entry->readOnly, directory_.inode, status);
     if (!opened) {
-      context.fail(SystemCallError::kBadFormat);
+      context.fail(status);
       co_return;
     }
 
@@ -1586,7 +1594,9 @@ public:
       auto modified = entry->modified;
       auto mode = entry->mode;
       auto readOnly = entry->readOnly;
-      auto *opened = co_await volume_.openDirectory(inode, modified, mode, readOnly, at->inode);
+      auto status = SystemCallError::kSuccess;
+      auto *opened =
+          co_await volume_.openDirectory(inode, modified, mode, readOnly, at->inode, status);
       if (!opened) {
         break;
       }
@@ -2394,19 +2404,20 @@ base::Async<Volume::State::Claim> Volume::State::claim(Directory &directory,
   co_return Claim(directory, name, co_await turn.taken.lock());
 }
 
-base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry) {
+base::Async<SystemCallError> Volume::State::unlink(Directory &directory, const Entry &entry) {
   auto drop = [&] {
     std::erase_if(directory.entries, [&](const Entry &held) { return held.name == entry.name; });
   };
 
   if (entry.kind != Kind::kFile) {
-    if (!co_await format->remove(*reader, directory.inode, entry.name)) {
-      co_return false;
+    if (auto status = co_await format->remove(*reader, directory.inode, entry.name);
+        status != SystemCallError::kSuccess) {
+      co_return status;
     }
 
     drop();
     forget(entry.inode);
-    co_return true;
+    co_return SystemCallError::kSuccess;
   }
 
   // A cached copy's grants and length changes wait while the name goes, since each names the file
@@ -2417,8 +2428,9 @@ base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry
   }
 
   Inode orphan = 0;
-  if (!co_await format->orphan(*reader, directory.inode, entry.name, orphan)) {
-    co_return false;
+  if (auto status = co_await format->orphan(*reader, directory.inode, entry.name, orphan);
+      status != SystemCallError::kSuccess) {
+    co_return status;
   }
 
   // Looked for again: a caller may have opened the name while the format worked, and then has the
@@ -2427,7 +2439,8 @@ base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry
   drop();
   orphaned(cached, orphan);
   held.reset();
-  co_return co_await freeOrphan(cached, entry.name, orphan);
+  (void)co_await freeOrphan(cached, entry.name, orphan);
+  co_return SystemCallError::kSuccess;
 }
 
 void Volume::State::orphaned(std::optional<size_t> cached, Inode orphan) {
@@ -2571,7 +2584,7 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
   // Cleared first, so a break while the format lists marks the directory again.
   directory.outdated = false;
   std::vector<Entry> entries;
-  if (!co_await format->list(*reader, directory.inode, entries)) {
+  if (co_await format->list(*reader, directory.inode, entries) != SystemCallError::kSuccess) {
     co_return false;
   }
 
@@ -2825,7 +2838,8 @@ base::Async<bool> Volume::State::changeEntries(Directory &directory, const std::
 
 base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode, uint64_t modified,
                                                                      uint16_t mode, bool readOnly,
-                                                                     Inode parent) {
+                                                                     Inode parent,
+                                                                     SystemCallError &status) {
   for (auto &directory : directories) {
     if (!directory->stale && (directory->inode == inode)) {
       co_return directory.get();
@@ -2838,7 +2852,8 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
   directory->mode = mode;
   directory->readOnly = readOnly;
   directory->parent = parent;
-  if (!co_await format->list(*reader, inode, directory->entries)) {
+  status = co_await format->list(*reader, inode, directory->entries);
+  if (status != SystemCallError::kSuccess) {
     co_return nullptr;
   }
   directory->listed = base::MonotonicClock::now();
@@ -3786,7 +3801,8 @@ base::Async<bool> Volume::State::date(File &file) {
   }
 
   Entry updated;
-  if (!co_await format->setModified(*reader, placeOf(file), time, updated)) {
+  if (co_await format->setModified(*reader, placeOf(file), time, updated) !=
+      SystemCallError::kSuccess) {
     co_return false;
   }
 
@@ -4500,8 +4516,9 @@ base::Async<SystemCallError> Volume::State::resizeLocked(size_t index, uint64_t 
   }
 
   Entry updated;
-  if (!co_await format->truncate(*reader, placeOf(file), size, now(), updated)) {
-    co_return SystemCallError::kNoMemory;
+  if (auto status = co_await format->truncate(*reader, placeOf(file), size, now(), updated);
+      status != SystemCallError::kSuccess) {
+    co_return status;
   }
 
   record(file, updated);
@@ -4681,8 +4698,9 @@ base::Async<bool> Volume::open() {
 
   // The root has no entry to describe it, so no time; its mode the format read while probing. See
   // Directory.info in services/filesystem.capnp.
+  auto status = SystemCallError::kSuccess;
   if (!co_await state_->openDirectory(state_->format->root(), 0, state_->format->rootMode(), false,
-                                      0)) {
+                                      0, status)) {
     co_return false;
   }
 
@@ -4868,9 +4886,10 @@ base::Async<SystemCallError> Volume::receive(Incoming &from, std::string &snapsh
       snapshot);
 
   // Served again from its root, as the format now has it.
+  auto opened = SystemCallError::kSuccess;
   if (started && state_->active &&
       !co_await state_->openDirectory(state_->format->root(), 0, state_->format->rootMode(), false,
-                                      0)) {
+                                      0, opened)) {
     desktop::base::logError("The root of %s could not be read once it received a stream.",
                             state_->format->label().c_str());
   }

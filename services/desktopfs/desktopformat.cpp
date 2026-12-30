@@ -2359,27 +2359,28 @@ base::Async<bool> DesktopFormat::fetch(Reader &reader, Inode file, uint64_t offs
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
+base::Async<SystemCallError> DesktopFormat::list(Reader &reader, Inode directory,
+                                                 std::vector<Entry> &into) {
   // Through records() rather than rereading blocks, so a listing and create()'s conflict check
   // agree. Under naming_, so the directory is not changed part way through the read.
   std::vector<desktopfs::Record> held;
   {
     auto naming = co_await naming_->lock();
     if (!co_await records(reader, directory, held)) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
   }
 
   for (const auto &record : held) {
     Entry entry;
     if (!co_await describe(reader, record.object, record.name, entry)) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
 
     into.push_back(std::move(entry));
   }
 
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> DesktopFormat::readLink(Reader &reader, Inode link, std::string &into) {
@@ -2637,28 +2638,29 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uint64_t size,
-                                          uint64_t modified, Entry &into) {
+base::Async<SystemCallError> DesktopFormat::truncate(Reader &reader, const Place &file,
+                                                     uint64_t size, uint64_t modified,
+                                                     Entry &into) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   Inode number = 0;
   auto *object = co_await objectOf(reader, file, number);
   if (!object || (object->header.type == desktopfs::kTypeDirectory)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   Busy busy(*this, *object);
   if (!co_await load(reader, *object)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // The runs of the new last block and of every block past it, whose blocks shortening frees.
   auto wanted = (size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
   if (!co_await ensure(reader, *object, wanted ? wanted - 1 : 0,
                        std::max(object->blocks.size(), treeOf(*object).count))) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A shorter file's new last block has its slack cleared, the part of this that is not arithmetic.
@@ -2679,26 +2681,26 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
     // Before claiming a buffer, since a commit made while obtaining it claims one too.
     auto where = co_await obtain(reader, object, false);
     if (!where) {
-      co_return false;
+      co_return SystemCallError::kNoMemory;
     }
 
     auto scratch = co_await reader.claim();
     if (!scratch) {
       untake(where);
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
 
     auto from = blockOf(*object, wanted - 1);
     auto source = co_await reader.read(deviceBlock(from.block), perBlock_);
     if (!source) {
       untake(where);
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
 
     memcpy(scratch.data(), source.data(), desktopfs::kBlockSize);
     if (!decipher(from.key, from.block, scratch.data())) {
       untake(where);
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
     memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
     auto check = checkOf(scratch.data());
@@ -2707,7 +2709,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
 
     if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
       untake(where);
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
 
     cleared = {where, check, 0, 0, key};
@@ -2740,7 +2742,8 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uin
   object->header.modified = modified * desktopfs::kNanoseconds;
   object->rewritten = true;
   changed(*object);
-  co_return co_await describe(reader, number, file.name, into);
+  co_return co_await describe(reader, number, file.name, into) ? SystemCallError::kSuccess
+                                                               : SystemCallError::kUnexpected;
 }
 
 base::Async<bool> DesktopFormat::punch(Reader &reader, const Place &file, uint64_t offset,
@@ -2786,16 +2789,16 @@ base::Async<bool> DesktopFormat::punch(Reader &reader, const Place &file, uint64
   co_return co_await describe(reader, number, file.name, into);
 }
 
-base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target, uint64_t modified,
-                                             Entry &into) {
+base::Async<SystemCallError> DesktopFormat::setModified(Reader &reader, const Place &target,
+                                                        uint64_t modified, Entry &into) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   Inode number = 0;
   auto *object = co_await objectOf(reader, target, number);
   if (!object) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A file's time goes in the record of its data; another's in no record.
@@ -2804,19 +2807,20 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target
   if (object->header.type != desktopfs::kTypeFile) {
     breakJournal();
   }
-  co_return co_await describe(reader, number, target.name, into);
+  co_return co_await describe(reader, number, target.name, into) ? SystemCallError::kSuccess
+                                                                 : SystemCallError::kUnexpected;
 }
 
-base::Async<bool> DesktopFormat::setMode(Reader &reader, const Place &target, uint16_t mode,
-                                         Entry &into) {
+base::Async<SystemCallError> DesktopFormat::setMode(Reader &reader, const Place &target,
+                                                    uint16_t mode, Entry &into) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   Inode number = 0;
   auto *object = co_await objectOf(reader, target, number);
   if (!object || (object->header.type == desktopfs::kTypeSymlink)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   object->header.setMode(mode);
@@ -2824,47 +2828,52 @@ base::Async<bool> DesktopFormat::setMode(Reader &reader, const Place &target, ui
   if (object->header.type != desktopfs::kTypeFile) {
     breakJournal();
   }
-  co_return co_await describe(reader, number, target.name, into);
+  co_return co_await describe(reader, number, target.name, into) ? SystemCallError::kSuccess
+                                                                 : SystemCallError::kUnexpected;
 }
 
-base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
-                                        bool isDirectory, uint16_t mode, uint64_t modified,
-                                        Entry &into) {
+base::Async<SystemCallError> DesktopFormat::create(Reader &reader, Inode directory,
+                                                   const std::string &name, bool isDirectory,
+                                                   uint16_t mode, uint64_t modified, Entry &into) {
   co_return co_await make(reader, directory, name,
                           isDirectory ? desktopfs::kTypeDirectory : desktopfs::kTypeFile, mode, {},
                           modified, into);
 }
 
-base::Async<bool> DesktopFormat::createLink(Reader &reader, Inode directory,
-                                            const std::string &name, const std::string &target,
-                                            uint64_t modified, Entry &into) {
+base::Async<SystemCallError> DesktopFormat::createLink(Reader &reader, Inode directory,
+                                                       const std::string &name,
+                                                       const std::string &target, uint64_t modified,
+                                                       Entry &into) {
   // One block, which readLink() relies on. The library's limit is below it.
   if (target.empty() || (target.size() > desktopfs::kBlockSize)) {
-    co_return false;
+    co_return SystemCallError::kInvalid;
   }
 
   co_return co_await make(reader, directory, name, desktopfs::kTypeSymlink, kLinkMode, target,
                           modified, into);
 }
 
-base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std::string &name,
-                                      uint16_t type, uint16_t mode, const std::string &target,
-                                      uint64_t modified, Entry &into) {
+base::Async<SystemCallError> DesktopFormat::make(Reader &reader, Inode directory,
+                                                 const std::string &name, uint16_t type,
+                                                 uint16_t mode, const std::string &target,
+                                                 uint64_t modified, Entry &into) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   if (name.empty() || (name.size() > desktopfs::kMaximumNameLength)) {
-    co_return false;
+    co_return SystemCallError::kBadFormat;
   }
 
   // A directory's records are read, changed and written back with awaits between; see naming_.
   auto naming = co_await naming_->lock();
 
   desktopfs::Record existing;
-  if (!co_await listingOf(reader, directory) ||
-      co_await findRecord(reader, directory, name, existing)) {
-    co_return false;
+  if (!co_await listingOf(reader, directory)) {
+    co_return SystemCallError::kUnexpected;
+  }
+  if (co_await findRecord(reader, directory, name, existing)) {
+    co_return SystemCallError::kExists;
   }
 
   auto number = takeObject();
@@ -2890,7 +2899,7 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
   // removed again, with whatever it took, so its number and blocks are not lost for good.
   if ((type == desktopfs::kTypeDirectory) && !co_await setRecords(reader, number, {})) {
     forgetObject(number, *object);
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // A link's target is its contents, written now, since no File channel will ever write them.
@@ -2899,7 +2908,7 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
     memcpy(contents.front().data(), target.data(), target.size());
     if (!co_await setContents(reader, *object, contents, target.size(), false)) {
       forgetObject(number, *object);
-      co_return false;
+      co_return SystemCallError::kNoMemory;
     }
   }
 
@@ -2913,7 +2922,7 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
 
   if (!co_await changeRecords(reader, directory, nullptr, &record, false)) {
     forgetObject(number, *object);
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // Set with the directory's change, which nothing awaits between, so the commit that publishes
@@ -2935,12 +2944,14 @@ base::Async<bool> DesktopFormat::make(Reader &reader, Inode directory, const std
     breakJournal();
   }
 
-  co_return co_await describe(reader, number, name, into);
+  co_return co_await describe(reader, number, name, into) ? SystemCallError::kSuccess
+                                                          : SystemCallError::kUnexpected;
 }
 
-base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const std::string &name) {
+base::Async<SystemCallError> DesktopFormat::remove(Reader &reader, Inode directory,
+                                                   const std::string &name) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A directory's records are read, changed and written back with awaits between; see naming_.
@@ -2948,25 +2959,28 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
 
   desktopfs::Record found;
   if (!co_await findRecord(reader, directory, name, found)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
 
   auto number = found.object;
   auto *object = co_await objectAt(reader, number);
   if (!object) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A non-empty directory is refused rather than emptied, since its contents are for their owners
   // to remove.
   if (object->header.type == desktopfs::kTypeDirectory) {
     auto *inside = co_await listingOf(reader, number);
-    if (!inside || !inside->slots.empty()) {
-      co_return false;
+    if (!inside) {
+      co_return SystemCallError::kUnexpected;
+    }
+    if (!inside->slots.empty()) {
+      co_return SystemCallError::kNotReady;
     }
     object = co_await objectAt(reader, number);
     if (!object) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
   }
 
@@ -2974,7 +2988,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // until then.
   Busy busy(*this, *object);
   if (!co_await load(reader, *object) || !co_await ensureAll(reader, *object)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // The directory record is removed first, since it is the last step that can fail. Clearing the
@@ -2983,19 +2997,19 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // Nothing awaited between the two: the object keeps its number while a name holds it, so the
   // pointer is still its.
   if (!co_await changeRecords(reader, directory, &found.name, nullptr, true)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
   forgetObject(number, *object);
 
   // Only a file's name goes in a record: the library removes files with orphan().
   breakJournal();
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
-base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const std::string &name,
-                                        Inode &into) {
+base::Async<SystemCallError> DesktopFormat::orphan(Reader &reader, Inode directory,
+                                                   const std::string &name, Inode &into) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A directory's records are read, changed and written back with awaits between; see naming_.
@@ -3003,24 +3017,24 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
 
   desktopfs::Record found;
   if (!co_await findRecord(reader, directory, name, found)) {
-    co_return false;
+    co_return SystemCallError::kNotFound;
   }
 
   auto number = found.object;
   auto *object = co_await objectAt(reader, number);
   if (!object || (object->header.type != desktopfs::kTypeFile)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // Loaded now, and all of it held, since no tree will be published for it again: from here on its
   // block list is the only description of its data.
   Busy busy(*this, *object);
   if (!co_await load(reader, *object) || !co_await ensureAll(reader, *object)) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   if (!co_await changeRecords(reader, directory, &found.name, nullptr, true)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // Set with the directory's change, which nothing awaits between, so a commit publishes either
@@ -3034,7 +3048,7 @@ base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const s
            .name = found.name});
   remember(*object);
   into = number;
-  co_return true;
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> DesktopFormat::release(Reader &reader, Inode orphan) {
@@ -3207,15 +3221,16 @@ void DesktopFormat::forgetObject(Inode number, Object &object) {
   giveObject(number);
 }
 
-base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const std::string &name,
-                                        Inode into, const std::string &to, bool replace,
-                                        Entry &renamed, Inode &displaced) {
+base::Async<SystemCallError> DesktopFormat::rename(Reader &reader, Inode directory,
+                                                   const std::string &name, Inode into,
+                                                   const std::string &to, bool replace,
+                                                   Entry &renamed, Inode &displaced) {
   if (halted_) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   if (to.empty() || (to.size() > desktopfs::kMaximumNameLength)) {
-    co_return false;
+    co_return SystemCallError::kBadFormat;
   }
 
   // Directory records are read, changed and written back with awaits between; see naming_.
@@ -3226,14 +3241,17 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   std::vector<desktopfs::Record> destination;
   if (!co_await records(reader, directory, source) ||
       (moving && !co_await records(reader, into, destination))) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   auto &target = moving ? destination : source;
   auto at = indexOf(source, name);
   auto existing = indexOf(target, to);
-  if ((at == source.size()) || (!moving && (existing == at))) {
-    co_return false;
+  if (at == source.size()) {
+    co_return SystemCallError::kNotFound;
+  }
+  if (!moving && (existing == at)) {
+    co_return SystemCallError::kExists;
   }
 
   auto number = source[at].object;
@@ -3245,7 +3263,7 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   std::optional<Busy> replacing;
   if (existing != target.size()) {
     if (!replace) {
-      co_return false;
+      co_return SystemCallError::kExists;
     }
 
     replacedNumber = target[existing].object;
@@ -3256,13 +3274,16 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
       return object.header.type == desktopfs::kTypeDirectory;
     };
     if (!replaced || !renaming || (directories(*replaced) != directories(*renaming))) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
 
     if (replaced->header.type == desktopfs::kTypeDirectory) {
       std::vector<desktopfs::Record> inside;
-      if (!co_await records(reader, replacedNumber, inside) || !inside.empty()) {
-        co_return false;
+      if (!co_await records(reader, replacedNumber, inside)) {
+        co_return SystemCallError::kUnexpected;
+      }
+      if (!inside.empty()) {
+        co_return SystemCallError::kNotReady;
       }
     }
 
@@ -3270,7 +3291,7 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
     // remove() frees it. Both need the block list and tree, which loading reads, all of it held.
     replacing.emplace(*this, *replaced);
     if (!co_await load(reader, *replaced) || !co_await ensureAll(reader, *replaced)) {
-      co_return false;
+      co_return SystemCallError::kUnexpected;
     }
   }
 
@@ -3295,20 +3316,20 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   auto *receiving = moving ? co_await objectAt(reader, into) : from;
   if (!from || !receiving || !co_await load(reader, *from) ||
       (moving && !co_await load(reader, *receiving))) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // The object moved, whose header names the directory it is in. naming_ keeps its name, and so the
   // object, in place while this waits.
   auto *moved = moving ? co_await objectAt(reader, number) : nullptr;
   if (moving && !moved) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   std::vector<std::vector<uint8_t>> fromBlocks;
   std::vector<std::vector<uint8_t>> intoBlocks;
   if (!packRecords(source, fromBlocks) || (moving && !packRecords(destination, intoBlocks))) {
-    co_return false;
+    co_return SystemCallError::kUnexpected;
   }
 
   // A directory losing a name may use the margin a removal does (see takeData), as may one whose
@@ -3316,14 +3337,14 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   std::vector<desktopfs::Pointer> fromWritten;
   std::vector<desktopfs::Pointer> intoWritten;
   if (!co_await writeContents(reader, *from, fromBlocks, moving || replaced, fromWritten)) {
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
   if (moving &&
       !co_await writeContents(reader, *receiving, intoBlocks, replaced != nullptr, intoWritten)) {
     for (const auto &pointer : fromWritten) {
       untake(placeOf(pointer));
     }
-    co_return false;
+    co_return SystemCallError::kNoMemory;
   }
 
   // From here to the end of the replaced object's change nothing awaits, so a commit takes either
@@ -3361,7 +3382,8 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
     breakJournal();
   }
 
-  co_return co_await describe(reader, number, to, renamed);
+  co_return co_await describe(reader, number, to, renamed) ? SystemCallError::kSuccess
+                                                           : SystemCallError::kUnexpected;
 }
 
 // The seal, the last check before a mount serves anything: a volume that does not match what it
@@ -5344,9 +5366,9 @@ base::Async<bool> DesktopFormat::applyNames(Reader &reader, const desktopfs::Log
     }
     Entry renamed;
     Inode displaced = 0;
-    co_return co_await rename(reader, record.directory, record.name, record.into, record.to,
-                              (record.flags & desktopfs::kLogReplace) != 0, renamed, displaced) &&
-        (renamed.inode == number);
+    auto status = co_await rename(reader, record.directory, record.name, record.into, record.to,
+                                  (record.flags & desktopfs::kLogReplace) != 0, renamed, displaced);
+    co_return (status == SystemCallError::kSuccess) && (renamed.inode == number);
   }
 
   case desktopfs::kLogExchange: {
