@@ -41,10 +41,11 @@ shows no separators.
 
 A launcher asks to be as tall as all its rows, growing and shrinking as typing changes them. Where
 the compositor gives it less room than that, below a window's caption icon or above the bottom of
-the screen, it shows the rows that fit, the last of them cut off where the room ends, and a scroll
-bar beside them: a thumb in a channel, which can be dragged, or pressed beside to bring it to the
-pointer. The wheel scrolls them too, and the rows scroll to keep the selected one in view, the
-selection moving with them when they are scrolled away from it.
+the screen, it shows the rows that fit, those at its ends cut off there, and a scroll bar beside
+them: a thumb in a channel, which can be dragged, or pressed beside to bring it to the pointer. The
+wheel or a touchpad scrolls them by the distance moved, as it does a
+[scroll region](README.md#interaction). The rows scroll to keep the selected one whole in view, and
+the selection moves with them when they are scrolled away from it.
 
 An action that cannot run now (`Item::enabled`) is shown grayed; choosing it does nothing, and it
 stays open. One that turns something on and off (`Item::checked`) shows a box in place of its
@@ -91,7 +92,7 @@ history's remembered commands are not offered either.
 | Piece | Header | What it is |
 |---|---|---|
 | Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys, and `place`, which makes a tree with submenus from a list naming each entry's menu. Pure policy, tested on the build machine (`launcher model`) |
-| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow, and for a taller row, a note below the name; `SeparatorControl`; `ScrollBarControl`, the flat scroll bar; and `BackControl`, the back button |
+| Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture, icon, box or radio button, the name, a detail and a menu's arrow, and for a taller row, a note below the name; `SeparatorControl`; `ListControl`, which places the rows in view and takes the wheel; `ScrollBarControl`, the flat scroll bar; and `BackControl`, the back button |
 | Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the height to ask for and the scrolling within what was given, the keys taken before the field sees them, and history's file |
 | Application menu | [menu.h](../../user-include/ui/launcher/menu.h) | A panel shown as a window's menu; see below |
 

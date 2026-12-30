@@ -90,16 +90,15 @@ public:
 
 private:
   void apply(const Outcome &outcome, bool chose);
-  bool wheel(float distance);
-  // Scrolls to start at row `first`, or as near as there is room for, keeping the selection shown.
-  bool scrollTo(size_t first);
+  // Scrolls to `offset`, or as near as there are rows for, keeping the selection shown.
+  bool scrollTo(float offset);
+  // Scrolls the least that shows the selected row whole.
+  void reveal();
   float rowHeight(size_t index) const;
+  // How far down the rows one starts, or, past the last, how tall they all are.
+  float topOf(size_t index) const;
   // The rows' room in the surface last granted, or none.
   float room() const;
-  // The latest row a list showing every row from it fills the room with, and the last row shown
-  // whole from `first`.
-  size_t lastFirst() const;
-  size_t lastWhole(size_t first) const;
   void loadHistory();
   void saveHistory();
 
@@ -108,10 +107,8 @@ private:
   Launcher model_;
   State<std::string> query_{""};
 
-  // The first row shown, the height of every row, and the surface's height content() was last
-  // given.
-  size_t first_ = 0;
-  float rows_ = 0;
+  // How far down the rows what shows starts, and the surface's height content() was last given.
+  float offset_ = 0;
   float growth_ = 0;
   float granted_ = 0;
   bool historyRead_ = false;

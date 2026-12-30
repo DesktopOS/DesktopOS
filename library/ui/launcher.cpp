@@ -1,9 +1,9 @@
 #include <algorithm>
 #include <base/log.h>
-#include <cmath>
 #include <ctime>
 #include <keyboard.capnp.h>
 #include <limits>
+#include <optional>
 #include <settings/state.h>
 #include <sys/stat.h>
 #include <ui/input.h>
@@ -32,7 +32,7 @@ void Panel::reset() {
   loadHistory();
   model_.reset(seconds());
   query_.set("");
-  first_ = 0;
+  offset_ = 0;
 }
 
 void Panel::reset(std::string_view identity) {
@@ -46,27 +46,17 @@ Element Panel::content(float granted) {
   granted_ = granted;
   auto now = seconds();
   if (model_.type(query_.get(), now)) {
-    first_ = 0;
+    offset_ = 0;
   }
   const auto &rows = model_.rows();
   auto selected = model_.selected();
-  rows_ = 0;
-  for (size_t index = 0; index < rows.size(); ++index) {
-    rows_ += rowHeight(index);
-  }
   auto room = this->room();
-  auto scrolls = rows_ > room;
-  if (!scrolls) {
-    first_ = 0;
-  } else {
-    if (selected < first_) {
-      first_ = selected;
-    }
-    while (first_ < selected && lastWhole(first_) < selected) {
-      ++first_;
-    }
-    first_ = std::min(first_, lastFirst());
+  auto total = topOf(rows.size());
+  auto scrolls = total > room;
+  if (scrolls) {
+    reveal();
   }
+  offset_ = scrolls ? std::clamp(offset_, 0.0f, total - room) : 0;
 
   auto path = model_.path();
   auto hint = options_.hint;
@@ -91,17 +81,23 @@ Element Panel::content(float granted) {
   std::vector<Element> children;
   auto wheel = [this, token = lifetime_.token()](float distance) {
     auto live = token.lock();
-    return live && *live && this->wheel(distance);
+    return live && *live && scrollTo(offset_ + distance);
   };
-  // Every row from the first that starts in the room, the last of them cut off where the room
-  // ends.
-  float top = 0;
-  for (size_t index = first_; index < rows.size() && top < room; ++index) {
-    top += rowHeight(index);
+  // Every row with any of it in the room, and how much of the first is above it.
+  float hidden = 0;
+  for (auto [index, top] = std::pair(size_t(0), -offset_); index < rows.size() && top < room;
+       ++index) {
+    auto from = std::exchange(top, top + rowHeight(index));
+    if (top <= 0) {
+      continue;
+    }
+    if (children.empty()) {
+      hidden = -from;
+    }
     const auto &row = rows[index];
     auto key = "row-" + std::to_string(index);
     if (row.kind == Row::Kind::kSeparator) {
-      children.push_back(launcher::separator(std::move(key), wheel));
+      children.push_back(launcher::separator(std::move(key)));
       continue;
     }
     Look look;
@@ -119,42 +115,25 @@ Element Panel::content(float granted) {
     }
     children.push_back(launcher::row(
         std::move(key), std::move(look),
-        {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }}, wheel,
+        {lifetime_.token(), [this, index] { apply(model_.choose(index, seconds()), true); }},
         kRowHeight + growth_));
   }
   if (rows.empty()) {
+    total = kRowHeight + growth_;
     auto empty = label("empty", "Nothing here", LabelStyle::Secondary);
-    empty.height = kRowHeight + growth_;
+    empty.height = total;
     children.push_back(std::move(empty));
   }
 
-  // The rows touching one another, as a list's are, beside their scroll bar when they do not fit.
-  auto list = column("rows", std::move(children), {.gap = 0});
+  // The rows, beside their scroll bar when they do not fit.
+  auto list = launcher::list("rows", std::move(children), scrolls ? room : total, hidden, wheel);
   if (scrolls) {
-    float offset = 0;
-    for (size_t index = 0; index < first_; ++index) {
-      offset += rowHeight(index);
-    }
     auto to = [this, token = lifetime_.token()](float wanted) {
-      auto live = token.lock();
-      if (!live || !*live) {
-        return;
+      if (auto live = token.lock(); live && *live) {
+        scrollTo(wanted);
       }
-      // The row whose top is nearest.
-      float at = 0, best = std::numeric_limits<float>::infinity();
-      size_t nearest = 0;
-      for (size_t index = 0; index < model_.rows().size(); ++index) {
-        if (std::fabs(at - wanted) < best) {
-          best = std::fabs(at - wanted);
-          nearest = index;
-        }
-        at += rowHeight(index);
-      }
-      scrollTo(nearest);
     };
-    list.width = fill();
-    list.height = room;
-    auto bar = launcher::scrollBar("scroll", {.content = rows_, .shown = room, .offset = offset},
+    auto bar = launcher::scrollBar("scroll", {.content = total, .shown = room, .offset = offset_},
                                    std::move(to), wheel);
     list = ui::row("list", {std::move(list), std::move(bar)}, {.gap = kBarGap});
     list.height = room;
@@ -164,17 +143,22 @@ Element Panel::content(float granted) {
 
 float Panel::height() const {
   const auto &rows = model_.rows();
-  float total = rows.empty() ? kRowHeight + growth_ : 0;
-  for (size_t index = 0; index < rows.size(); ++index) {
-    total += rowHeight(index);
-  }
-  return 2 * options_.padding + kFieldHeight + growth_ + kGap + total;
+  return 2 * options_.padding + kFieldHeight + growth_ + kGap +
+         (rows.empty() ? kRowHeight + growth_ : topOf(rows.size()));
 }
 
 float Panel::rowHeight(size_t index) const {
   const auto &rows = model_.rows();
   return index < rows.size() && rows[index].kind == Row::Kind::kSeparator ? kSeparatorHeight
                                                                           : kRowHeight + growth_;
+}
+
+float Panel::topOf(size_t index) const {
+  float top = 0;
+  for (size_t before = 0; before < index; ++before) {
+    top += rowHeight(before);
+  }
+  return top;
 }
 
 float Panel::room() const {
@@ -185,69 +169,37 @@ float Panel::room() const {
                   granted_ - 2 * options_.padding - kFieldHeight - growth_ - kGap);
 }
 
-size_t Panel::lastFirst() const {
-  auto room = this->room();
-  auto first = model_.rows().size();
-  float filled = 0;
-  while (first > 0 && filled + rowHeight(first - 1) <= room) {
-    filled += rowHeight(--first);
-  }
-  return first;
-}
-
-size_t Panel::lastWhole(size_t first) const {
-  auto room = this->room();
-  auto count = model_.rows().size();
-  auto last = first;
-  float bottom = 0;
-  for (auto index = first; index < count; ++index) {
-    bottom += rowHeight(index);
-    if (bottom > room) {
-      break;
-    }
-    last = index;
-  }
-  return last;
-}
-
-bool Panel::scrollTo(size_t first) {
-  const auto &rows = model_.rows();
-  if (rows_ <= room()) {
-    return false;
-  }
-  first = std::min(first, lastFirst());
-  if (first == first_) {
-    return false;
-  }
-  first_ = first;
-  // The selection stays shown, so scrolling past it moves it.
+void Panel::reveal() {
   auto selected = model_.selected();
-  auto last = lastWhole(first_);
-  auto selectable = [&](size_t index) { return rows[index].kind != Row::Kind::kSeparator; };
-  if (selected < first_) {
-    auto at = first_;
-    while (at < last && !selectable(at)) {
-      ++at;
+  auto top = topOf(selected);
+  offset_ = std::min(std::max(offset_, top + rowHeight(selected) - room()), top);
+}
+
+bool Panel::scrollTo(float offset) {
+  const auto &rows = model_.rows();
+  auto room = this->room();
+  offset = std::clamp(offset, 0.0f, std::max(0.0f, topOf(rows.size()) - room));
+  if (offset == offset_) {
+    return false;
+  }
+  offset_ = offset;
+  // The selection stays whole in view, so scrolling past it moves it to the nearest row that is.
+  std::optional<size_t> first, last;
+  float top = 0;
+  for (size_t index = 0; index < rows.size(); ++index) {
+    auto from = std::exchange(top, top + rowHeight(index));
+    if (from >= offset_ && top <= offset_ + room && rows[index].kind != Row::Kind::kSeparator) {
+      first = first.value_or(index);
+      last = index;
     }
-    model_.selectIndex(at);
-  } else if (selected > last) {
-    auto at = last;
-    while (at > first_ && !selectable(at)) {
-      --at;
-    }
-    model_.selectIndex(at);
+  }
+  if (first) {
+    model_.selectIndex(std::clamp(model_.selected(), *first, *last));
   }
   if (hooks_.invalidate) {
     hooks_.invalidate();
   }
   return true;
-}
-
-bool Panel::wheel(float distance) {
-  auto by = static_cast<int64_t>(std::lround(distance / (kRowHeight + growth_)));
-  by = by ? by : (distance > 0 ? 1 : -1);
-  auto next = std::max<int64_t>(0, static_cast<int64_t>(first_) + by);
-  return scrollTo(static_cast<size_t>(next));
 }
 
 // Carries out what the model asked for after a key or a click. The hooks may close the surface, so
@@ -257,7 +209,7 @@ void Panel::apply(const Outcome &outcome, bool chose) {
   auto command = outcome.command;
   if (outcome.query) {
     query_.set(*outcome.query);
-    first_ = 0;
+    offset_ = 0;
   }
   if (chose) {
     saveHistory();

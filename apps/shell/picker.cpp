@@ -127,42 +127,6 @@ private:
   std::function<bool()> pointed_;
 };
 
-// The grid's lines in view, the first of them starting `above` units over its top. It takes the
-// wheel for everything in it, headings and the blank ends of lines among them, so scrolling goes on
-// whatever comes under the pointer.
-class LinesControl : public ui::Control {
-public:
-  LinesControl(float above, std::function<bool(float)> wheel)
-      : above_(above), wheel_(std::move(wheel)) {}
-
-  ui::Role role() const override { return ui::Role::Column; }
-  bool enabled(const ui::Element &element) const override { return element.enabled; }
-  bool focusable() const override { return false; }
-  bool hits(const ui::Tree &, const ui::Node &, float, float) const override { return false; }
-  bool accepts(const ui::Element &) const override { return true; }
-  void arrange(ui::Tree &tree, ui::Node &node) const override {
-    auto y = node.bounds.y - above_;
-    for (auto &child : node.children) {
-      auto height = tree.preferred(child, node.bounds.width).height;
-      tree.place(child, {node.bounds.x, y, node.bounds.width, height}, node.clip);
-      y += height;
-    }
-  }
-  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
-    return wheel_(distance);
-  }
-  void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
-             const ui::Shown &) const override {
-    for (const auto &child : node.children) {
-      p.node(tree, child);
-    }
-  }
-
-private:
-  float above_;
-  std::function<bool(float)> wheel_;
-};
-
 ui::Element button(std::string key, std::string name, float size, ui::Action action,
                    std::shared_ptr<const EmojiControl> control) {
   ui::Element element;
@@ -339,15 +303,8 @@ ui::Element Panel::grid() {
     empty.height = kHeading + growth_;
     children.push_back(std::move(empty));
   }
-  ui::Element list;
-  list.key = "lines";
-  list.children = std::move(children);
-  list.width = ui::fill();
-  list.height = room;
-  list.control = std::make_shared<const LinesControl>(above, wheel);
-
   std::vector<ui::Element> beside;
-  beside.push_back(std::move(list));
+  beside.push_back(ui::launcher::list("lines", std::move(children), room, above, wheel));
   if (auto content = topOf(lines.size()); content > room) {
     auto to = [this, token = lifetime_.token()](float wanted) {
       if (auto live = token.lock(); live && *live) {

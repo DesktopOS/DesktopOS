@@ -10,13 +10,15 @@
 #include <ui/control.h>
 #include <ui/controls.h>
 #include <ui/paint.h>
+#include <utility>
+#include <vector>
 
 // How a launcher draws its list: each row a picture, the name, where a search result lives or the
 // keys that choose it, and an arrow on a menu, over the selection color when it is selected, and
-// grayed when it cannot be chosen; a separator between groups; a scroll bar beside them when they
-// do not all fit; and the back button beside the search field inside a menu. Neither rows nor the
-// button take keyboard focus, which stays in the search field; a click chooses a row and the wheel
-// scrolls the list. See library/ui/launcher.md.
+// grayed when it cannot be chosen; a separator between groups; the list they are in, which the
+// wheel scrolls, and a scroll bar beside it when they do not all fit; and the back button beside
+// the search field inside a menu. Neither rows nor the button take keyboard focus, which stays in
+// the search field; a click chooses a row. See library/ui/launcher.md.
 namespace desktop::ui::launcher {
 
 // The picture at the start of a row.
@@ -64,8 +66,7 @@ inline constexpr float kSeparatorHeight = 9;
 
 class RowControl : public ui::Control {
 public:
-  RowControl(Look look, std::function<bool(float)> wheel)
-      : look_(std::move(look)), wheel_(std::move(wheel)) {}
+  explicit RowControl(Look look) : look_(std::move(look)) {}
 
   ui::Role role() const override { return ui::Role::Button; }
   bool focusable() const override { return false; }
@@ -91,13 +92,6 @@ public:
   ui::Size measure(const ui::Tree &tree, const ui::Node &, ui::Constraints) const override {
     return {0, look_.note.empty() ? kRowHeight + tree.textGrowth()
                                   : kNotedRowHeight + 2 * tree.textGrowth()};
-  }
-
-  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
-    if (!wheel_) {
-      return {};
-    }
-    return wheel_(distance);
   }
 
   void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
@@ -213,15 +207,12 @@ private:
   }
 
   Look look_;
-  std::function<bool(float)> wheel_;
 };
 
 // A line between groups of rows: one unit of `latched`, which is the HUD's rule, across the row's
 // text.
 class SeparatorControl : public ui::Control {
 public:
-  explicit SeparatorControl(std::function<bool(float)> wheel) : wheel_(std::move(wheel)) {}
-
   // A label to its column, which turns away a menu's separators, and a separator to an
   // accessibility provider.
   ui::Role role() const override { return ui::Role::Label; }
@@ -234,12 +225,6 @@ public:
   ui::Size measure(const ui::Tree &, const ui::Node &, ui::Constraints) const override {
     return {0, kSeparatorHeight};
   }
-  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
-    if (!wheel_) {
-      return {};
-    }
-    return wheel_(distance);
-  }
   void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
              const ui::Shown &) const override {
     auto b = node.bounds;
@@ -251,6 +236,42 @@ public:
 
 private:
   static constexpr float kInset = 10;
+};
+
+// The rows in view, one below another, the first of them starting `above` units over the list's top
+// and the last cut off where the list ends. It takes the wheel for everything in it, whatever that
+// is, so scrolling goes on as rows of any kind pass under the pointer: `wheel` is given the
+// distance and says whether it scrolled.
+class ListControl : public ui::Control {
+public:
+  ListControl(float above, std::function<bool(float)> wheel)
+      : above_(above), wheel_(std::move(wheel)) {}
+
+  ui::Role role() const override { return ui::Role::Column; }
+  bool enabled(const ui::Element &element) const override { return element.enabled; }
+  bool focusable() const override { return false; }
+  bool hits(const ui::Tree &, const ui::Node &, float, float) const override { return false; }
+  bool accepts(const ui::Element &) const override { return true; }
+  void arrange(ui::Tree &tree, ui::Node &node) const override {
+    auto y = node.bounds.y - above_;
+    for (auto &child : node.children) {
+      auto height = tree.preferred(child, node.bounds.width).height;
+      tree.place(child, {node.bounds.x, y, node.bounds.width, height}, node.clip);
+      y += height;
+    }
+  }
+  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
+    return wheel_(distance);
+  }
+  void paint(ui::Painter &p, const ui::Tree &tree, const ui::Node &node,
+             const ui::Shown &) const override {
+    for (const auto &child : node.children) {
+      p.node(tree, child);
+    }
+  }
+
+private:
+  float above_;
   std::function<bool(float)> wheel_;
 };
 
@@ -302,7 +323,7 @@ private:
 };
 
 // Where a list is scrolled, in logical units: how tall all its rows are, how much of that shows,
-// and how far down the first row shown starts.
+// and how much of it is above what shows.
 struct Scrolled {
   float content = 0;
   float shown = 0;
@@ -313,7 +334,7 @@ struct Scrolled {
 // HUD's rule, and a thumb in the secondary text color, brightening to the text color while the
 // pointer is on the bar or drags it. A press on the thumb takes hold of it, and one beside it
 // brings the thumb's middle to the pointer and takes hold of it there; dragging scrolls. `to` asks
-// for an offset, which the owner takes to the nearest row.
+// for an offset.
 class ScrollBarControl : public ui::Control {
 public:
   static constexpr float kWidth = 6;
@@ -391,24 +412,35 @@ private:
 };
 
 // One row of the launcher's list, `height` tall: kRowHeight and the text's growth. `chosen` runs
-// when it is clicked; `wheel` scrolls the list.
-inline ui::Element row(std::string key, Look look, ui::Action chosen,
-                       std::function<bool(float)> wheel, float height = kRowHeight) {
+// when it is clicked.
+inline ui::Element row(std::string key, Look look, ui::Action chosen, float height = kRowHeight) {
   ui::Element element;
   element.key = std::move(key);
   element.label = look.name;
   element.enabled = !look.disabled;
   element.action = std::move(chosen);
   element.height = height;
-  element.control = std::make_shared<const RowControl>(std::move(look), std::move(wheel));
+  element.control = std::make_shared<const RowControl>(std::move(look));
   return element;
 }
 
-inline ui::Element separator(std::string key, std::function<bool(float)> wheel) {
+inline ui::Element separator(std::string key) {
   ui::Element element;
   element.key = std::move(key);
   element.height = kSeparatorHeight;
-  element.control = std::make_shared<const SeparatorControl>(std::move(wheel));
+  element.control = std::make_shared<const SeparatorControl>();
+  return element;
+}
+
+// The list, `height` tall and as wide as its room, of the rows in view: see ListControl.
+inline ui::Element list(std::string key, std::vector<ui::Element> rows, float height, float above,
+                        std::function<bool(float)> wheel) {
+  ui::Element element;
+  element.key = std::move(key);
+  element.children = std::move(rows);
+  element.width = ui::fill();
+  element.height = height;
+  element.control = std::make_shared<const ListControl>(above, std::move(wheel));
   return element;
 }
 

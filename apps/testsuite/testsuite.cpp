@@ -20693,6 +20693,28 @@ static int useApplicationMenu() {
         (void)co_await desktop::base::Awaitable(executor, timer.handle());
       }
       check(scrolled, "a submenu taller than the room it is given scrolls");
+      // A touchpad turns the wheel a little at a time, which scrolls as far, not a row each time.
+      auto placeOf = [&](const char *path) -> std::optional<float> {
+        const auto *node = menu.host() ? menu.host()->tree().find(path) : nullptr;
+        return node ? std::optional(node->bounds.y) : std::nullopt;
+      };
+      if (const auto *second = tree->find("row-1")) {
+        auto bounds = second->bounds;
+        for (int turn = 0; turn < 4; ++turn) {
+          check(tree->wheel(bounds.x + 20, bounds.y + 5, 3), "the wheel scrolls the rows");
+        }
+        bool moved = false;
+        for (int turn = 0; turn < 200 && !moved; ++turn) {
+          auto at = placeOf("row-1");
+          moved = at && std::abs(*at - (bounds.y - 12)) < 0.01f && placeOf("row-0");
+          auto timer = desktop::base::Timer::create();
+          timer.setAfter(std::chrono::microseconds(10000));
+          (void)co_await desktop::base::Awaitable(executor, timer.handle());
+        }
+        check(moved, "small turns of the wheel do not add up to the distance turned");
+      } else {
+        check(false, "the submenu's second row is not there");
+      }
       check(tree->act("back", desktop::ui::Act::Activate), "a submenu has a back button");
       bool up = false;
       for (int turn = 0; turn < 200 && !up && menu.host(); ++turn) {

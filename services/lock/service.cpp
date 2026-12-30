@@ -782,17 +782,16 @@ ui::Element LockScreen::volumeList() {
                                           attempt();
                                         }
                                       }},
-                                     wheel, height));
+                                     height));
   }
   if (rows.empty()) {
     auto none = ui::label("none", "No user volume is attached.", ui::LabelStyle::Secondary);
     none.height = height;
     rows.push_back(std::move(none));
   }
-  auto list = ui::column("rows", std::move(rows), {.gap = 0});
-  list.width = ui::fill();
+  auto shown = static_cast<float>(rows.size()) * height;
   std::vector<ui::Element> across;
-  across.push_back(std::move(list));
+  across.push_back(ui::launcher::list("rows", std::move(rows), shown, 0, wheel));
   if (volumes.size() > kMostVolumes) {
     across.push_back(ui::launcher::scrollBar(
         "scroll",
@@ -840,7 +839,7 @@ ui::Element LockScreen::view() {
   if (booting_ || asks()) {
     rows.push_back(ui::label("message", message_, ui::LabelStyle::Secondary));
   }
-  rows.push_back(ui::launcher::separator("rule", {}));
+  rows.push_back(ui::launcher::separator("rule"));
 
   std::vector<ui::Element> below;
   if (asks()) {
