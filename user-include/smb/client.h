@@ -259,6 +259,9 @@ private:
   friend class Tree;
 };
 
+// What a server names an open file by for its bytes to be copied from (SRV_REQUEST_RESUME_KEY).
+using CopySource = std::array<uint8_t, 24>;
+
 class Tree {
 public:
   ~Tree();
@@ -317,9 +320,21 @@ public:
   base::Async<Status> identity(FileId file, uint64_t &into);
 
   // An FSCTL: `input` sent, at most `limit` bytes answered into `output`. kBufferOverflow, with
-  // what fit, when a named pipe holds more.
+  // what fit, when a named pipe holds more; and kInvalidParameter, with what the server takes, for
+  // a copy larger than that.
   base::Async<Status> control(FileId file, uint32_t code, std::span<const uint8_t> input,
                               uint32_t limit, Bytes &output);
+
+  // What names an open file as copy()'s source, on this share or another of the same session.
+  base::Async<Status> copySource(FileId file, CopySource &into);
+
+  // Has the server copy up to `length` bytes of one file, from `fromOffset`, into another at
+  // `offset`, lengthening it as needed, without them coming here (FSCTL_SRV_COPYCHUNK_WRITE):
+  // as many as it takes in one request, which is 16 MB for Windows and Samba, answering how many
+  // in `copied`. The source's bytes must all be there. kNotSupported or kInvalidDeviceRequest from
+  // a server that does not copy.
+  base::Async<Status> copy(const CopySource &from, uint64_t fromOffset, FileId into,
+                           uint64_t offset, uint64_t length, uint64_t &copied);
 
   base::Async<Status> disconnect();
 

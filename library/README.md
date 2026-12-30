@@ -228,6 +228,10 @@ rewritten where this system has no POSIX equivalent underneath
   ([memory files](../services/files.md#memory-files)). mlibc has both in its Linux option, which
   is not built, so `memfd_create` is defined in [sysdeps.cpp](base/mlibc/sysdeps.cpp) and
   declared in [vm-flags.h](base/mlibc/include/abi-bits/vm-flags.h), as `madvise` is.
+- **Copying between files.** `copy_file_range` has the file system copy
+  ([copying within a file system](../services/files.md#copying-within-a-file-system)). It is in the
+  same option, and is defined in [sysdeps.cpp](base/mlibc/sysdeps.cpp) and declared in
+  [access.h](base/mlibc/include/abi-bits/access.h), which `<unistd.h>` includes.
 - **Modes and owners.** Every file belongs to the one user, so `stat` reports its user and
   group, and `chown` and its `f`, `l` and `at` forms succeed once the file is found for
   that user and group or -1, and fail with `EPERM` for any other, as for a user who is not

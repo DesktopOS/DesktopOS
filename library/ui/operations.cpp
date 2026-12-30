@@ -21,6 +21,10 @@ namespace fs = std::filesystem;
 // A megabyte at a time, so a copy can say how far it has come and be canceled within a large file.
 constexpr size_t kPiece = 1024 * 1024;
 
+// How much the file system is asked to copy at a time, where it copies: as much as an SMB server
+// takes in one request. The progress shown moves, and canceling takes effect, between these.
+constexpr size_t kCopiedAtOnce = 16 * 1024 * 1024;
+
 // How much of a file is copied before it is written back, between these and as much as the volume
 // takes in about the time below: so how far a copy has come is how much has reached the volume
 // rather than memory, and canceling never waits for long.
@@ -204,6 +208,27 @@ std::error_code copyBytes(int from, int to, Doing &doing) {
   }
 }
 
+// Copies what one open file has left to another by asking the file system to, as a share's server
+// can (services/files.md#copying-within-a-file-system), and reads and writes it where that cannot.
+std::error_code copyRest(int from, int to, Doing &doing) {
+  for (;;) {
+    if (doing.over()) {
+      return canceled();
+    }
+    auto count = ::copy_file_range(from, nullptr, to, nullptr, kCopiedAtOnce, 0);
+    if (count < 0 && errno == EINTR) {
+      continue;
+    }
+    if (count < 0 && (errno == EOPNOTSUPP || errno == EXDEV || errno == EINVAL)) {
+      return copyBytes(from, to, doing);
+    }
+    if (count <= 0) {
+      return count < 0 ? lastError() : std::error_code();
+    }
+    doing.job().copied(static_cast<uint64_t>(count));
+  }
+}
+
 // Copies a file's bytes and permissions to `to`, which must not exist: a clone, sharing its blocks,
 // where both are on one volume that clones (services/files.md#clones), and otherwise a copy. Leaves
 // nothing there if it fails.
@@ -222,7 +247,7 @@ std::error_code copyFile(const fs::path &from, const fs::path &to, Doing &doing)
   if (::fclone(target.number(), source.number()) == 0) {
     doing.job().copied(static_cast<uint64_t>(described.st_size));
   } else {
-    error = copyBytes(source.number(), target.number(), doing);
+    error = copyRest(source.number(), target.number(), doing);
   }
   if (!target.close() && !error) {
     error = lastError();

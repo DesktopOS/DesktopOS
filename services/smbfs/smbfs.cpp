@@ -289,6 +289,15 @@ public:
     link->formats.push_back(format);
     auto volume = std::make_unique<filesystem::Volume>(
         executor_, std::move(made), std::make_unique<filesystem::Reader>(executor_));
+    volume->copyAlsoFrom([this, key] {
+      std::vector<filesystem::Volume *> others;
+      for (const auto &each : mounted_) {
+        if (each->active && (each->link == key)) {
+          others.push_back(each->volume.get());
+        }
+      }
+      return others;
+    });
     if (!co_await volume->mount()) {
       (void)co_await tree->disconnect();
       (void)co_await release(key, format);

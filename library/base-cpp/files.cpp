@@ -468,10 +468,13 @@ public:
   int sync(int descriptor);
   int syncAll();
 
-  // fdraft(), fexchange() and fclone(); see services/files.md#safe-saves and #clones.
+  // fdraft(), fexchange(), fclone() and copy_file_range(); see services/files.md#safe-saves,
+  // #clones and #copying-within-a-file-system.
   int draft(int descriptor, int *copy);
   int exchange(int descriptor, int other);
   int clone(int descriptor, int from);
+  int copyRange(int from, const uint64_t *fromOffset, int into, const uint64_t *intoOffset,
+                uint64_t length, uint64_t *copied);
   int descriptorLimits(uint64_t *soft, uint64_t *hard);
   int setDescriptorLimits(uint64_t soft, uint64_t hard);
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
@@ -4026,6 +4029,84 @@ int Files::clone(int descriptor, int from) {
   }
 }
 
+// File.copyRange: the file system asked to copy, whichever mounts the two are on, since one that
+// serves both may copy between them. Neither description is locked while it does, so that a long
+// copy holds up nothing else that uses them.
+int Files::copyRange(int from, const uint64_t *fromOffset, int into, const uint64_t *intoOffset,
+                     uint64_t length, uint64_t *copied) {
+  *copied = 0;
+  auto source = find(from);
+  auto target = find(into);
+  if (!source || !target) {
+    return EBADF;
+  }
+  for (const auto *entry : {source.get(), target.get()}) {
+    if (!entry->file || !entry->file->transport || entry->file->symbolic || entry->device) {
+      return EINVAL;
+    }
+  }
+  if (!target->file->writable || (target->flags & O_APPEND)) {
+    return EBADF;
+  }
+
+  auto &reading = *source->file;
+  auto &writing = *target->file;
+  auto start = fromOffset ? *fromOffset : reading.position->load();
+  auto at = intoOffset ? *intoOffset : writing.position->load();
+  if ((start + length < start) || (at + length < at) || (at + length > kLongestFile)) {
+    return EFBIG;
+  }
+  if (!length) {
+    return 0;
+  }
+
+  rpc::File::Client theirs(*reading.transport);
+  auto channel = theirs.cloneRequest().send().wait();
+  if (!channel.ok()) {
+    return EIO;
+  }
+  rpc::File::Client ours(*writing.transport);
+  auto request = ours.copyRangeRequest();
+  request.handles.from = channel.handles.file.take();
+  request.setFromOffset(start);
+  request.setOffset(at);
+  request.setLength(length);
+  auto answered = request.send().wait();
+  auto status = answered.status();
+  if (status == SystemCallError::kSuccess) {
+    *copied = std::min<uint64_t>(answered.results().getCopied(), length);
+    if (!fromOffset) {
+      reading.position->fetch_add(*copied);
+    }
+    if (!intoOffset) {
+      writing.position->fetch_add(*copied);
+    }
+  }
+  {
+    std::lock_guard held(writing.lock);
+    refresh(writing);
+  }
+
+  switch (status) {
+  case SystemCallError::kSuccess:
+    return 0;
+  case SystemCallError::kBadFile:
+    return EXDEV;
+  // A file system that does not copy, and one that does not know the call.
+  case SystemCallError::kNoCall:
+  case SystemCallError::kNotFound:
+    return EOPNOTSUPP;
+  case SystemCallError::kInvalid:
+    return EINVAL;
+  case SystemCallError::kAccessDenied:
+    return refusalOf(ours);
+  default: {
+    auto error = changeError(status);
+    return error ? error : EIO;
+  }
+  }
+}
+
 // Every volume, through the namespace, which alone has the mount table: what the clean stop asks
 // too (services/power.md).
 int Files::syncAll() {
@@ -5499,6 +5580,11 @@ int draftFile(int descriptor, int *copy) { return files().draft(descriptor, copy
 int exchangeFiles(int descriptor, int other) { return files().exchange(descriptor, other); }
 int cloneFile(int descriptor, int from) { return files().clone(descriptor, from); }
 
+int copyFileRange(int from, const uint64_t *fromOffset, int into, const uint64_t *intoOffset,
+                  uint64_t length, uint64_t *copied) {
+  return files().copyRange(from, fromOffset, into, intoOffset, length, copied);
+}
+
 int descriptorLimits(uint64_t *soft, uint64_t *hard) {
   return files().descriptorLimits(soft, hard);
 }
@@ -6069,6 +6155,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .draft = draftFile,
                                               .exchange = exchangeFiles,
                                               .clone = cloneFile,
+                                              .copyRange = copyFileRange,
                                               .makeMemoryFile = makeMemoryFile,
                                               .seal = sealFile};
 

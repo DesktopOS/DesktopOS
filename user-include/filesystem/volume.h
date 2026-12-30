@@ -11,6 +11,7 @@
 #include <base/port.h>
 #include <base/system/handle.h>
 #include <filesystem/format.h>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -92,6 +93,11 @@ public:
   // A new Directory channel rooted at the volume's root, one per caller, since a channel end is a
   // single endpoint.
   ChannelHandle serveRoot();
+
+  // Has File.copyRange copy into this volume's files from those of other volumes too, which this
+  // process serves on the same executor and Format::copyRange() takes the formats of. `others` is
+  // asked for them at each copy from a file that is not this volume's.
+  void copyAlsoFrom(std::function<std::vector<Volume *>()> others);
 
   // Goes over the whole volume now, checking every block and repairing what can be; false for a
   // format that does not scrub. See Format::scrub.

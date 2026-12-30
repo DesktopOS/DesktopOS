@@ -530,6 +530,16 @@ struct Volume::State {
   // refused, as for a file it does not clone.
   base::Async<SystemCallError> clone(size_t from, size_t into);
 
+  // File.copyRange: writes both files back, has the format copy the range from `source`'s file
+  // `from` into this volume's file `into`, and drops the pages `into` had cached. `copied` is zero
+  // at the end of `from`. kNoMemory if writing back failed, and otherwise what the format answers.
+  base::Async<SystemCallError> copyRange(State &source, size_t from, uint64_t fromOffset,
+                                         size_t into, uint64_t offset, uint64_t length,
+                                         uint64_t &copied);
+
+  // The volumes besides this one File.copyRange copies from; see Volume::copyAlsoFrom.
+  std::function<std::vector<State *>()> copiedFrom;
+
   // File.punchHole: has the format free a file's whole pages [offset, offset + length), then drops
   // their grants and cached pages, written back or not. kBusy for a program or library something
   // runs, kNoMemory if a run waiting to be written again could not be, and kUnexpected if the
@@ -2116,6 +2126,70 @@ public:
     co_return;
   }
 
+  // Part of what `from` holds is copied into this file by whatever stores them. See
+  // services/files.md#copying-within-a-file-system.
+  base::rpc::Handled copyRange(CopyRangeContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    if (!volume_.format->copiesRanges()) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    uint64_t peer = 0;
+    if (context.paramHandles.from.valid()) {
+      try {
+        peer = context.paramHandles.from.take().peerId();
+      } catch (const std::exception &) {
+      }
+    }
+    auto *holder = &volume_;
+    auto *from = volume_.servedFile(peer);
+    if (!from && volume_.copiedFrom) {
+      for (auto *other : volume_.copiedFrom()) {
+        if ((from = other->servedFile(peer))) {
+          holder = other;
+          break;
+        }
+      }
+    }
+    if (!from) {
+      context.fail(SystemCallError::kBadFile);
+      co_return;
+    }
+    auto params = context.params();
+    auto fromOffset = params.getFromOffset();
+    auto offset = params.getOffset();
+    auto length = params.getLength();
+    auto &into = *volume_.files[index_];
+    auto &source = *holder->files[from->index()];
+    if ((fromOffset + length < fromOffset) || (offset + length < offset)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+    if (into.released || source.released || source.compressed || into.compressed ||
+        ((&into == &source) && (fromOffset < offset + length) && (offset < fromOffset + length))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (readOnly(into) || !from->readable()) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+
+    uint64_t copied = 0;
+    if (auto status = co_await volume_.copyRange(*holder, from->index(), fromOffset, index_, offset,
+                                                 length, copied);
+        status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    context.results().setCopied(copied);
+    context.reply();
+    co_return;
+  }
+
   // The range's space is freed and reads as zeroes, the length staying. See
   // services/files.md#holes.
   base::rpc::Handled punchHole(PunchHoleContext context) override {
@@ -2995,6 +3069,58 @@ base::Async<SystemCallError> Volume::State::clone(size_t from, size_t into) {
   file.shown.clear();
   record(file, cloned);
   forgetPages(file, cloned.size);
+  if (!file.stale) {
+    changed(file.parent, file.name, ::ChangeKind::CHANGED);
+  }
+  co_return SystemCallError::kSuccess;
+}
+
+base::Async<SystemCallError> Volume::State::copyRange(State &source, size_t from,
+                                                      uint64_t fromOffset, size_t into,
+                                                      uint64_t offset, uint64_t length,
+                                                      uint64_t &copied) {
+  copied = 0;
+  auto &reading = *source.files[from];
+  auto &file = *files[into];
+
+  // Both files' locks, a volume's before another's and then as for an exchange, or the one file's.
+  auto ours = std::pair(this, into);
+  auto theirs = std::pair(&source, from);
+  auto &one = (theirs < ours) ? reading : file;
+  auto &other = (theirs < ours) ? file : reading;
+  auto first = co_await one.writeLock.lock();
+  std::optional<base::AsyncMutex::Guard> second;
+  if (&one != &other) {
+    second.emplace(co_await other.writeLock.lock());
+  }
+  if (!source.active || !active) {
+    co_return SystemCallError::kCanceled;
+  }
+
+  // What was stored in either is written first, and a store from here on asks for a grant, which
+  // waits for the lock.
+  dropAhead(file);
+  for (const auto &run : file.granted) {
+    (void)base::pagerRevokeWrites(pager.handle(), file.pages.handle(), run.offset, run.length);
+  }
+  if (!co_await writeBackLocked(into) ||
+      ((&reading != &file) && !co_await source.writeBackLocked(from))) {
+    co_return SystemCallError::kNoMemory;
+  }
+  file.granted.clear();
+  if (fromOffset >= reading.size) {
+    co_return SystemCallError::kSuccess;
+  }
+
+  Entry updated;
+  auto status = co_await format->copyRange(
+      *reader, *source.format, placeOf(reading), fromOffset, placeOf(file), offset,
+      std::min(length, reading.size - fromOffset), now(), copied, updated);
+  if (status != SystemCallError::kSuccess) {
+    co_return status;
+  }
+  record(file, updated);
+  forgetPages(file, updated.size);
   if (!file.stale) {
     changed(file.parent, file.name, ::ChangeKind::CHANGED);
   }
@@ -4726,6 +4852,16 @@ base::Async<bool> Volume::open() {
   // been written under the old key since it started.
   state_->startConverting();
   co_return true;
+}
+
+void Volume::copyAlsoFrom(std::function<std::vector<Volume *>()> others) {
+  state_->copiedFrom = [others = std::move(others)] {
+    std::vector<State *> states;
+    for (auto *other : others()) {
+      states.push_back(other->state_.get());
+    }
+    return states;
+  };
 }
 
 ChannelHandle Volume::serveRoot() {

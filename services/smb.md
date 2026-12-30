@@ -99,6 +99,10 @@ share's maximal access):
   five-second writeback timer makes, or at `fsync`, after what was written into it has been, so a
   file written a few bytes at a time costs no round trip a write. Shortening is sent at once, before
   anything is written past the new end. A commit and `fsync` also FLUSH what was written.
+- **Copying** a file within the share, or to another share of the same server connected as the same
+  user, is done by the server (`FSCTL_SRV_COPYCHUNK_WRITE`), up to 16 MB a request, which is what
+  `cp` and Files ask for ([files.md](files.md#copying-within-a-file-system)). A server that cannot
+  has the file read and written back.
 - **Renaming, moving and replacing** are one `SET_INFO` with `FileRenameInformation`. A file a
   rename replaces goes on for whoever has it open until it is closed, as the server keeps it.
 - **Removing an open file**: SMB keeps a name until its last handle closes, so the file is renamed
@@ -238,6 +242,9 @@ beside these changes. After that:
   again;
 - a file the fixture replaces with another, as an editor saves one (`/smb/replace`), reads as what
   replaced it, and has its length and contents once renamed;
+- a file is copied by the server (`copy_file_range`) within the share, to the fixture's other share,
+  and into the middle of a file, with its offsets moved and a range over itself refused, and by
+  `cp`;
 - a file is written and read back after the fixture's server restarts (`/smb/restart`), which loses
   every connection to it;
 - a watcher of the share's directory hears of a file another client adds (`/smb/add`, through

@@ -102,6 +102,15 @@ public:
   bool listingHeld(filesystem::Inode directory) const override;
   uint64_t readAhead(filesystem::Inode file) const override;
   bool gone(filesystem::Inode file) const override { return !nodes_.count(file); }
+
+  // Copied by the server, between files of this share or of another connected through the same
+  // session, whose format `source` then is.
+  bool copiesRanges() const override { return true; }
+  base::Async<SystemCallError> copyRange(filesystem::Reader &reader, filesystem::Format &source,
+                                         const filesystem::Place &from, uint64_t fromOffset,
+                                         const filesystem::Place &into, uint64_t offset,
+                                         uint64_t length, uint64_t modified, uint64_t &copied,
+                                         filesystem::Entry &updated) override;
   base::Async<bool> commit(filesystem::Reader &reader) override;
   base::Async<bool> sync(filesystem::Reader &reader, filesystem::Inode file) override;
 

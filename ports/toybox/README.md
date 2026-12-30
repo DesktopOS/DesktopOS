@@ -32,8 +32,10 @@ levels ([niceness](../../kernel/scheduling.md#niceness)) and starts its command 
 starts at the lowered level. `fallocate` calls `posix_fallocate`
 ([files.md](../../services/files.md#writes-and-durability)). `cp`, and whatever else copies a whole
 file into an empty one through `sendfile_len`, clones it first with `fclone()`, which shares its
-blocks within a desktopfs volume, and copies it byte for byte where that fails
-([files.md](../../services/files.md#clones)).
+blocks within a desktopfs volume ([files.md](../../services/files.md#clones)). Where that fails,
+`sendfile_len` has the file system copy, as a share's server does
+([files.md](../../services/files.md#copying-within-a-file-system)), and reads and writes what it
+does not.
 
 `timeout` sends its signal to the command alone, since there are no process groups, and learns
 that the command ended from `SIGCHLD` interrupting its wait. `nohup` ignores a hang-up and waits

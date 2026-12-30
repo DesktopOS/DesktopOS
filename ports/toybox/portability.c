@@ -278,26 +278,46 @@ int mountlist_istype(struct mtab_list *ml, char *typelist) { return 0; }
 // drivers/block.capnp by the driver holding the device channel, and programs hold files.
 int get_block_device_size(int fd, unsigned long long *size) { return 0; }
 
+// How much copy_file_range() is asked for at a time, between which Control-C is taken.
+#define COPIED_AT_ONCE (16 * 1024 * 1024)
+
 // sendfile() copies between two descriptors inside the kernel. Here files are mappings and writes
 // are messages, so upstream's portable read/write path is used, after one try at a clone: a whole
 // file copied from its start into an empty one, as cp does, shares its blocks where the volume can
 // (fclone(), services/files.md#clones), with both descriptors left at the end of what was copied.
+// Files the file system copies itself, as a share's server does, are copied that way, as upstream
+// does (copy_file_range(), services/files.md#copying-within-a-file-system).
 // A -1 return is a hard write failure to toybox, not a request to fall back.
 long long sendfile_len(int in, int out, long long bytes, long long *consumed) {
   long long total = 0;
   struct stat from, to;
+  int regular = (in >= 0) && !fstat(in, &from) && !fstat(out, &to) && S_ISREG(from.st_mode) &&
+                S_ISREG(to.st_mode);
 
   if (consumed)
     *consumed = 0;
-  if ((in >= 0) && (bytes < 0) && !fstat(in, &from) && !fstat(out, &to) && S_ISREG(from.st_mode) &&
-      S_ISREG(to.st_mode) && !to.st_size && !lseek(in, 0, SEEK_CUR) && !lseek(out, 0, SEEK_CUR) &&
-      !fclone(out, in)) {
+  if (regular && (bytes < 0) && !to.st_size && !lseek(in, 0, SEEK_CUR) &&
+      !lseek(out, 0, SEEK_CUR) && !fclone(out, in)) {
     lseek(in, from.st_size, SEEK_SET);
     lseek(out, from.st_size, SEEK_SET);
     if (consumed)
       *consumed = from.st_size;
 
     return from.st_size;
+  }
+
+  // Whatever it leaves, because it cannot or at the end of the file, is read and written below.
+  while (regular && (bytes != total)) {
+    long long length = bytes - total;
+
+    if ((bytes < 0) || (length > COPIED_AT_ONCE))
+      length = COPIED_AT_ONCE;
+    length = copy_file_range(in, 0, out, 0, length, 0);
+    if (length < 1)
+      break;
+    if (consumed)
+      *consumed += length;
+    total += length;
   }
 
   while ((in >= 0) && (bytes != total)) {

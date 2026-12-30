@@ -427,6 +427,13 @@ struct FileOperations {
   // system cannot, for which the caller copies instead. See services/files.md#clones.
   int (*clone)(int descriptor, int from);
 
+  // copy_file_range(): up to `length` bytes of the file `from` has open copied into the one `into`
+  // has open for writing, by the file system rather than through this process. An offset that is
+  // null is the descriptor's position, which moves by what was copied. EXDEV and EOPNOTSUPP as for
+  // clone. See services/files.md#copying-within-a-file-system.
+  int (*copyRange)(int from, const uint64_t *fromOffset, int into, const uint64_t *intoOffset,
+                   uint64_t length, uint64_t *copied);
+
   // memfd_create(): a descriptor on a new, empty memory file, a handle descriptor (wrapHandle)
   // whose pageset holds the bytes and which reads, writes, seeks and changes length as a regular
   // file does. Without `sealable` it can take no seals. See services/files.md#memory-files.

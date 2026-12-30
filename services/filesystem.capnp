@@ -622,6 +622,20 @@ interface File {
   # (library/loader.md#code-files); and kNoCall from a file system that stores no holes, as FAT
   # does. See services/files.md#holes.
   punchHole @14 (offset :UInt64, length :UInt64) -> ();
+
+  # Copies up to `length` bytes of `from`, from `fromOffset`, into this file at `offset`, lengthening
+  # it as needed, where whatever stores the two can copy between them without the bytes coming here,
+  # as the server of a share can. `copied` says how many, which may be fewer, since a file system
+  # does no more at once than takes a moment: a caller asks again for the rest, and is answered
+  # zero at the end of `from`. Both files are written back first, and what is cached of the range
+  # is read afresh after. `from` is a File channel on the same mount, or on another the same file
+  # system says it copies from, recognized as for exchange: kBadFile for any other channel, which
+  # the C library reports as EXDEV; kInvalid for a range that overlaps itself, a file nothing names
+  # or a compressed one; kAccessDenied if this channel may not write or `from` may not read; and
+  # kNoCall from a file system that cannot. The caller copies the bytes instead. See
+  # services/files.md#copying-within-a-file-system.
+  copyRange @15 (from :UInt32 $Rpc.handle(channel) $Rpc.speaks("File"), fromOffset :UInt64,
+                 offset :UInt64, length :UInt64) -> (copied :UInt64);
 }
 
 enum LockKind {

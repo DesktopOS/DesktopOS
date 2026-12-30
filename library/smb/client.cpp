@@ -63,6 +63,13 @@ constexpr uint32_t kNotifyNames = 0x00000003;    // FILE_NOTIFY_CHANGE_FILE_NAME
 constexpr uint32_t kNotifyContents = 0x0000005c; // _ATTRIBUTES, _SIZE, _LAST_WRITE, _CREATION
 constexpr uint32_t kNotifyBuffer = 4096;
 constexpr uint32_t kFsctlPipeTransceive = 0x0011c017;
+
+// Copies the server makes ([MS-SMB2] 2.2.31.1): naming a file to copy from, and copying pieces of
+// it into one open for writing, with what each answers at most.
+constexpr uint32_t kRequestResumeKey = 0x00140078;
+constexpr uint32_t kResumeKeyAnswer = 32;
+constexpr uint32_t kCopyChunkWrite = 0x001480f2;
+constexpr uint32_t kCopyChunkAnswer = 12;
 constexpr uint8_t kOplockLevelLease = 0xff;
 constexpr uint32_t kLeaseParentKeySet = 0x00000004;
 constexpr uint32_t kLeaseBreakAckRequired = 0x00000001;
@@ -871,6 +878,12 @@ struct Tree::State {
   std::string share;
   uint32_t maximalAccess = 0;
   bool encrypt = false;
+
+  // How many pieces the server copies for one request, how long each may be, and how much they come
+  // to: what Windows and Samba take, until a server answers with less.
+  uint32_t copyPieces = 16;
+  uint32_t copyPiece = 1024 * 1024;
+  uint32_t copyAtOnce = 16 * 1024 * 1024;
 };
 
 namespace {
@@ -1576,10 +1589,12 @@ base::Async<Status> Tree::control(FileId file, uint32_t code, std::span<const ui
   writer.u32(0);
   writer.bytes(input);
   auto response = co_await session_->connection_->state_->transact(std::move(request));
-  if (response.status && (response.status != kBufferOverflow)) {
+  Reader reader(response.view());
+  reader.seek(kHeaderSize);
+  auto answered = (response.status == kInvalidParameter) && (reader.u16() == 49);
+  if (response.status && (response.status != kBufferOverflow) && !answered) {
     co_return response.status;
   }
-  Reader reader(response.view());
   reader.seek(kHeaderSize + 32);
   auto offset = reader.u32();
   auto count = reader.u32();
@@ -1589,6 +1604,69 @@ base::Async<Status> Tree::control(FileId file, uint32_t code, std::span<const ui
   }
   output.assign(data.begin(), data.end());
   co_return response.status;
+}
+
+base::Async<Status> Tree::copySource(FileId file, CopySource &into) {
+  Bytes answer;
+  auto status = co_await control(file, kRequestResumeKey, {}, kResumeKeyAnswer, answer);
+  if (status) {
+    co_return status;
+  }
+  if (answer.size() < into.size()) {
+    co_return kInvalidNetworkResponse;
+  }
+  std::copy_n(answer.begin(), into.size(), into.begin());
+  co_return kSuccess;
+}
+
+base::Async<Status> Tree::copy(const CopySource &from, uint64_t fromOffset, FileId into,
+                               uint64_t offset, uint64_t length, uint64_t &copied) {
+  copied = 0;
+  auto state = state_;
+  for (;;) {
+    auto piece = state->copyPiece;
+    auto total =
+        std::min({length, uint64_t{state->copyAtOnce}, uint64_t{piece} * state->copyPieces});
+    if (!total) {
+      co_return kInvalidParameter;
+    }
+    auto pieces = static_cast<uint32_t>((total + piece - 1) / piece);
+    Bytes request;
+    Writer writer(request);
+    writer.bytes(from);
+    writer.u32(pieces);
+    writer.u32(0);
+    for (uint64_t done = 0; done < total; done += piece) {
+      writer.u64(fromOffset + done);
+      writer.u64(offset + done);
+      writer.u32(static_cast<uint32_t>(std::min<uint64_t>(piece, total - done)));
+      writer.u32(0);
+    }
+
+    Bytes answer;
+    auto status = co_await control(into, kCopyChunkWrite, request, kCopyChunkAnswer, answer);
+    Reader reader(answer);
+    auto taken = reader.u32();
+    auto takenPiece = reader.u32();
+    auto takenAtOnce = reader.u32();
+    if (!status) {
+      if (!reader.ok() || !takenAtOnce || (takenAtOnce > total)) {
+        co_return kInvalidNetworkResponse;
+      }
+      copied = takenAtOnce;
+      co_return kSuccess;
+    }
+
+    // Asked for more than the server takes, which it answers with what that is.
+    if ((status != kInvalidParameter) || !reader.ok() || !taken || !takenPiece || !takenAtOnce ||
+        ((taken >= state->copyPieces) && (takenPiece >= state->copyPiece) &&
+         (takenAtOnce >= state->copyAtOnce))) {
+      co_return status;
+    }
+    state->copyPieces = std::min(state->copyPieces, taken);
+    state->copyPiece = std::min(state->copyPiece, takenPiece);
+    state->copyAtOnce = std::min(state->copyAtOnce, takenAtOnce);
+  }
 }
 
 base::Async<Status> Tree::disconnect() {

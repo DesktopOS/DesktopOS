@@ -3335,6 +3335,34 @@ extern "C" int fexchange(int descriptor, int other) {
   return 0;
 }
 
+// copy_file_range belongs to the Linux option too, and is provided the same way as memfd_create.
+extern "C" ssize_t copy_file_range(int from, off_t *fromOffset, int into, off_t *intoOffset,
+                                   size_t size, unsigned int flags) {
+  if (flags || (fromOffset && (*fromOffset < 0)) || (intoOffset && (*intoOffset < 0))) {
+    errno = EINVAL;
+    return -1;
+  }
+  auto fromStart = static_cast<uint64_t>(fromOffset ? *fromOffset : 0);
+  auto intoStart = static_cast<uint64_t>(intoOffset ? *intoOffset : 0);
+  uint64_t copied = 0;
+  const auto *files = desktop::base::fileOperations();
+  auto error = files ? files->copyRange(from, fromOffset ? &fromStart : nullptr, into,
+                                        intoOffset ? &intoStart : nullptr,
+                                        std::min(size, static_cast<size_t>(INT64_MAX)), &copied)
+                     : ENOSYS;
+  if (error) {
+    errno = error;
+    return -1;
+  }
+  if (fromOffset) {
+    *fromOffset += static_cast<off_t>(copied);
+  }
+  if (intoOffset) {
+    *intoOffset += static_cast<off_t>(copied);
+  }
+  return static_cast<ssize_t>(copied);
+}
+
 extern "C" int fclone(int descriptor, int from) {
   const auto *files = desktop::base::fileOperations();
   auto error = files ? files->clone(descriptor, from) : ENOSYS;

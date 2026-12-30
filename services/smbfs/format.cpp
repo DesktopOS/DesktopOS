@@ -582,6 +582,79 @@ base::Async<bool> ShareFormat::store(filesystem::Reader &, filesystem::Inode fil
   co_return false;
 }
 
+base::Async<SystemCallError>
+ShareFormat::copyRange(filesystem::Reader &, filesystem::Format &source,
+                       const filesystem::Place &from, uint64_t fromOffset,
+                       const filesystem::Place &into, uint64_t offset, uint64_t length,
+                       uint64_t modified, uint64_t &copied, filesystem::Entry &updated) {
+  copied = 0;
+  auto &other = static_cast<ShareFormat &>(source);
+
+  // The server must know how long both are: to copy what a file grew by, and so that a length owed
+  // for this one does not shorten it afterward.
+  auto owesLength = [](const ShareFormat &format, filesystem::Inode inode) {
+    auto owed = format.owed_.find(inode);
+    return (owed != format.owed_.end()) && owed->second.length;
+  };
+  if ((owesLength(other, from.inode) && !co_await other.settle(from.inode)) ||
+      (owesLength(*this, into.inode) && !co_await settle(into.inode))) {
+    co_return SystemCallError::kUnexpected;
+  }
+
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    auto seen = generation_;
+    auto seenThere = other.generation_;
+    smb::Status status = smb::kSuccess;
+    // Opened for writing first, since that closes a handle the same file had for reading alone.
+    auto writing = co_await handle(into.inode, true, status);
+    if (!writing) {
+      co_return reasonOf(status);
+    }
+    auto reading = co_await other.handle(from.inode, false, status);
+    if (!reading) {
+      co_return reasonOf(status);
+    }
+
+    smb::CopySource named{};
+    status = co_await other.tree_->copySource(reading->id, named);
+    if (!status) {
+      status = co_await tree_->copy(named, fromOffset, writing->id, offset, length, copied);
+    }
+    if (!status) {
+      for (auto &[inode, handle] : handles_) {
+        if (inode == into.inode) {
+          handle.flushed = false;
+        }
+      }
+      auto &entry = entries_[into.inode];
+      entry.size = std::max(entry.size, offset + copied);
+      owed_[into.inode].modified = modified;
+      recordChange(into.inode);
+      updated = known(into.inode);
+      co_return SystemCallError::kSuccess;
+    }
+    if (lost(status)) {
+      if (!co_await other.relink(seenThere, "copying", status) ||
+          !co_await relink(seen, "copying", status)) {
+        co_return SystemCallError::kUnexpected;
+      }
+      continue;
+    }
+    if ((status == smb::kNotSupported) || (status == smb::kInvalidDeviceRequest)) {
+      co_return SystemCallError::kNoCall;
+    }
+    if (!stale(status)) {
+      base::logWarning("Copying %llu bytes on %s failed: 0x%08x.",
+                       static_cast<unsigned long long>(length), identifier_.c_str(),
+                       static_cast<unsigned>(status));
+      co_return reasonOf(status);
+    }
+    (void)co_await other.drop(from.inode);
+    (void)co_await drop(into.inode);
+  }
+  co_return SystemCallError::kUnexpected;
+}
+
 base::Async<bool> ShareFormat::space(filesystem::Reader &, filesystem::Space &into) {
   smb::Open open;
   open.access = smb::kReadAttributes | smb::kSynchronize;

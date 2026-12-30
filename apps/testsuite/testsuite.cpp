@@ -10370,6 +10370,71 @@ static int useSmbMount() {
     unlink(copy.c_str());
   }
 
+  // Copied by the server (copy_file_range()), which alone can: whole, into another place in a file,
+  // and to another of its shares; then by cp.
+  {
+    auto secret = run({"smb", "connect", "smb://" + *user + "@" + host + "/secret"}, 0);
+    while (!secret.empty() && (secret.back() == '\n')) {
+      secret.pop_back();
+    }
+    auto from = open((target + "/big.bin").c_str(), O_RDONLY);
+    for (const auto &folder : {target, secret}) {
+      auto into = open((folder + "/copied.bin").c_str(), O_RDWR | O_CREAT | O_TRUNC, 0644);
+      check((from >= 0) && (into >= 0), "the files to copy between did not open");
+      check(write(into, "start", 5) == 5, "writing before a copy failed");
+      lseek(from, 0, SEEK_SET);
+      size_t total = 0;
+      for (ssize_t count = 1; count > 0;) {
+        count = copy_file_range(from, nullptr, into, nullptr, kBig, 0);
+        check(count >= 0, "the server did not copy a file");
+        total += static_cast<size_t>(std::max<ssize_t>(count, 0));
+      }
+      off_t fromOffset = 7;
+      off_t intoOffset = 100;
+      check(copy_file_range(from, &fromOffset, into, &intoOffset, 11, 0) == 11,
+            "the server did not copy into the middle of a file");
+      check((total == kBig) && (lseek(into, 0, SEEK_CUR) == static_cast<off_t>(kBig + 5)) &&
+                (fromOffset == 18) && (intoOffset == 111),
+            "a copy did not move the offsets by what it copied");
+      errno = 0;
+      check((copy_file_range(into, &fromOffset, into, &intoOffset, 200, 0) < 0) &&
+                (errno == EINVAL),
+            "a range was copied over itself");
+      auto wanted = "start" + contents;
+      wanted.replace(100, 11, contents, 7, 11);
+      check(read(folder + "/copied.bin") == wanted, "a copy the server made did not read");
+      close(into);
+      const auto copy = onTestData("/smb-copied.bin");
+      run({"smb", "get",
+           "smb://" + *user + "@" + host + ((folder == target) ? "/plain" : "/secret") +
+               "/copied.bin",
+           copy},
+          0);
+      check(read(copy) == wanted, "a copy the server made is not whole there");
+
+      auto here = open(copy.c_str(), O_RDONLY);
+      auto there = open((folder + "/copied.bin").c_str(), O_WRONLY);
+      errno = 0;
+      check((copy_file_range(here, nullptr, there, nullptr, 16, 0) < 0) && (errno == EXDEV),
+            "a file here was copied by the server");
+      errno = 0;
+      auto local = open(copy.c_str(), O_WRONLY);
+      check((copy_file_range(here, nullptr, local, &intoOffset, 16, 0) < 0) &&
+                (errno == EOPNOTSUPP),
+            "a volume that does not copy did");
+      for (auto held : {here, there, local}) {
+        close(held);
+      }
+      unlink(copy.c_str());
+      check(!unlink((folder + "/copied.bin").c_str()), "removing a copy failed");
+    }
+    close(from);
+    run({"/Desktop/Tools/cp", target + "/big.bin", target + "/by-cp.bin"}, 0);
+    check(read(target + "/by-cp.bin") == contents, "a file cp copied on the share did not read");
+    check(!unlink((target + "/by-cp.bin").c_str()), "removing what cp copied failed");
+    run({"smb", "disconnect", secret}, 0);
+  }
+
   // The share's directory is watched through what follows, up to the server restarting, as Files
   // watches the folder it shows: the listings each change sets off, which the server may answer
   // from before a change made here after them, must not undo it, whether to a name or to a file's

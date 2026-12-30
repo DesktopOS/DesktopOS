@@ -684,8 +684,11 @@ which a program copies instead. Two copy so:
 
 - **`cp`**, through toybox's `sendfile_len`, which the [port](../ports/toybox/README.md) has try a
   clone first for a whole file copied into an empty one.
-- **Files** and the file dialogs, which copy each file through `fclone()` and then byte for byte
+- **Files** and the file dialogs, which copy each file through `fclone()`
   ([files.md](../library/ui/files.md#cut-copy-paste-and-delete)).
+
+Where a file cannot be cloned, both have the file system
+[copy it](#copying-within-a-file-system), and read and write it themselves where that cannot.
 
 `useClones` in the suite copies a file with `cp` on the data volume, checks it took nearly no space,
 that a write to one leaves the other as it was, that each keeps its contents when the other is
@@ -693,6 +696,24 @@ removed and their space comes back once both are, and the refusals above; it lea
 for the next run and for `tools/mkdesktopfs.py --check`, which counts what each block's files are
 against the shared-block table. `keepsWhatClonesShare`, in `useFormatting`, withdraws the volume
 while a removed clone is still open, and checks the space comes back once its source is removed.
+
+## Copying within a file system
+
+`File.copyRange` copies part of one file into another where whatever stores the two can copy
+between them, without the bytes coming to this machine and going back, as an SMB server does
+([smb.md](smb.md#files-on-a-share)). Unlike a [clone](#clones) it takes time in proportion to what
+it copies, so it copies as much as takes a moment, says how much that was, and is asked again for
+the rest; whoever asks can show how far a copy has come and stop between two calls. The source is a
+File channel the caller holds, on the same volume or on another whose files the format also copies
+from (`Volume::copyAlsoFrom` in [volume.h](../user-include/filesystem/volume.h)), as SmbFs does
+between the shares of one server. Both files are written back first, under both their write locks,
+and the target's cached pages are dropped after. Shares alone copy so; desktopfs, which clones,
+answers `kNoCall`.
+
+The C library has it as Linux's and FreeBSD's `copy_file_range()`, which answers `EXDEV` for files
+no one file system copies between and `EOPNOTSUPP` where it cannot copy. The bytes are then the
+caller's to copy; the C library does not copy them itself, as Linux does for some files. A copy into
+a descriptor opened with `O_APPEND` is `EBADF`, and one of a range over itself `EINVAL`, as there.
 
 ## Holes
 

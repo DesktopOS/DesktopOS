@@ -865,6 +865,28 @@ public:
     co_return false;
   }
 
+  // Whether copyRange() works, which the library answers kNoCall for otherwise.
+  virtual bool copiesRanges() const { return false; }
+
+  // Copies up to `length` bytes of the regular file `from`, from `fromOffset`, into the regular
+  // file `into` at `offset`, where whatever stores them can without their coming here, and
+  // lengthens `into` as needed; its modification time becomes `modified`. `from` is a file of
+  // `source`, which is this format or one the volume was told it copies from
+  // (Volume::copyAlsoFrom), and holds all of the range, which does not overlap itself. The library
+  // writes both files back first and drops `into`'s cached pages after. `copied` receives how many
+  // bytes were, at least one and no more than takes a moment, and `updated` the entry of `into`.
+  // kNoCall for files this cannot copy between, as the default is. See
+  // services/files.md#copying-within-a-file-system.
+  virtual base::Async<SystemCallError> copyRange(Reader &reader, Format &source, const Place &from,
+                                                 uint64_t fromOffset, const Place &into,
+                                                 uint64_t offset, uint64_t length,
+                                                 uint64_t modified, uint64_t &copied,
+                                                 Entry &updated) {
+    (void)reader, (void)source, (void)from, (void)fromOffset, (void)into, (void)offset,
+        (void)length, (void)modified, (void)copied, (void)updated;
+    co_return SystemCallError::kNoCall;
+  }
+
   // Whether punch() works, which the library answers kNoCall for otherwise.
   virtual bool punches() const { return false; }
 
