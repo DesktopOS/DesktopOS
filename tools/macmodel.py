@@ -33,6 +33,9 @@ BOARD_MEMORY = "1G"
 # the ramdisk. The kernel goes at a multiple of 2 MB, which is all its boot protocol asks, and not at the start of a
 # gigabyte.
 LOADER_SIZE = 0x200000
+
+# What m1n1 reserves for the tree of the 16-inch model, which is more than the tree takes.
+TREE_SIZE = 0x2E754
 KERNEL_OFFSET = 0x2600000
 MEGABYTES_2 = 0x200000
 
@@ -53,6 +56,42 @@ LEVEL_HIGH = 4
 WIRED_LINES = 1024
 
 AIC, MESSAGES, IOMMU = 1, 2, 3
+
+# The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
+# tools/macmodel/input.cpp has the registers.
+CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
+KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
+LEVEL_LOW = 8
+
+# Each power manager's registers, and its domains: where each is, its name, and those it needs. One that is always on
+# is marked.
+POWER_MANAGERS = [
+    (
+        0x28E080000,
+        0x1C000,
+        [
+            (0x1D8, "afi", [], True),
+            (0x118, "pms", [], True),
+            (0x120, "gpio", ["pms", "sio"], False),
+        ],
+    ),
+    (
+        0x28E580000,
+        0xC000,
+        [
+            (0x148, "afnc2_ioa", ["afi"], True),
+            (0x150, "afnc2_ls", ["afnc2_ioa"], True),
+            (0x160, "afnc2_lw1", ["afnc2_ls"], True),
+            (0x180, "sio", ["afnc2_lw1"], False),
+            (0x1E8, "spi_p", ["sio"], False),
+            (0x208, "spi3", ["spi_p"], False),
+        ],
+    ),
+    (0x292280000, 0x4000, [(0x80, "nub_gpio", [], True)]),
+]
+DOMAINS = {
+    name: 16 + index for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
+}
 
 
 class Node:
@@ -132,9 +171,90 @@ def interrupt(number: int, kind: int = AIC_IRQ) -> bytes:
     return cells(kind, 0, number, LEVEL_HIGH)
 
 
-def devicetree(memory: int, ramdisk: tuple[int, int], arguments: str, iommu: bool, screen: int) -> bytes:
-    """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the kernel reads it, with the board's
-    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, and a screen if its pixels are anywhere."""
+def power_managers() -> list[Node]:
+    return [
+        Node(
+            f"power-management@{address:x}",
+            *(
+                Node(
+                    f"power-controller@{offset:x}",
+                    compatible=["apple,t6000-pmgr-pwrstate", "apple,pmgr-pwrstate"],
+                    reg=cells(offset, 4),
+                    label=name,
+                    phandle=DOMAINS[name],
+                    more={"#power-domain-cells": 0}
+                    | ({"apple,always-on": True} if always else {})
+                    | ({"power-domains": cells(*(DOMAINS[parent] for parent in parents))} if parents else {}),
+                )
+                for offset, name, parents, always in domains
+            ),
+            compatible=["apple,t6000-pmgr", "apple,pmgr", "syscon", "simple-mfd"],
+            reg=wide(address, size),
+            more={"#address-cells": 1, "#size-cells": 1},
+        )
+        for address, size, domains in POWER_MANAGERS
+    ]
+
+
+def pin_controller(address: int, pins: int, line: int, domain: str, phandle: int, *children: Node) -> Node:
+    return Node(
+        f"pinctrl@{address:x}",
+        *children,
+        compatible=["apple,t6000-pinctrl", "apple,pinctrl"],
+        reg=wide(address, 0x4000),
+        interrupts=b"".join(interrupt(line + group) for group in range(7)),
+        power_domains=DOMAINS[domain],
+        gpio_controller=True,
+        interrupt_controller=True,
+        phandle=phandle,
+        more={"apple,npins": pins, "#gpio-cells": 2, "#interrupt-cells": 2},
+    )
+
+
+def keyboard(present: bool) -> list[Node]:
+    """What the keyboard and touchpad need, and the two themselves if they are `present`."""
+    transport = Node(
+        "hid-transport@0",
+        compatible="apple,spi-hid-transport",
+        reg=0,
+        spi_max_frequency=8000000,
+        spi_cs_setup_delay_ns=65000,
+        spi_cs_hold_delay_ns=65000,
+        spi_cs_inactive_delay_ns=250000,
+        spien_gpios=cells(PINS, KEYBOARD_ENABLE_PIN, 0),
+        interrupts_extended=cells(NUB_PINS, KEYBOARD_INTERRUPT_PIN, LEVEL_LOW),
+    )
+    return [
+        *power_managers(),
+        pin_controller(0x2921F0000, 16, 0x26F, "nub_gpio", NUB_PINS),
+        pin_controller(
+            0x39B028000,
+            255,
+            0x1AB,
+            "gpio",
+            PINS,
+            Node("spi3-pins", pinmux=cells(*(1 << 16 | pin for pin in range(52, 56))), phandle=SPI_PINS),
+        ),
+        Node(
+            "spi@39b10c000",
+            *([transport] if present else []),
+            compatible=["apple,t6000-spi", "apple,spi"],
+            reg=wide(0x39B10C000, 0x4000),
+            interrupts=interrupt(0x455),
+            clocks=CLOCK,
+            pinctrl_0=SPI_PINS,
+            pinctrl_names="default",
+            power_domains=DOMAINS["spi3"],
+            status="okay",
+            more={"#address-cells": 1, "#size-cells": 0},
+        ),
+    ]
+
+
+def devicetree(memory: int, tree_at: int, ramdisk: tuple[int, int], arguments: str, iommu: bool, screen: int) -> bytes:
+    """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
+    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, and a screen, keyboard and touchpad if the screen's
+    pixels are anywhere."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -206,6 +326,7 @@ def devicetree(memory: int, ramdisk: tuple[int, int], arguments: str, iommu: boo
             interrupts=interrupt(1097),
             status="okay",
         ),
+        *keyboard(bool(screen)),
         # The rest is the board's.
         Node(
             "clock@9010000",
@@ -263,13 +384,15 @@ def devicetree(memory: int, ramdisk: tuple[int, int], arguments: str, iommu: boo
             interrupt_names=["phys", "virt", "hyp-phys", "hyp-virt"],
             interrupts=b"".join(interrupt(number, AIC_FIQ) for number in (2, 3, 0, 1)),
         ),
+        Node("clock-ref", compatible="fixed-clock", clock_frequency=24000000, phandle=CLOCK, more={"#clock-cells": 0}),
         soc,
         compatible=["apple,j316s", "apple,t6000", "apple,arm-platform"],
         model="Apple MacBook Pro (16-inch, M1 Pro, 2021)",
         interrupt_parent=AIC,
         more=address_cells,
     )
-    return flatten(root, [(MEMORY_BASE, LOADER_SIZE), ramdisk])
+    # m1n1 reserves what it passes, the tree with room to spare after it.
+    return flatten(root, [(MEMORY_BASE, LOADER_SIZE), (tree_at, TREE_SIZE), ramdisk])
 
 
 def align(value: int, alignment: int) -> int:
@@ -290,6 +413,10 @@ def megabytes(size: str) -> int:
     return int(size[:-1]) * unit if unit else int(size)
 
 
+def screen_address(memory: int) -> int:
+    return MEMORY_BASE + memory - SCREEN_MEMORY
+
+
 def build(output: str) -> None:
     """Compiles the monitor, which takes less time than asking whether it needs to be."""
     target = "--target=aarch64-none-elf"
@@ -303,15 +430,17 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        run("clang++", target, *options, "-c", os.path.join(SOURCES, "monitor.cpp"), "-o", "monitor.o")
+        for name in ("monitor", "input"):
+            run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
-        run("ld.lld", "-T", os.path.join(SOURCES, "monitor.ld"), "entry.o", "monitor.o", "-o", "monitor.elf")
+        run("ld.lld", "-T", os.path.join(SOURCES, "monitor.ld"), "entry.o", "monitor.o", "input.o", "-o", "monitor.elf")
         run("llvm-objcopy", "-O", "binary", "monitor.elf", os.path.abspath(output))
 
 
 def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     """The virt board's command, complete with its -append, made to boot the same media on the model. With `panel` it
-    has the Mac's own screen in place of the board's virtio GPU."""
+    has the Mac's own screen in place of the board's virtio GPU, and its keyboard and touchpad in place of the USB
+    keyboard."""
     build(os.path.join(directory, MONITOR))
 
     command = list(command)
@@ -322,10 +451,11 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     screen = 0
     usable = memory
     if panel:
-        gpu = next(index for index, word in enumerate(command) if word.startswith("virtio-gpu"))
-        del command[gpu - 1 : gpu + 1]
+        for replaced in ("virtio-gpu", "usb-kbd"):
+            at = next(index for index, word in enumerate(command) if word.startswith(replaced))
+            del command[at - 1 : at + 1]
         usable -= SCREEN_MEMORY
-        screen = MEMORY_BASE + usable
+        screen = screen_address(memory)
     iommu = ",iommu=smmuv3" if ",iommu=smmuv3" in command[command.index("-M") + 1] else ""
 
     with open(os.path.join(directory, kernel), "rb") as image:
@@ -339,7 +469,7 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
         raise SystemExit("The ramdisk does not fit in the model's memory; give it more with --memory.")
 
     with open(os.path.join(directory, DEVICETREE), "wb") as output:
-        output.write(devicetree(usable, (ramdisk_at, ramdisk_size), arguments, bool(iommu), screen))
+        output.write(devicetree(usable, tree_at, (ramdisk_at, ramdisk_size), arguments, bool(iommu), screen))
     with open(os.path.join(directory, PARAMETERS), "wb") as output:
         output.write(PARAMETERS_MAGIC + struct.pack("<5Q", memory, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS)))
 
@@ -369,3 +499,50 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
             for word in ("-device", f"loader,file={name},addr={address:#x},force-raw=on")
         ),
     ]
+
+
+# What reaches the modeled keyboard and touchpad: lines written to the board's serial port, laid out as README.md says.
+
+# The usage of each key on the HID keyboard page, by its name in QEMU.
+USAGES = (
+    {letter: 4 + index for index, letter in enumerate("abcdefghijklmnopqrstuvwxyz")}
+    | {digit: 30 + index for index, digit in enumerate("1234567890")}
+    | {f"f{number}": 57 + number for number in range(1, 13)}
+    | {"ret": 40, "esc": 41, "backspace": 42, "tab": 43, "spc": 44, "minus": 45, "equal": 46, "bracket_left": 47}
+    | {"bracket_right": 48, "backslash": 49, "semicolon": 51, "apostrophe": 52, "grave_accent": 53, "comma": 54}
+    | {"dot": 55, "slash": 56, "caps_lock": 57, "right": 79, "left": 80, "down": 81, "up": 82}
+)
+MODIFIERS = {name: index for index, name in enumerate(["ctrl", "shift", "alt", "meta_l", "ctrl_r", "shift_r", "alt_r"])}
+
+# The touchpad's surface in hundredths of a millimeter, which are its units, with the origin in its middle.
+TOUCHPAD_WIDTH, TOUCHPAD_HEIGHT = 16000, 10000
+
+
+def report(device: int, body: bytes) -> bytes:
+    return f"~{device:02x}{body.hex()}\n".encode()
+
+
+def key_report(held: set[str]) -> bytes:
+    """The keyboard with these keys down. A KeyError is a key it does not have."""
+    modifiers = sum(1 << MODIFIERS[name] for name in held if name in MODIFIERS)
+    keys = sorted(USAGES[name] for name in held - {"fn"} if name not in MODIFIERS)[:6]
+    return report(1, bytes([1, modifiers, 0, *keys, *[0] * (6 - len(keys)), "fn" in held]))
+
+
+def touch_report(fingers: list[tuple[int, int]], button: bool) -> bytes:
+    """The touchpad with fingers at these places, in hundredths of a millimeter from its top left corner."""
+    header = bytearray(48)
+    header[0], header[31] = 2, button
+    contacts = b"".join(
+        struct.pack("<2x2h10xH12x", x - TOUCHPAD_WIDTH // 2, TOUCHPAD_HEIGHT // 2 - y, 500) for x, y in fingers
+    )
+    return report(2, bytes(header) + contacts)
+
+
+def picture(pixels: bytes) -> bytes:
+    """The panel's pixels, 10 bits a channel, as 8 bits each of red, green and blue."""
+    whole = int.from_bytes(pixels, "little")
+    rgb = bytearray(len(pixels) // 4 * 3)
+    for channel, shift in enumerate((22, 12, 2)):
+        rgb[channel::3] = (whole >> shift).to_bytes(len(pixels), "little")[::4]
+    return bytes(rgb)

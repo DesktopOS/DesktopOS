@@ -23,10 +23,15 @@ each other. It is no evidence that the hardware is as written.
   only way to restart. Nothing turns the machine off, so a run ends with a restart.
 - **A GICv2m frame** for message interrupts, whose lines are the AIC's, in place of the
   Mac's own PCIe message controller.
+- **Power domains, two pin controllers and an SPI controller**, those the laptop's keyboard and
+  touchpad need.
 - **With `--hardware`, a panel** of 3456×2234 with 10 bits a channel, in the virtio GPU's
   place. As with the one Apple's loader leaves lit, its pixels are in memory past what the
   devicetree gives the kernel. QEMU shows no picture of it, since its displays have no such
-  format; `pmemsave` in QEMU's monitor writes the pixels to a file.
+  format; a `screenshot` step of `tools/drive.py --mac` does.
+- **With `--hardware`, the keyboard and touchpad** on the SPI controller, in the USB keyboard's
+  place. The USB tablet and mouse stay. [What they report](#the-keyboard-and-touchpad) is sent to
+  them from outside.
 - **With `--iommu`, an SMMUv3 with 16 KB pages alone** in front of PCIe. It is not a Mac's
   IOMMU, but what the kernel does differently for one is the same: its page is larger than
   the processor's, and it cannot translate the addresses RAM has.
@@ -35,13 +40,26 @@ each other. It is no evidence that the hardware is as written.
 An access the Mac would refuse stops the run with `KERNEL PANIC: the Mac model stopped:`,
 which says what it was and where. That covers a register the model does not have, one of
 the chip's registers accessed in another size than its own or mapped as anything but
-Device-nGnRnE, and a system register it does not know.
+Device-nGnRnE, and a system register it does not know. It covers a device used without its power
+domain, a domain turned off or turned on before one it needs, SPI data sent before the pins are
+connected, or faster or sooner than the keyboard takes it, and a damaged request to the keyboard.
+
+## The keyboard and touchpad
+
+`tools/drive.py start aarch64 --mac` boots the production build with them, and its steps use them:
+`type` and `key` the keyboard, and `touch` the touchpad, with one finger or several, pressed or not.
+The `click` and `move` steps use the USB tablet.
+
+A report reaches them as a line of text on the board's serial port, which `tools/drive.py` writes: a
+`~`, the device's number (`01` for the keyboard, `02` for the touchpad) and the report's bytes, in
+lowercase hexadecimal. Anything else that arrives is ignored. The functions at the end of
+[macmodel.py](../macmodel.py) make the lines.
 
 ## What it leaves out
 
 - EL2, which the model has for itself, and so virtual machines.
-- What an M1 Pro has and the board does not: its power domains, pins, SPI, I2C, SMC, SSD,
-  display controller, GPU and sound.
+- What else an M1 Pro has and the board does not: its other power domains, pins and SPI
+  controllers, I2C, SMC, SSD, display controller, GPU and sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -53,6 +71,7 @@ Device-nGnRnE, and a system register it does not know.
 | [macmodel.py](../macmodel.py) | Builds the monitor when a run starts, writes the devicetree, and turns the board's QEMU command into the model's |
 | [monitor.S](monitor.S) | The entry, the exception vectors and the way into the kernel |
 | [monitor.cpp](monitor.cpp) | Stage 2 tables without the pages of what is modeled, so that touching one arrives at EL2 and is carried out on the board's hardware |
+| [input.cpp](input.cpp) | The keyboard and touchpad, and the power domains, pins and SPI controller between them and the processor |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 
 The GIC delivers to the kernel directly. What the Mac raises as a FIQ is in the GIC's group

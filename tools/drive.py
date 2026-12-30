@@ -22,7 +22,8 @@ A step file is a JSON list of steps, each an object with one action:
     {"type": "ls /User\\n"}                               type text: US keyboard characters, \\n for Enter, \\t for Tab
     {"key": "meta-spc"}                                  press keys together: QEMU qcode names joined by "-", plus
                                                          the aliases meta, super, ctrl, enter, space, escape and
-                                                         single characters ("ctrl-c", "shift-tab", "meta-q")
+                                                         single characters ("ctrl-c", "shift-tab", "meta-q"),
+                                                         and fn with --mac ("fn-f1")
     {"key": "meta", "hold": 2}                           hold them down this many seconds rather than 0.03; the
                                                          steps after it run while they are held
     {"click": [x, y], "button": "left", "count": 1}      move to a pixel and click; button left, right, middle, back or
@@ -56,6 +57,10 @@ A step file is a JSON list of steps, each an object with one action:
                                                          pass (default 10). A channel may differ by one level.
                                                          --update writes the screen as it is instead. See
                                                          tools/drive/README.md
+    {"touch": [[x, y], [x, y]], "fingers": 1,            with --mac, put fingers side by side on the touchpad, the
+     "press": false, "seconds": 0.2}                     first at the first place, and slide them to the second in
+                                                         this time; press holds the button down meanwhile. Places
+                                                         are in millimeters on its 160x100 surface
     {"sleep": 2}                                         wait this many seconds
     {"link": false}                                      take the network's cable out, or with true put it back:
                                                          QEMU's set_link on the machine's network, net0
@@ -73,6 +78,10 @@ Vulkan. Its display gives QMP no picture, so the screenshot and golden steps fai
 /tmp/desktop-drive-*/vnc.sock shows it. On macOS it boots the UTM machine, which keys and the pointer reach as they
 reach ordinary QEMU, but which has no VNC server, so the resize, plug and unplug steps fail as well; see
 tools/utm/README.md.
+
+--mac boots the aarch64 build on the stand-in for a MacBook Pro tools/run.py --mac uses, with its panel, keyboard and
+touchpad (tools/macmodel/README.md). Keys go to that keyboard and touch steps to that touchpad, and the click and move
+steps to a USB tablet. The steps that change displays fail, and so does --size.
 
 "Desktop shell is ready" in the log is how to know the desktop is up. Writes the guest made in the last few seconds
 before QEMU ends may not reach Data.img; --fresh starts from the data volume the build made. --encrypt PASSWORD
@@ -110,6 +119,7 @@ import time
 import zlib
 from contextlib import suppress
 
+import macmodel
 import run
 from layout import ARCHITECTURES, ROOT, build_directory, output_directory
 from utm_runtime import Unavailable
@@ -211,6 +221,7 @@ ACTIONS = {
     "unplug": set(),
     "screenshot": {"head"},
     "golden": {"ignore", "timeout", "head"},
+    "touch": {"fingers", "press", "seconds"},
     "sleep": set(),
     "link": set(),
 }
@@ -234,7 +245,7 @@ def button_of(step) -> str:
 def action_of(step) -> str:
     if not isinstance(step, dict):
         raise StepError("a step is a JSON object")
-    actions = [key for key in step if key in ACTIONS]
+    actions = ["touch"] if "touch" in step else [key for key in step if key in ACTIONS]
     if len(actions) != 1:
         raise StepError("a step has exactly one of " + ", ".join(ACTIONS))
     action = actions[0]
@@ -431,8 +442,10 @@ class Machine:
             raise
 
     def boot(self, arguments) -> None:
-        command = run.qemu_command(self.directory, False)
-        self.size = configured_size(command)
+        self.mac = arguments.mac
+        self.held: set[str] = set()
+        command = run.qemu_command(self.directory, self.mac)
+        self.size = (macmodel.SCREEN_WIDTH, macmodel.SCREEN_HEIGHT) if self.mac else configured_size(command)
         if arguments.size:
             self.size = set_size(command, arguments.size)
         self.outputs = arguments.outputs
@@ -481,11 +494,15 @@ class Machine:
         vulkan = arguments.graphics == "vulkan"
         self.utm = vulkan and sys.platform == "darwin"
         command += ["-display", "none", "-qmp", "unix:" + self.qmp_path + ",server=on,wait=off"]
-        if not self.utm:
+        if not self.utm and not self.mac:
             command += ["-vnc", "unix:" + self.vnc_path]
             for head in range(1, self.outputs):
                 command += ["-vnc", f"unix:{self.vnc_for(head)},id=head{head},display={run.GPU_ID},head={head}"]
         run.set_command_line(self.directory, self.architecture, command, arguments.command_line)
+        if self.mac:
+            memory = macmodel.megabytes(command[command.index("-m") + 1]) * 0x100000
+            self.pixels = macmodel.screen_address(memory)
+            command = macmodel.convert(command, self.directory, True)
         environment = None
         if vulkan:
             runtime = run.graphics_runtime(build_directory(self.architecture), self.architecture)
@@ -505,7 +522,7 @@ class Machine:
             command,
             cwd=self.directory,
             env=environment,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if self.mac else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             start_new_session=True,
@@ -583,7 +600,23 @@ class Machine:
                 raise StepError("QEMU has exited")
             self.qmp.execute(name, arguments)
 
+    def send_report(self, line: bytes) -> None:
+        """Sends what the modeled keyboard or touchpad reports, which reaches it through the machine's serial port."""
+        with self.qmp_lock:
+            if self.process is None:
+                raise StepError("QEMU has exited")
+            self.process.stdin.write(line)
+            self.process.stdin.flush()
+
     def key_event(self, code: str, down: bool) -> None:
+        if self.mac:
+            held = self.held | {code} if down else self.held - {code}
+            try:
+                self.send_report(macmodel.key_report(held))
+            except KeyError:
+                raise StepError("the modeled keyboard has no key " + code) from None
+            self.held = held
+            return
         self.command(
             "input-send-event",
             {"events": [{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": code}}}]},
@@ -731,6 +764,31 @@ class Machine:
             self.button("wheel-down" if notches > 0 else "wheel-up", False)
         return ""
 
+    def do_touch(self, value, step) -> str:
+        if not self.mac:
+            raise StepError("only --mac gives the machine a touchpad")
+        if not (isinstance(value, list) and len(value) == 2):
+            raise StepError("touch takes [[x, y], [x, y]]")
+        (x0, y0), (x1, y1) = point(value[0]), point(value[1])
+        fingers = step.get("fingers", 1)
+        seconds = step.get("seconds", 0.2)
+        if not isinstance(fingers, int) or not 1 <= fingers <= 5:
+            raise StepError("fingers is from 1 to 5")
+        if not isinstance(seconds, (int, float)) or not 0 < seconds <= 10:
+            raise StepError("seconds is more than 0 and at most 10")
+
+        # A report every 10 ms, near what the touchpad sends, with the fingers 20 mm apart.
+        reports = max(2, round(seconds * 100))
+        pressed = bool(step.get("press", False))
+        for index in range(reports):
+            x, y = (100 * (a + (b - a) * index / (reports - 1)) for a, b in ((x0, x1), (y0, y1)))
+            places = [(round(x) + 2000 * finger, round(y)) for finger in range(fingers)]
+            self.send_report(macmodel.touch_report(places, pressed))
+            time.sleep(0.01)
+        self.send_report(macmodel.touch_report([], False))
+        time.sleep(0.05)
+        return ""
+
     def do_sleep(self, value, step) -> str:
         if not isinstance(value, (int, float)) or value < 0:
             raise StepError("sleep takes seconds")
@@ -756,6 +814,13 @@ class Machine:
         if self.utm:
             raise StepError("the UTM machine's display gives QMP no picture")
         path = os.path.join(self.private, "screen.ppm")
+        if self.mac:
+            width, height = self.size
+            self.command("pmemsave", {"val": self.pixels, "size": width * height * 4, "filename": path})
+            with open(path, "rb") as source:
+                rgb = macmodel.picture(source.read())
+            os.remove(path)
+            return width, height, rgb
         arguments = {"filename": path}
         if self.outputs != 1:
             arguments |= {"device": run.GPU_ID, "head": head}
@@ -778,8 +843,8 @@ class Machine:
         width, height = point(value)
         if width < 64 or height < 64:
             raise StepError("too small a screen")
-        if self.utm:
-            raise StepError("the UTM machine has no VNC server to ask for a size")
+        if self.utm or self.mac:
+            raise StepError("this machine has no VNC server to ask for a size")
         head = self.head_of(step)
         run.request_size(self.vnc_for(head), width, height)
         deadline = time.monotonic() + RESIZE_SECONDS
@@ -793,8 +858,8 @@ class Machine:
         width, height = point(value)
         if width < 64 or height < 64:
             raise StepError("too small a screen")
-        if self.utm:
-            raise StepError("the UTM machine has no VNC server to plug an output in through")
+        if self.utm or self.mac:
+            raise StepError("this machine has no VNC server to plug an output in through")
         run.request_size(self.vnc_for(self.head_of(step)), width, height)
         return ""
 
@@ -803,8 +868,8 @@ class Machine:
 
         QEMU passes a size on only when it differs from the last one asked for, and the first output starts with none
         asked for, which is a size of nothing already; so that output is first asked for the size it has."""
-        if self.utm:
-            raise StepError("the UTM machine has no VNC server to unplug an output through")
+        if self.utm or self.mac:
+            raise StepError("this machine has no VNC server to unplug an output through")
         head = self.head_of({"head": value})
         if head == 0:
             run.request_size(self.vnc_for(head), *self.screen(0)[:2])
@@ -1088,6 +1153,8 @@ def start(arguments) -> int:
         command += ["--bluetooth"]
     if arguments.camera:
         command += ["--camera"]
+    if arguments.mac:
+        command += ["--mac"]
     command += ["--graphics", arguments.graphics]
     with open(server_log, "w", encoding="utf-8") as output:
         server = subprocess.Popen(
@@ -1198,6 +1265,11 @@ def main() -> int:
             default="cpu",
             help="cpu: the guest draws with the CPU. vulkan: a Venus GPU, with no screenshots",
         )
+        command.add_argument(
+            "--mac",
+            action="store_true",
+            help="a stand-in for a MacBook Pro with an M1 Pro, with its panel, keyboard and touchpad",
+        )
 
     def build_options(command) -> None:
         command.add_argument("--fresh", action="store_true", help="start from the data volume the build made")
@@ -1243,6 +1315,11 @@ def main() -> int:
     arguments = parser.parse_args()
     if getattr(arguments, "private_network", None) and arguments.forward:
         parser.error("--forward needs the user network, which --private-network takes the place of")
+    if getattr(arguments, "mac", False):
+        if arguments.architecture != "aarch64":
+            parser.error("--mac is a machine for the aarch64 build")
+        if arguments.size or arguments.outputs != 1 or arguments.tpm or arguments.graphics != "cpu":
+            parser.error("--size, --outputs, --tpm and --graphics need the virt board, which --mac replaces")
     if arguments.command == "run":
         return run_once(arguments)
     if arguments.command == "start":

@@ -6,8 +6,9 @@
  *   The Mac model
  *   Desktop Tools
  **********************************************************/
-#include <stddef.h>
-#include <stdint.h>
+#include "monitor.h"
+
+#include "input.h"
 
 // Makes QEMU's virt board look to a kernel at EL1 like an M1 Pro Mac, as far as the kernel's own
 // drivers can tell. See README.md for what it models and how.
@@ -17,6 +18,7 @@
 // so touching one arrives here and is carried out on the board's own hardware. HCR_EL2.TIDCP does
 // the same for Apple's system registers.
 
+namespace desktop::macmodel {
 namespace {
 // What tools/macmodel.py tells the monitor, at kParametersAddress.
 struct Parameters {
@@ -63,15 +65,6 @@ void write64(uint64_t address, uint64_t value) {
   *reinterpret_cast<volatile uint64_t *>(address) = value;
 }
 
-#define READ_REGISTER(name)                                                                        \
-  ({                                                                                               \
-    uint64_t value;                                                                                \
-    asm volatile("mrs %0, " name : "=r"(value));                                                   \
-    value;                                                                                         \
-  })
-#define WRITE_REGISTER(name, value)                                                                \
-  asm volatile("msr " name ", %0" ::"r"(static_cast<uint64_t>(value)) : "memory")
-
 void put(char c) {
   while (read32(kBoardSerial + 0x18) & (1 << 5)) {
   }
@@ -106,8 +99,8 @@ uint64_t secureCall(uint64_t function, uint64_t first = 0, uint64_t second = 0,
   }
 }
 
-// The kernel did something the Mac would not have let it, or this does not model. tools/run.py
-// reads the line as a panic's.
+} // namespace
+
 [[noreturn]] void fail(const char *what, uint64_t value) {
   print("\nKERNEL PANIC: the Mac model stopped: ");
   print(what);
@@ -121,24 +114,7 @@ uint64_t secureCall(uint64_t function, uint64_t first = 0, uint64_t second = 0,
   }
 }
 
-class Lock {
-public:
-  void take() {
-    while (__atomic_exchange_n(&held_, 1u, __ATOMIC_ACQUIRE)) {
-    }
-  }
-  void drop() { __atomic_store_n(&held_, 0u, __ATOMIC_RELEASE); }
-
-private:
-  uint32_t held_ = 0;
-};
-
-struct Region {
-  explicit Region(Lock &lock) : lock(lock) { lock.take(); }
-  ~Region() { lock.drop(); }
-  Lock &lock;
-};
-
+namespace {
 uint64_t thisProcessor() { return READ_REGISTER("tpidr_el2"); }
 
 const Parameters &parameters() { return *reinterpret_cast<const Parameters *>(kParametersAddress); }
@@ -261,9 +237,16 @@ constexpr uint32_t kMessageLast = 111;
 constexpr uint32_t kSoftwareLine = 255 + 32;
 constexpr uint32_t kNoLine = ~0u;
 
+// The board's serial port, which interrupts when something arrives. The line is this program's: the
+// kernel's tree does not list it.
+constexpr uint32_t kSerialInterrupt = 1 + 32;
+
 Lock ControllerLock;
 uint32_t Masked[kLineCount / 32];
 uint32_t Software[kLineCount / 32];
+
+// Lines held by what input.cpp models.
+uint32_t Levels[kLineCount / 32];
 uint32_t NextTarget;
 bool ControllerEnabled;
 
@@ -273,7 +256,8 @@ uint32_t boardLine(uint32_t line) {
   if ((line >= kMessageFirst) && (line <= kMessageLast)) {
     return line + 32;
   }
-  if ((line >= kWiredBase) && (line < kWiredBase + kMessageFirst)) {
+  if ((line >= kWiredBase) && (line < kWiredBase + kMessageFirst) &&
+      (line - kWiredBase + 32 != kSerialInterrupt)) {
     return line - kWiredBase + 32;
   }
   return kNoLine;
@@ -301,10 +285,12 @@ void routeBoardLine(uint32_t interrupt) {
   write64(kDistributor + 0x6000 + interrupt * uint64_t{8}, NextTarget);
 }
 
-// The first line software has raised, and nothing masks, that the board has no counterpart for.
+// The first line raised by software or by what is modeled, and that nothing masks, that the board
+// has no counterpart for.
 uint32_t nextSoftwareLine() {
   for (uint32_t word = 0; word < kLineCount / 32; ++word) {
-    for (auto lines = Software[word] & ~Masked[word]; lines; lines &= lines - 1) {
+    auto raised = Software[word] | Levels[word];
+    for (auto lines = raised & ~Masked[word]; lines; lines &= lines - 1) {
       auto line = word * 32 + static_cast<uint32_t>(__builtin_ctz(lines));
       if (boardLine(line) == kNoLine) {
         return line;
@@ -362,10 +348,16 @@ void withdrawLine(uint32_t line) {
   }
 }
 
-// Takes the next line for this processor and masks it, as the Mac's controller does.
-uint32_t readEvent() {
-  Region region(ControllerLock);
+// What arrives on the board's serial port, a report for the modeled keyboard or touchpad. The
+// interrupt is cleared first: a character that comes after the last is read raises it again.
+void takeSerial() {
+  write32(kBoardSerial + 0x44, 0x7ff);
+  while (!(read32(kBoardSerial + 0x18) & (1 << 4))) {
+    takeCharacter(static_cast<char>(read32(kBoardSerial)));
+  }
+}
 
+uint32_t acknowledgeInterrupt() {
   // Group 0 aside for a moment: while one of its interrupts is pending, the board has nothing to
   // acknowledge in group 1.
   WRITE_REGISTER("s3_0_c12_c12_6", 0);
@@ -373,10 +365,22 @@ uint32_t readEvent() {
   auto interrupt = static_cast<uint32_t>(READ_REGISTER("s3_0_c12_c12_0"));
   WRITE_REGISTER("s3_0_c12_c12_6", 1);
   asm volatile("isb");
+  return interrupt;
+}
+
+// Takes the next line for this processor and masks it, as the Mac's controller does.
+uint32_t readEvent() {
+  auto interrupt = acknowledgeInterrupt();
   if (interrupt >= 1020) {
     return 0;
   }
+  if (interrupt == kSerialInterrupt) {
+    takeSerial();
+    WRITE_REGISTER("s3_0_c12_c12_1", interrupt);
+    return 0;
+  }
 
+  Region region(ControllerLock);
   auto line = (interrupt == kSoftwareLine) ? nextSoftwareLine() : macLine(interrupt);
   if (line != kNoLine) {
     maskLine(line);
@@ -452,6 +456,19 @@ void writeController(uint64_t offset, uint32_t value) {
   fail("a write to interrupt controller register", offset);
 }
 
+} // namespace
+
+void setLine(uint32_t line, bool raised) {
+  Region region(ControllerLock);
+  if (raised) {
+    Levels[line / 32] |= bitOf(line);
+    raiseSoftwareLines();
+  } else {
+    Levels[line / 32] &= ~bitOf(line);
+  }
+}
+
+namespace {
 uint64_t redistributor() {
   // The virt board has its processors' frames in order.
   return kRedistributors + thisProcessor() * kRedistributorStride;
@@ -480,6 +497,12 @@ void initializeInterrupts() {
   }
   write32(kDistributor, 0x11);
   setBoardLine(kSetEnable, kSoftwareLine);
+
+  // The serial port, with its FIFOs on, interrupting for what arrives.
+  write32(kBoardSerial + 0x2c, 0x70);
+  write32(kBoardSerial + 0x30, 0x301);
+  write32(kBoardSerial + 0x38, (1 << 4) | (1 << 6));
+  setBoardLine(kSetEnable, kSerialInterrupt);
 }
 
 void initializeProcessorInterrupts() {
@@ -605,10 +628,6 @@ void writeSerial(uint64_t offset, uint32_t value) {
 }
 
 /**********************************************************
- *   Traps
- **********************************************************/
-
-/**********************************************************
  *   The board's devices made to look different
  **********************************************************/
 
@@ -645,6 +664,10 @@ void writeIommu(uint64_t offset, uint64_t value, bool wide) {
     write32(kBoardIommu + offset, static_cast<uint32_t>(value));
   }
 }
+
+/**********************************************************
+ *   Traps
+ **********************************************************/
 
 void handleRegister(uint64_t *registers, uint32_t syndrome) {
   auto read = syndrome & 1;
@@ -738,6 +761,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   } else if (within(kWatchdog, 0x4000)) {
     write ? writeWatchdog(address - kWatchdog, value)
           : void(result = readWatchdog(address - kWatchdog));
+  } else if (isInput(address)) {
+    write ? writeInput(address, value) : void(result = readInput(address));
   } else {
     fail("an access to nothing, at", address);
   }
@@ -747,6 +772,9 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   }
 }
 } // namespace
+} // namespace desktop::macmodel
+
+using namespace desktop::macmodel;
 
 extern "C" {
 void secondary();
