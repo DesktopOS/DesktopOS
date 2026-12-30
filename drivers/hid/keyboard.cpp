@@ -20,6 +20,9 @@ constexpr uint32_t kUsageFirstKey = 0x04;
 // far more describes something other than a keyboard.
 constexpr unsigned kMaximumSlots = 64;
 
+// The fn key's usage on Apple's page.
+constexpr uint32_t kUsageFn = 0x03;
+
 // The index in KeysDown of `usage`, which has its page in the top half, if it is a key's.
 std::optional<size_t> keyOf(uint32_t usage) {
   auto number = usage & 0xffff;
@@ -30,8 +33,13 @@ std::optional<size_t> keyOf(uint32_t usage) {
     }
     break;
   case kPageConsumer:
-    if (number && (number < KeysDown().size() - kConsumerKeys)) {
+    if (number && (number < kConsumerKeyCount)) {
       return kConsumerKeys + number;
+    }
+    break;
+  case kPageApple:
+    if (number == kUsageFn) {
+      return kFnKey;
     }
     break;
   }
@@ -50,6 +58,73 @@ template <typename Visit> void eachUsage(const Field &field, Visit visit) {
   }
 }
 } // namespace
+
+uint32_t appleKey(uint32_t key, bool fn) {
+  // The keyboard page's F1 and its editing keys, then the consumer page's controls.
+  constexpr uint32_t kF1 = 0x3a;
+  constexpr uint32_t kBrightnessUp = kConsumerKeys + 0x6f;
+  constexpr uint32_t kBrightnessDown = kConsumerKeys + 0x70;
+  constexpr uint32_t kNextTrack = kConsumerKeys + 0xb5;
+  constexpr uint32_t kPreviousTrack = kConsumerKeys + 0xb6;
+  constexpr uint32_t kPlayPause = kConsumerKeys + 0xcd;
+  constexpr uint32_t kMute = kConsumerKeys + 0xe2;
+  constexpr uint32_t kVolumeUp = kConsumerKeys + 0xe9;
+  constexpr uint32_t kVolumeDown = kConsumerKeys + 0xea;
+  constexpr uint32_t kAllApplications = kConsumerKeys + 0x2a2;
+  if (!fn) {
+    switch (key) {
+    case kF1:
+      return kBrightnessDown;
+    case kF1 + 1:
+      return kBrightnessUp;
+    case kF1 + 3:
+      return kAllApplications;
+    case kF1 + 6:
+      return kPreviousTrack;
+    case kF1 + 7:
+      return kPlayPause;
+    case kF1 + 8:
+      return kNextTrack;
+    case kF1 + 9:
+      return kMute;
+    case kF1 + 10:
+      return kVolumeDown;
+    case kF1 + 11:
+      return kVolumeUp;
+    default:
+      return key;
+    }
+  }
+
+  constexpr uint32_t kEnter = 0x28;
+  constexpr uint32_t kBackspace = 0x2a;
+  constexpr uint32_t kInsert = 0x49;
+  constexpr uint32_t kHome = 0x4a;
+  constexpr uint32_t kPageUp = 0x4b;
+  constexpr uint32_t kDelete = 0x4c;
+  constexpr uint32_t kEnd = 0x4d;
+  constexpr uint32_t kPageDown = 0x4e;
+  constexpr uint32_t kRight = 0x4f;
+  constexpr uint32_t kLeft = 0x50;
+  constexpr uint32_t kDown = 0x51;
+  constexpr uint32_t kUp = 0x52;
+  switch (key) {
+  case kEnter:
+    return kInsert;
+  case kBackspace:
+    return kDelete;
+  case kRight:
+    return kEnd;
+  case kLeft:
+    return kHome;
+  case kDown:
+    return kPageDown;
+  case kUp:
+    return kPageUp;
+  default:
+    return key;
+  }
+}
 
 bool KeyboardLayout::describe(const ReportMap &reports, const std::vector<uint16_t> &applications) {
   *this = KeyboardLayout();
@@ -75,7 +150,10 @@ bool KeyboardLayout::describe(const ReportMap &reports, const std::vector<uint16
   };
 
   for (const auto &field : reports.fields()) {
-    if (ours(field) && ((field.usagePage == kPageKeyboard) || (field.usagePage == kPageConsumer))) {
+    auto fn = (field.usagePage == kPageApple) && field.variable && (field.usage == kUsageFn);
+    if (ours(field) &&
+        (fn || (field.usagePage == kPageKeyboard) || (field.usagePage == kPageConsumer))) {
+      hasFn_ = hasFn_ || fn;
       fields_.push_back(field);
       keys_ += field.variable ? 1 : field.count;
     }

@@ -24,6 +24,9 @@ constexpr uint16_t kPageButton = 0x09;
 constexpr uint16_t kPageDigitizer = 0x0d;
 constexpr uint16_t kPageConsumer = 0x0c;
 
+// Apple's own page, on which its keyboards report their fn key.
+constexpr uint16_t kPageApple = 0xff;
+
 constexpr uint32_t kUsagePointer = 0x01;
 constexpr uint32_t kUsageMouse = 0x02;
 constexpr uint32_t kUsageKeyboard = 0x06;

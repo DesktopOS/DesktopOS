@@ -23,9 +23,21 @@ namespace desktop::hid {
 // Where consumer page usages start in KeysDown.
 constexpr uint32_t kConsumerKeys = 0x100;
 
+constexpr uint32_t kConsumerKeyCount = 0x400;
+
+// Where the fn key of an Apple keyboard is in KeysDown.
+constexpr uint32_t kFnKey = kConsumerKeys + kConsumerKeyCount;
+
 // One bit for each key: a keyboard page usage is its own index, where usages from 0xe0 are the
-// modifiers, and a consumer page usage, up to 0x3ff, is at kConsumerKeys plus its number.
-using KeysDown = std::bitset<kConsumerKeys + 0x400>;
+// modifiers, and a consumer page usage is at kConsumerKeys plus its number.
+using KeysDown = std::bitset<kFnKey + 1>;
+
+// What a key of an Apple keyboard with an fn key means, as an index in KeysDown. Such a keyboard
+// sends the same usage whether or not fn is held, and leaves what fn changes to the computer: the
+// top row's keys do what is printed on them unless it is held, and the arrows, Backspace and Enter
+// stand for the editing keys the keyboard has no room for while it is. F3, F5 and F6, whose
+// pictures have no counterpart here, are always themselves.
+uint32_t appleKey(uint32_t key, bool fn);
 
 // An output report to send: its ID, or zero for a descriptor declaring none, and its body.
 struct OutputReport {
@@ -42,6 +54,9 @@ public:
 
   // Whether a keyboard collection is among them, rather than consumer controls alone.
   bool typing() const { return typing_; }
+
+  // Whether the keyboard reports an fn key, which only Apple's do.
+  bool hasFn() const { return hasFn_; }
 
   // How many keys a report can say are down: one per variable field, as modifiers are reported,
   // and one per slot of an array field.
@@ -62,5 +77,6 @@ private:
   std::optional<Field> capsLockLight_;
   unsigned keys_ = 0;
   bool typing_ = false;
+  bool hasFn_ = false;
 };
 } // namespace desktop::hid

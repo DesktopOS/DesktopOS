@@ -28,6 +28,7 @@
 #include <hid.rpc.h>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
+#include <map>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -359,6 +360,11 @@ struct BoundDevice {
   // time, so presses and releases are the difference it makes.
   hid::KeysDown down;
 
+  // Whether the keyboard leaves what its fn key changes to this driver, and what each key that is
+  // down meant when it was pressed, which its release has to match.
+  bool apple = false;
+  std::map<uint32_t, uint32_t> meanings;
+
   // The repeating usage, and the current repeat generation: a task started for an earlier key sees
   // the generation has moved on and stops rather than repeating over its replacement.
   uint32_t repeating = 0;
@@ -400,21 +406,43 @@ base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint
   }
 }
 
+// What a key that has just gone down means, until it is released.
+uint32_t press(BoundDevice &device, uint32_t usage, bool fn) {
+  auto meaning = device.apple ? hid::appleKey(usage, fn) : usage;
+  if (meaning != usage) {
+    device.meanings[usage] = meaning;
+  }
+  return meaning;
+}
+
+uint32_t release(BoundDevice &device, uint32_t usage) {
+  auto found = device.meanings.find(usage);
+  if (found == device.meanings.end()) {
+    return usage;
+  }
+  auto meaning = found->second;
+  device.meanings.erase(found);
+  return meaning;
+}
+
 // Computes what changed since the last report.
 void accept(base::Executor &executor, BoundDevice &device, const hid::KeysDown &down,
             uint64_t time) {
   bool changed = false;
   uint32_t pressed = 0;
+  auto repeated = ::Key::UNKNOWN;
   for (uint32_t usage = 0; usage < down.size(); ++usage) {
     if (down[usage] == device.down[usage]) {
       continue;
     }
 
-    auto key = translateUsage(usage);
+    auto meaning = down[usage] ? press(device, usage, down[hid::kFnKey]) : release(device, usage);
+    auto key = translateUsage(meaning);
     push(device, key, down[usage] ? ::KeyAction::PRESS : ::KeyAction::RELEASE, time);
     changed = changed || (key != ::Key::UNKNOWN);
-    if (down[usage] && repeatable(usage) && (key != ::Key::UNKNOWN)) {
+    if (down[usage] && repeatable(meaning) && (key != ::Key::UNKNOWN)) {
       pressed = usage;
+      repeated = key;
     }
   }
 
@@ -424,7 +452,7 @@ void accept(base::Executor &executor, BoundDevice &device, const hid::KeysDown &
   if (pressed) {
     device.repeating = pressed;
     ++device.generation;
-    executor.spawn(repeat(executor, device, translateUsage(pressed), device.generation));
+    executor.spawn(repeat(executor, device, repeated, device.generation));
   } else if (device.repeating && !down[device.repeating]) {
     device.repeating = 0;
     ++device.generation;
@@ -443,7 +471,7 @@ void releaseHeld(BoundDevice &device) {
   ++device.generation;
   for (uint32_t usage = 0; usage < device.down.size(); ++usage) {
     if (device.down[usage]) {
-      push(device, translateUsage(usage), ::KeyAction::RELEASE, now());
+      push(device, translateUsage(release(device, usage)), ::KeyAction::RELEASE, now());
     }
   }
   device.down.reset();
@@ -645,6 +673,12 @@ public:
       co_return;
     }
 
+    // Other makers' keyboards may report an fn key too, but send what it changes themselves.
+    constexpr uint16_t kAppleUsb = 0x05ac;
+    constexpr uint16_t kAppleBluetooth = 0x004c;
+    auto vendor = described.results().getVendor();
+    device->apple =
+        device->layout.hasFn() && ((vendor == kAppleUsb) || (vendor == kAppleBluetooth));
     device->boot = described.results().getBoot();
     executor_.spawn(pump(executor_, *device));
     servers_.push_back(std::make_unique<KeyboardDeviceServer>(executor_, *device));

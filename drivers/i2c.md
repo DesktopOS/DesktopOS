@@ -328,7 +328,10 @@ transports:
   generates repeats itself after 500 ms at 30 per second, since HID has no repeat. Of the consumer
   page it maps volume and brightness up and down, which repeat, and mute, play/pause, next and
   previous track, stop, and the [launcher key](../services/windows.md#panel-events), which do not,
-  and drops the rest. It lights Caps Lock through an output report ([Keyboard
+  and drops the rest. An Apple keyboard reports its fn key and leaves what that changes to the
+  computer, so for one the driver decides it (`appleKey` in [keyboard.h](hid/keyboard.h)): the top
+  row does what is printed on it unless fn is held, and with fn the arrows are Home, End, Page Up and
+  Page Down, Backspace is Delete and Enter is Insert. It lights Caps Lock through an output report ([Keyboard
   lights](README.md#keyboard-lights)).
 
 `describe` gives the whole descriptor and which of its collections the function holds. HidKeyboard

@@ -808,6 +808,42 @@ void testIdentifiedLights() {
   assert(lit && (lit->reportId == 1) && (lit->body == std::vector<uint8_t>{0x02}));
 }
 
+// Apple's keyboard in a laptop, whose fn key is a bit on a page of Apple's after the key slots, and
+// what the keys mean with it held and without.
+void testAppleKeyboard() {
+  const uint8_t map[] = {
+      0x05, 0x01, 0x09, 0x06, 0xa1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xe0, 0x29,
+      0xe7, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01,
+      0x75, 0x08, 0x81, 0x01, 0x95, 0x06, 0x75, 0x08, 0x26, 0xff, 0x00, 0x05, 0x07,
+      0x19, 0x00, 0x2a, 0xff, 0x00, 0x81, 0x00, 0x05, 0xff, 0x09, 0x03, 0x25, 0x01,
+      0x75, 0x01, 0x95, 0x01, 0x81, 0x02, 0x95, 0x07, 0x81, 0x01, 0xc0,
+  };
+  ReportMap reports;
+  assert(reports.parse(map, sizeof(map)));
+  KeyboardLayout layout;
+  assert(layout.describe(reports, {0}));
+  assert(layout.hasFn() && layout.typing());
+
+  KeysDown down;
+  const uint8_t both[] = {0x00, 0x00, 0x3a, 0x52, 0x00, 0x00, 0x00, 0x00, 0x01};
+  assert(layout.decode(1, both, sizeof(both), down));
+  assert(down.count() == 3 && down[0x3a] && down[0x52] && down[kFnKey]);
+  const uint8_t none[] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
+  assert(layout.decode(1, none, sizeof(none), down) && down.none());
+
+  assert(appleKey(0x3a, false) == kConsumerKeys + 0x70 && appleKey(0x3a, true) == 0x3a);
+  assert(appleKey(0x45, false) == kConsumerKeys + 0xe9 && appleKey(0x45, true) == 0x45);
+  assert(appleKey(0x3c, false) == 0x3c && appleKey(0x3c, true) == 0x3c);
+  assert(appleKey(0x52, false) == 0x52 && appleKey(0x52, true) == 0x4b);
+  assert(appleKey(0x2a, false) == 0x2a && appleKey(0x2a, true) == 0x4c);
+  assert(appleKey(0x04, true) == 0x04 && appleKey(kFnKey, true) == kFnKey);
+
+  // Other keyboards have none.
+  ReportMap plain;
+  assert(plain.parse(kBootKeyboard, sizeof(kBootKeyboard)));
+  assert(layout.describe(plain, {0}) && !layout.hasFn());
+}
+
 // A gamepad beside a keyboard, whose descriptor the gamepad's is cut from: the report size and
 // count the keyboard's leaves are the gamepad's buttons'.
 void testDescriptorOf() {
@@ -849,6 +885,7 @@ int main() {
   testKeyboard();
   testConsumerControls();
   testIdentifiedLights();
+  testAppleKeyboard();
   testDescriptorOf();
   return 0;
 }
