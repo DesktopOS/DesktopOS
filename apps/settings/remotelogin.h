@@ -111,6 +111,9 @@ private:
   std::string fingerprint_;
   std::vector<Session> sessions_;
   std::vector<std::string> addresses_;
+
+  // What the local network finds this computer by, or empty.
+  std::string localName_;
   ui::State<bool> on_{false}, limited_{false}, awake_{true};
   std::vector<std::unique_ptr<Key>> keys_;
   std::vector<std::string> profiles_;

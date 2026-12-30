@@ -903,7 +903,8 @@ Linux's `/etc/resolv.conf` names `127.0.0.53`, where the agent answers DNS quest
 TCP by asking the worker, which looks the names up as the host does
 ([name resolution](network.md#name-resolution)): addresses (A and AAAA) and the names of addresses
 (PTR), with a CNAME where the name is an alias. Without the internet, the host may look up only
-`localhost`, numeric names and those in a tunnel's domains, and other questions are refused.
+`localhost`, numeric names, those in a tunnel's domains and those ending in `.local`, and other
+questions are refused.
 
 #### Linux's interface
 

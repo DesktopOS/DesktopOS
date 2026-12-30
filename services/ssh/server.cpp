@@ -29,6 +29,7 @@
 #include <memory>
 #include <mutex>
 #include <netinet/in.h>
+#include <network.rpc.h>
 #include <open.rpc.h>
 #include <open/command.h>
 #include <policy.rpc.h>
@@ -177,7 +178,8 @@ public:
         stop();
         break;
       }
-      limit(login.getTunnels());
+      auto tunnelsOnly = login.getTunnels();
+      limit(tunnelsOnly);
       if (key_.empty()) {
         co_await prepare();
       }
@@ -186,6 +188,7 @@ public:
         seen = 0;
         continue;
       }
+      co_await announce(!tunnelsOnly);
       if (!awaking_) {
         stayAwake();
       }
@@ -461,6 +464,36 @@ private:
     listener_ = std::thread([this] { accept(); });
     base::logInfo("Other computers can log in.");
     return true;
+  }
+
+  // Tells the local network that other computers may log in, or no longer does
+  // (services/network.md#local-names).
+  base::Async<bool> announce(bool may) {
+    if (!may) {
+      local_.reset();
+    }
+    if (!may || (local_ && !base::connectionLost(*local_))) {
+      co_return true;
+    }
+    auto opened = co_await base::openService(executor_, "network");
+    if (!opened.ok()) {
+      base::logWarning("The network service could not be reached: %ld.",
+                       static_cast<long>(opened.status()));
+      co_return false;
+    }
+    local_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                 rpc::Network::kInterfaceId);
+    local_->start();
+    rpc::Network::Client network(*local_);
+    auto request = network.announceRequest();
+    request.setType("_ssh._tcp");
+    request.setPort(kPort);
+    auto announced = co_await request.send();
+    if (!announced.ok()) {
+      base::logWarning("Remote login could not be announced to the local network: %ld.",
+                       static_cast<long>(announced.status()));
+    }
+    co_return announced.ok();
   }
 
   void closeListening() {
@@ -862,6 +895,7 @@ private:
   }
 
   void stop() {
+    local_.reset();
     if (listener_.joinable()) {
       uint64_t one = 1;
       (void)!write(wake_, &one, sizeof(one));
@@ -903,6 +937,9 @@ private:
   bool plugged_ = true;
   bool awaking_ = false;
   bool lapsing_ = false;
+
+  // The connection that announces remote login, for as long as it is open.
+  std::unique_ptr<base::rpc::Client> local_;
 
   std::vector<int> listening_;
   int wake_;

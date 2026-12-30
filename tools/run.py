@@ -58,6 +58,7 @@ import hosttools
 import linux_runtime
 import macmodel
 import mkfatimage
+import neighbor
 import netboot
 import sshlogin
 import utm_runtime
@@ -842,6 +843,9 @@ ssh_fixture_keys: dict[str, bytes] = {}
 # What logs in to the guest when the suite asks, for its useSshServer. Set by add_logins.
 login_fixture: sshlogin.Logins | None = None
 
+# The other machine on the guest's link, which FixtureHandler's /neighbor/ask has ask. Set by add_neighbor.
+neighbor_fixture: neighbor.Neighbor | None = None
+
 # The SMB fixture's directory, whose plain/changing.txt FixtureHandler's /smb/change rewrites as SMB_FIXTURE_CHANGED
 # through Samba, as another machine would change a file on a share, for the suite's useSmbMount. Set by
 # start_smb_server.
@@ -873,7 +877,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     printed (tools/sshlogin.py), /smb/change and /smb/flip, which change a file on the SMB fixture's plain share,
     /smb/add, which adds one through Samba, /smb/replace, which replaces one with another as an editor saving it does,
     /smb/leave, which adds one named as SmbFs names a file removed while open, as a machine that stopped leaves it,
-    /smb/restart, which restarts its server, /smb/connections, how many connections its server has, /display/unplug/N
+    /smb/restart, which restarts its server, /smb/connections, how many connections its server has,
+    /neighbor/ask/KIND/NAME, the records the guest answers a question with that another machine on its link asks
+    (tools/neighbor.py), /display/unplug/N
     and /display/plug/N, which take output N's display away and plug it back in, and for --install, /install/, the build
     as tools/publish.py serves it, and /install/broken/, the same with a manifest naming a kernel that is not the one
     served."""
@@ -945,6 +951,9 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
                 self.reply(200, b"flipped\n")
             else:
                 self.reply(500, b"smbclient could not change the file\n")
+        elif self.path.startswith("/neighbor/ask/") and neighbor_fixture:
+            kind, _, name = self.path[len("/neighbor/ask/") :].partition("/")
+            self.reply(200, "".join(f"{line}\n" for line in neighbor_fixture.ask(kind, name)).encode())
         elif self.path.startswith("/display/") and self.display(self.path[len("/display/") :]):
             pass
         elif self.path == "/login/key" and login_fixture:
@@ -1108,6 +1117,19 @@ def add_logins(command: list[str]) -> list[str]:
     port = free_port()
     login_fixture = sshlogin.Logins(directory, port)
     return forward_ports(command, [(port, 22)])
+
+
+def add_neighbor(command: list[str]) -> list[str]:
+    """Puts another machine on the guest's link, which announces the SMB fixture's server as its own. Without QEMU's
+    filters the suite skips what needs it."""
+    global neighbor_fixture
+    if not neighbor.Neighbor.available(command[0]):
+        print("This QEMU has no network filters; the suite's checks of local names will be skipped.", file=sys.stderr)
+        return command
+    directory = tempfile.mkdtemp(prefix="dneighbor-", dir="/tmp")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    neighbor_fixture = neighbor.Neighbor(directory, "net0", smb_fixture_server[2] if smb_fixture_server else 445)
+    return [*command, *neighbor_fixture.arguments]
 
 
 # The password the SMB fixture's user logs on with, which the suite's useSmb keeps in the key agent.
@@ -2544,7 +2566,9 @@ def main() -> int:
             ).strip()
             if has_ipv6_resolver():
                 line += " netdns6=required"
-            command = add_wireless_uplink(add_logins(command))
+            command = add_neighbor(add_logins(command))
+            line = (line + " netneighbor=1") if neighbor_fixture else line
+            command = add_wireless_uplink(command)
             software.append("wirelesssim")
             line = (line + f" wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
             # The USB adapter is plugged in over QMP, which only a headless run has.

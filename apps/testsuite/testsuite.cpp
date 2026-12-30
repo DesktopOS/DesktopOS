@@ -10113,6 +10113,24 @@ static int useSmb() {
   run({"smb", "ls", url + "/nosuch"}, 1, {"no such share"});
   run({"smb", "get", url + "/plain/missing.txt"}, 1, {"no such file"});
 
+  // The same server, found by what it announces on the local network and reached by the name it
+  // gives there. See tools/neighbor.py.
+  if (desktop::base::commandLineOption("netneighbor")) {
+    run({"smb", "servers"}, 0, {"The Neighbor", ("neighbor.local:" + *port).c_str()});
+    auto request = keys.keepPasswordRequest();
+    request.setProtocol("smb");
+    request.setHost("neighbor.local:" + *port);
+    request.setUsername(*user);
+    request.setPassword("fixture-password");
+    (void)request.send().wait();
+    run({"smb", "shares", "smb://" + *user + "@neighbor.local:" + *port}, 0, {"plain"});
+    auto forgotten = keys.forgetPasswordRequest();
+    forgotten.setProtocol("smb");
+    forgotten.setHost("neighbor.local:" + *port);
+    forgotten.setUsername(*user);
+    (void)forgotten.send().wait();
+  }
+
   forget(*user);
   forget("nobody");
   return failures;
@@ -36995,6 +37013,7 @@ int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
+int useLocalNames();
 int useNetworkReach();
 int useTunnel();
 int useTemporaryFiles();
@@ -37992,6 +38011,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNameResolution", useNameResolution)) {
+    return result;
+  }
+
+  if (auto result = runTest("useLocalNames", useLocalNames)) {
     return result;
   }
 

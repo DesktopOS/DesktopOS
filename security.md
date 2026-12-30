@@ -247,7 +247,8 @@ Internet access is a grant the user approves. Reaching the local network is a se
   anywhere but loopback, need `network:local`.
 - **Names are questions to the internet.** A lookup carries its name to whoever answers for it,
   so only `network:internet` asks DNS servers about any name. `network:local` asks about the names
-  in a [tunnel's domains](services/network.md#names-in-tunnels).
+  in a [tunnel's domains](services/network.md#names-in-tunnels), and asks the machines on the local
+  network about [names ending in `.local`](services/network.md#local-names).
 
 Approving internet access lets an application send out anything it can read, which is why
 [file views](#file-views) start empty.

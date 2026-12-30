@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <lwip/dhcp.h>
+#include <lwip/igmp.h>
 #include <lwip/mld6.h>
 #include <lwip/netif.h>
 #include <lwip/priv/tcp_priv.h>
@@ -65,6 +66,19 @@ bool mldWanted() {
   return false;
 }
 
+// The same for IPv4's groups.
+bool igmpWanted() {
+  netif *netif;
+  NETIF_FOREACH(netif) {
+    for (auto *group = netif_igmp_data(netif); group; group = group->next) {
+      if (group->timer) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 // A request's timeout counts down to its retransmission, and dhcp_fine_tmr only acts on nonzero
 // ones.
 bool dhcpWanted() {
@@ -105,6 +119,8 @@ void startCyclicTimers() {
       wanted = tcpWanted;
     } else if (timer.handler == mld6_tmr) {
       wanted = mldWanted;
+    } else if (timer.handler == igmp_tmr) {
+      wanted = igmpWanted;
     } else if (timer.handler == dhcp_fine_tmr) {
       wanted = dhcpWanted;
     }

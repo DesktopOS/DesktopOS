@@ -10,6 +10,8 @@
 
 #include "addresses.h"
 #include "domains.h"
+#include "messages.h"
+#include "multicast.h"
 #include "stack.h"
 #include "tunnel.h"
 
@@ -17,7 +19,6 @@
 #include <base/log.h>
 #include <base/timer.h>
 #include <cstdlib>
-#include <cstring>
 #include <ctime>
 #include <lwip/ip6_addr.h>
 #include <lwip/netif.h>
@@ -27,20 +28,6 @@
 
 namespace desktop::network {
 namespace {
-constexpr uint16_t kTypeA = 1;
-constexpr uint16_t kTypeCname = 5;
-constexpr uint16_t kTypeSoa = 6;
-constexpr uint16_t kTypePtr = 12;
-constexpr uint16_t kTypeAaaa = 28;
-constexpr uint16_t kTypeOpt = 41;
-constexpr uint16_t kClassInternet = 1;
-
-constexpr uint8_t kNoError = 0;
-constexpr uint8_t kFormatError = 1;
-constexpr uint8_t kNameError = 3;
-
-constexpr size_t kHeaderSize = 12;
-
 // The UDP payload the resolver says it can take, in its EDNS record. 1232 bytes fits in one
 // packet on any IPv6 path, which is the size DNS Flag Day 2020 settled on.
 constexpr uint16_t kExtendedPayload = 1232;
@@ -62,6 +49,10 @@ constexpr uint32_t kMaxNegativeSeconds = 300;
 
 constexpr size_t kMaxCached = 1024;
 
+// How long the machines on the links have to answer for a name ending in ".local" before servers
+// are asked about it too.
+constexpr uint64_t kLinksFirst = 250'000;
+
 // Questions being asked at once, past which a lookup fails at once rather than adding another.
 constexpr size_t kMaxAsking = 256;
 
@@ -71,282 +62,63 @@ uint64_t microseconds() {
   return uint64_t(now.tv_sec) * 1'000'000 + uint64_t(now.tv_nsec) / 1000;
 }
 
-char lower(char character) {
-  return (character >= 'A' && character <= 'Z') ? static_cast<char>(character - 'A' + 'a')
-                                                : character;
-}
-
 bool isLocalhost(const std::string &name) {
   constexpr std::string_view kSuffix = ".localhost";
   return name == "localhost" || (name.size() > kSuffix.size() && name.ends_with(kSuffix));
 }
 
-void put16(std::vector<uint8_t> &into, uint16_t value) {
-  into.push_back(static_cast<uint8_t>(value >> 8));
-  into.push_back(static_cast<uint8_t>(value));
-}
-
-uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
-
-uint32_t get32(const uint8_t *at) {
-  return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
+// Whether multicast DNS answers for a name, which is normalized: one ending in ".local" (RFC 6762,
+// 3).
+bool isLocalName(const std::string &name) {
+  constexpr std::string_view kSuffix = ".local";
+  return (name.size() > kSuffix.size()) && name.ends_with(kSuffix);
 }
 
 // A query for one question, recursion desired. `name` is normalized.
 std::vector<uint8_t> query(uint16_t identifier, const std::string &name, uint16_t type,
                            bool extended) {
-  std::vector<uint8_t> message;
-  put16(message, identifier);
-  put16(message, 0x0100);
-  put16(message, 1);
-  put16(message, 0);
-  put16(message, 0);
-  put16(message, extended ? 1 : 0);
-
-  size_t start = 0;
-  while (start <= name.size()) {
-    auto end = name.find('.', start);
-    if (end == std::string::npos) {
-      end = name.size();
-    }
-    message.push_back(static_cast<uint8_t>(end - start));
-    message.insert(message.end(), name.begin() + static_cast<ptrdiff_t>(start),
-                   name.begin() + static_cast<ptrdiff_t>(end));
-    start = end + 1;
-  }
-  message.push_back(0);
-  put16(message, type);
-  put16(message, kClassInternet);
+  dns::Message message;
+  message.identifier = identifier;
+  message.flags = dns::kFlagRecursionDesired;
+  message.questions.push_back({dns::nameOf(name), type});
 
   // EDNS's OPT record: the root name, the payload size in place of a class, and no options.
   if (extended) {
-    message.push_back(0);
-    put16(message, kTypeOpt);
-    put16(message, kExtendedPayload);
-    put16(message, 0);
-    put16(message, 0);
-    put16(message, 0);
+    dns::Record options;
+    options.type = dns::kTypeOpt;
+    options.recordClass = kExtendedPayload;
+    message.additionals.push_back(std::move(options));
   }
-  return message;
-}
-
-// Reads a possibly compressed name at `offset`, leaving `offset` after it, lowercased. False if it
-// runs off the message, loops, or is too long to be a name.
-bool readName(const std::vector<uint8_t> &message, size_t &offset, std::string &name) {
-  name.clear();
-  auto at = offset;
-  auto jumped = false;
-  unsigned jumps = 0;
-  for (;;) {
-    if (at >= message.size()) {
-      return false;
-    }
-
-    auto length = message[at];
-    if ((length & 0xc0) == 0xc0) {
-      if (at + 1 >= message.size() || ++jumps > 64) {
-        return false;
-      }
-      if (!jumped) {
-        offset = at + 2;
-        jumped = true;
-      }
-      at = static_cast<size_t>(((length & 0x3f) << 8) | message[at + 1]);
-      continue;
-    }
-
-    if (length & 0xc0) {
-      return false;
-    }
-
-    if (!length) {
-      if (!jumped) {
-        offset = at + 1;
-      }
-      return true;
-    }
-
-    if (at + 1 + length > message.size()) {
-      return false;
-    }
-    if (!name.empty()) {
-      name += '.';
-    }
-    for (size_t index = 0; index < length; ++index) {
-      name += lower(static_cast<char>(message[at + 1 + index]));
-    }
-    if (name.size() > 255) {
-      return false;
-    }
-    at += 1 + length;
-  }
-}
-
-struct Record {
-  std::string owner;
-  uint16_t type = 0;
-  uint32_t ttl = 0;
-  // CNAME's and PTR's target.
-  std::string target;
-  // A's and AAAA's address.
-  ip_addr_t address{};
-  // SOA's MINIMUM, which bounds how long a negative answer is kept.
-  uint32_t minimum = 0;
-};
-
-struct Response {
-  uint8_t code = 0;
-  bool truncated = false;
-  std::vector<Record> answers;
-  // From an SOA in the authority section, which says how long a negative answer may be kept. Zero
-  // when there was none.
-  uint32_t negativeSeconds = 0;
-};
-
-// Reads one resource record at `offset`. Types the resolver does not use are skipped with their
-// fields unread.
-bool readRecord(const std::vector<uint8_t> &message, size_t &offset, Record &record) {
-  if (!readName(message, offset, record.owner) || offset + 10 > message.size()) {
-    return false;
-  }
-
-  record.type = get16(&message[offset]);
-  auto recordClass = get16(&message[offset + 2]);
-  record.ttl = get32(&message[offset + 4]);
-  // RFC 2181: a TTL with its top bit set is zero.
-  if (record.ttl & 0x80000000u) {
-    record.ttl = 0;
-  }
-  auto length = get16(&message[offset + 8]);
-  offset += 10;
-  if (offset + length > message.size()) {
-    return false;
-  }
-
-  auto data = offset;
-  offset += length;
-  if (recordClass != kClassInternet) {
-    record.type = 0;
-    return true;
-  }
-
-  switch (record.type) {
-  case kTypeA:
-    if (length != 4) {
-      return false;
-    }
-    IP_SET_TYPE_VAL(record.address, IPADDR_TYPE_V4);
-    memcpy(&ip_2_ip4(&record.address)->addr, &message[data], 4);
-    return true;
-  case kTypeAaaa:
-    if (length != 16) {
-      return false;
-    }
-    IP_SET_TYPE_VAL(record.address, IPADDR_TYPE_V6);
-    memcpy(ip_2_ip6(&record.address)->addr, &message[data], 16);
-    ip6_addr_clear_zone(ip_2_ip6(&record.address));
-    return true;
-  case kTypeCname:
-  case kTypePtr:
-    return readName(message, data, record.target) && data <= offset;
-  case kTypeSoa: {
-    std::string ignored;
-    if (!readName(message, data, ignored) || !readName(message, data, ignored) ||
-        data + 20 > offset) {
-      return false;
-    }
-    record.minimum = get32(&message[data + 16]);
-    return true;
-  }
-  default:
-    return true;
-  }
+  return dns::write(message);
 }
 
 // Whether a reply answers the query sent: its identifier, and its question, which a server
 // repeats. A failure reported with no question is accepted, since some servers send their format
 // errors that way.
-bool answers(const std::vector<uint8_t> &reply, uint16_t identifier, const std::string &name,
+bool answers(const dns::Message &reply, uint16_t identifier, const std::string &name,
              uint16_t type) {
-  if (reply.size() < kHeaderSize || get16(&reply[0]) != identifier) {
+  if ((reply.identifier != identifier) || !reply.response() || (reply.flags & dns::kFlagsOpcode)) {
     return false;
   }
-
-  auto flags = get16(&reply[2]);
-  // A response, to a standard query.
-  if (!(flags & 0x8000) || (flags & 0x7800)) {
-    return false;
+  if (reply.questions.empty()) {
+    return reply.code() != dns::kNoError;
   }
-
-  auto questions = get16(&reply[4]);
-  if (!questions) {
-    return (flags & 0x000f) != kNoError;
-  }
-  if (questions != 1) {
-    return false;
-  }
-
-  size_t offset = kHeaderSize;
-  std::string asked;
-  return readName(reply, offset, asked) && offset + 4 <= reply.size() && asked == name &&
-         get16(&reply[offset]) == type && get16(&reply[offset + 2]) == kClassInternet;
+  const auto &asked = reply.questions.front();
+  return (reply.questions.size() == 1) && (asked.type == type) &&
+         (asked.recordClass == dns::kClassInternet) && (dns::text(asked.name) == name);
 }
 
-bool parse(const std::vector<uint8_t> &reply, Response &response) {
-  auto flags = get16(&reply[2]);
-  response.code = static_cast<uint8_t>(flags & 0x000f);
-  response.truncated = flags & 0x0200;
-
-  size_t offset = kHeaderSize;
-  std::string ignored;
-  for (unsigned index = 0; index < get16(&reply[4]); ++index) {
-    if (!readName(reply, offset, ignored) || offset + 4 > reply.size()) {
-      return false;
-    }
-    offset += 4;
-  }
-
-  for (unsigned index = 0; index < get16(&reply[6]); ++index) {
-    Record record;
-    if (!readRecord(reply, offset, record)) {
-      // What a truncated reply holds is used as far as it reads.
-      return response.truncated;
-    }
-    response.answers.push_back(std::move(record));
-  }
-
-  for (unsigned index = 0; index < get16(&reply[8]); ++index) {
-    Record record;
-    if (!readRecord(reply, offset, record)) {
-      break;
-    }
-    // RFC 2308: a negative answer is kept for the lesser of the SOA's TTL and its MINIMUM.
-    if (record.type == kTypeSoa) {
-      response.negativeSeconds = std::min(record.ttl, record.minimum);
+// How long a negative answer may be kept, in seconds, from an SOA in the authority section, or zero
+// when there is none.
+uint32_t negativeSeconds(const dns::Message &reply) {
+  uint32_t seconds = 0;
+  for (const auto &record : reply.authorities) {
+    // RFC 2308: the lesser of the SOA's TTL and its MINIMUM.
+    if ((record.type == dns::kTypeSoa) && (record.recordClass == dns::kClassInternet)) {
+      seconds = std::min(record.ttl, record.minimum);
     }
   }
-  return true;
-}
-
-// "d.c.b.a.in-addr.arpa" or the IPv6 nibbles under "ip6.arpa".
-std::string reverseName(const ip_addr_t &address) {
-  std::string name;
-  char part[8];
-  if (IP_IS_V6_VAL(address)) {
-    auto bytes = reinterpret_cast<const uint8_t *>(ip_2_ip6(&address)->addr);
-    for (int index = 15; index >= 0; --index) {
-      snprintf(part, sizeof(part), "%x.%x.", bytes[index] & 0xf, bytes[index] >> 4);
-      name += part;
-    }
-    return name + "ip6.arpa";
-  }
-
-  auto bytes = reinterpret_cast<const uint8_t *>(&ip_2_ip4(&address)->addr);
-  for (int index = 3; index >= 0; --index) {
-    snprintf(part, sizeof(part), "%u.", bytes[index]);
-    name += part;
-  }
-  return name + "in-addr.arpa";
+  return seconds;
 }
 
 // Whether IPv6 addresses should be tried first: when an interface has a global IPv6 address and a
@@ -534,7 +306,9 @@ struct Resolver::Attempt {
   uint16_t identifier = 0;
   std::string name;
   uint16_t type = 0;
-  std::vector<uint8_t> reply;
+  dns::Message reply;
+  // Whether all of the reply read, or it said it had been cut short.
+  bool whole = false;
   bool answered = false;
 
   ~Attempt() {
@@ -549,9 +323,12 @@ void received(void *state, udp_pcb *, pbuf *packet, const ip_addr_t *source, u16
   auto &attempt = *static_cast<Resolver::Attempt *>(state);
   if (!attempt.answered && port == attempt.server.port &&
       ip_addr_eq(source, &attempt.server.address)) {
-    std::vector<uint8_t> reply(packet->tot_len);
-    pbuf_copy_partial(packet, reply.data(), packet->tot_len, 0);
+    std::vector<uint8_t> bytes(packet->tot_len);
+    pbuf_copy_partial(packet, bytes.data(), packet->tot_len, 0);
+    dns::Message reply;
+    auto whole = dns::read(bytes, reply);
     if (answers(reply, attempt.identifier, attempt.name, attempt.type)) {
+      attempt.whole = whole || reply.truncated();
       attempt.reply = std::move(reply);
       attempt.answered = true;
       attempt.timer.setAfter(std::chrono::microseconds(0));
@@ -561,8 +338,9 @@ void received(void *state, udp_pcb *, pbuf *packet, const ip_addr_t *source, u16
 }
 } // namespace
 
-Resolver::Resolver(Stack &stack, Servers servers, HostName hostName)
-    : stack_(stack), servers_(std::move(servers)), hostName_(std::move(hostName)) {}
+Resolver::Resolver(Stack &stack, Multicast &multicast, Servers servers, HostName hostName)
+    : stack_(stack), multicast_(multicast), servers_(std::move(servers)),
+      hostName_(std::move(hostName)) {}
 
 Resolver::~Resolver() = default;
 
@@ -668,21 +446,21 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
     co_return Outcome::kNoReply;
   }
 
-  Response response;
-  if (!parse(sent->reply, response)) {
+  const auto &response = sent->reply;
+  if (!sent->whole) {
     co_return Outcome::kFailed;
   }
 
   // A server that does not understand EDNS may say so with a format error; it is asked again
   // without.
-  if (response.code == kFormatError && extended) {
+  if (response.code() == dns::kFormatError && extended) {
     co_return co_await attempt(question, server, timeout, false);
   }
 
   // Anything but an answer or a name that does not exist is this server failing, and the next is
   // asked. So is a truncated reply with no answers: TCP, which would carry the rest, is not used.
-  if ((response.code != kNoError && response.code != kNameError) ||
-      (response.truncated && response.answers.empty())) {
+  if ((response.code() != dns::kNoError && response.code() != dns::kNameError) ||
+      (response.truncated() && response.answers.empty())) {
     co_return Outcome::kFailed;
   }
 
@@ -691,28 +469,30 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
   auto name = question.canonicalName;
   for (unsigned hops = 0; hops < kMaxAliases; ++hops) {
     auto alias = std::find_if(response.answers.begin(), response.answers.end(), [&](auto &record) {
-      return record.type == kTypeCname && record.owner == name;
+      return record.type == dns::kTypeCname && record.recordClass == dns::kClassInternet &&
+             dns::text(record.owner) == name;
     });
     if (alias == response.answers.end()) {
       break;
     }
-    name = alias->target;
+    name = dns::text(alias->target);
     question.seconds = std::min(question.seconds, alias->ttl);
   }
 
   auto found = false;
   for (const auto &record : response.answers) {
-    if (record.type != question.type || record.owner != name) {
+    if (record.type != question.type || record.recordClass != dns::kClassInternet ||
+        dns::text(record.owner) != name) {
       continue;
     }
     found = true;
     question.seconds = std::min(question.seconds, record.ttl);
-    if (record.type == kTypePtr) {
+    if (record.type == dns::kTypePtr) {
       if (question.target.empty()) {
-        question.target = record.target;
+        question.target = dns::text(record.target);
       }
     } else {
-      question.addresses.push_back(record.address);
+      question.addresses.push_back(lwipAddress(record.address));
     }
   }
 
@@ -721,12 +501,12 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
   question.canonicalName = name;
   question.status = SystemCallError::kSuccess;
   if (!found) {
-    if (response.code == kNameError) {
+    if (response.code() == dns::kNameError) {
       question.status = SystemCallError::kNotFound;
     }
-    if (response.code == kNameError || name == sent->name) {
+    if (response.code() == dns::kNameError || name == sent->name) {
       question.seconds =
-          std::min({question.seconds, response.negativeSeconds, kMaxNegativeSeconds});
+          std::min({question.seconds, negativeSeconds(response), kMaxNegativeSeconds});
     }
   }
   co_return Outcome::kAnswered;
@@ -837,11 +617,13 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
 
   // The host name is this machine too, and is never asked about either: its addresses of the
   // families asked for, or while it has none of them, loopback's, so that a program can always find
-  // its own machine by name (services/network.md#the-host-name).
+  // its own machine by name (services/network.md#the-host-name). So is the name other machines on
+  // the local network find it by.
   auto own = hostName_();
-  auto key = own;
-  if (!own.empty() && normalizeName(key) && key == name) {
-    found.canonicalName = own;
+  auto local = (multicast_.hostName().empty() ? own : multicast_.hostName()) + ".local";
+  auto is = [&](std::string known) { return normalizeName(known) && (known == name); };
+  if (!own.empty() && (is(own) || is(local))) {
+    found.canonicalName = is(own) ? own : local;
     for (const auto &address : ownAddresses()) {
       if (IP_IS_V6_VAL(address) ? ipv6 : ipv4) {
         found.addresses.push_back(address);
@@ -869,7 +651,7 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
       continue;
     }
     auto exists = false;
-    auto answer = co_await lookUp(each, ipv4, ipv6, asker.outside, found, exists);
+    auto answer = co_await lookUpAnywhere(each, ipv4, ipv6, asker, found, exists);
     if (exists) {
       if (asker.hosts && asker.hosts->mayLookUp(each)) {
         for (const auto &address : found.addresses) {
@@ -885,19 +667,95 @@ base::Async<SystemCallError> Resolver::resolve(std::string name, bool ipv4, bool
   co_return status;
 }
 
-bool Resolver::mayAsk(const std::string &name, const Asker &asker) const {
+bool Resolver::mayAskServers(const std::string &name, const Asker &asker) const {
   auto joined = false;
   (void)servers_().serversFor(name, asker.outside, &joined);
   return asker.internet || (asker.local && joined) || (asker.hosts && asker.hosts->mayLookUp(name));
 }
 
+bool Resolver::mayAsk(const std::string &name, const Asker &asker) const {
+  return mayAskServers(name, asker) || (asker.local && isLocalName(name));
+}
+
+// One lookup of a name both the links' machines and the servers may have.
+struct Resolver::Race {
+  explicit Race(base::Executor &executor) : changed(executor) {}
+
+  struct Runner {
+    bool done = false;
+    bool exists = false;
+    SystemCallError status = SystemCallError::kNotFound;
+    Found found;
+  };
+
+  base::Waiters changed;
+  Runner links;
+  Runner servers;
+  // Fires once the links have had their start, or as soon as they have answered.
+  base::Timer started = base::Timer::create();
+};
+
+base::Task Resolver::askLinks(std::shared_ptr<Race> race, std::string name, bool ipv4, bool ipv6) {
+  auto &runner = race->links;
+  runner.status = co_await multicast_.find(name, ipv4, ipv6, runner.found.addresses, runner.exists);
+  runner.found.canonicalName = name;
+  // IPv4 first unless preferIpv6() says otherwise, as for answers from servers.
+  auto ipv6First = preferIpv6();
+  std::stable_partition(runner.found.addresses.begin(), runner.found.addresses.end(),
+                        [&](const auto &address) { return IP_IS_V6_VAL(address) == ipv6First; });
+  runner.done = true;
+  race->started.setAfter(std::chrono::microseconds(0));
+  race->changed.notify();
+}
+
+base::Task Resolver::askServersToo(std::shared_ptr<Race> race, std::string name, bool ipv4,
+                                   bool ipv6, bool outside) {
+  race->started.setAfter(std::chrono::microseconds(kLinksFirst));
+  (void)co_await base::Awaitable(stack_.executor(), race->started.handle());
+  auto &runner = race->servers;
+  if (!race->links.exists) {
+    runner.status = co_await lookUp(name, ipv4, ipv6, outside, runner.found, runner.exists);
+  }
+  runner.done = true;
+  race->changed.notify();
+}
+
+base::Async<SystemCallError> Resolver::lookUpAnywhere(std::string name, bool ipv4, bool ipv6,
+                                                      Asker asker, Found &found, bool &exists) {
+  // A tunnel that says it has the names under a domain is asked alone, as about any other.
+  auto joined = false;
+  (void)servers_().serversFor(name, asker.outside, &joined);
+  if (!isLocalName(name) || joined || !asker.local) {
+    co_return co_await lookUp(name, ipv4, ipv6, asker.outside, found, exists);
+  }
+
+  auto race = std::make_shared<Race>(stack_.executor());
+  auto both = mayAskServers(name, asker);
+  if (both) {
+    stack_.executor().spawn(askServersToo(race, name, ipv4, ipv6, asker.outside));
+  }
+  race->servers.done = !both;
+  stack_.executor().spawn(askLinks(race, name, ipv4, ipv6));
+  while (!race->links.exists && !race->servers.exists &&
+         (!race->links.done || !race->servers.done)) {
+    co_await race->changed;
+  }
+
+  const auto &first = race->links.exists ? race->links : race->servers;
+  exists = first.exists;
+  found = first.found;
+  // Having no server to ask is no failure when the links could be asked.
+  co_return (!exists && (first.status == SystemCallError::kNotReady)) ? SystemCallError::kNotFound
+                                                                      : first.status;
+}
+
 base::Async<SystemCallError> Resolver::lookUp(std::string name, bool ipv4, bool ipv6, bool outside,
                                               Found &found, bool &exists) {
   // Both families are asked about at once.
-  auto first = ask(name, ipv4 ? kTypeA : kTypeAaaa, outside);
+  auto first = ask(name, ipv4 ? dns::kTypeA : dns::kTypeAaaa, outside);
   std::shared_ptr<Question> second;
   if (ipv4 && ipv6) {
-    second = co_await ask(name, kTypeAaaa, outside);
+    second = co_await ask(name, dns::kTypeAaaa, outside);
   }
   auto answered = co_await first;
 
@@ -950,11 +808,11 @@ base::Async<SystemCallError> Resolver::resolveAddress(ip_addr_t address, std::st
     }
   }
 
-  auto reverse = reverseName(address);
+  auto reverse = dns::text(dns::reverseOf(addressOf(address)));
   if (!mayAsk(reverse, asker)) {
     co_return SystemCallError::kAccessDenied;
   }
-  auto question = co_await ask(reverse, kTypePtr, asker.outside);
+  auto question = co_await ask(reverse, dns::kTypePtr, asker.outside);
   if (question->status != SystemCallError::kSuccess) {
     co_return question->status;
   }

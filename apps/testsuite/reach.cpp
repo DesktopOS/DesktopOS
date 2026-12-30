@@ -119,6 +119,11 @@ void scopes() {
          "a datagram to the local network without network:local, which is dropped after sendto");
   expect(probe("network", nullptr, {"lookup", "reach.invalid"}), kRefused,
          "a lookup without network:internet");
+  expect(probe("network", nullptr, {"lookup", "reach.local"}), kRefused,
+         "a lookup on the local network without network:local");
+  if (probe("network:local", nullptr, {"lookup", "reach.local"}) == kRefused) {
+    expect(kRefused, kMissing, "a lookup on the local network with network:local");
+  }
   expect(probe("network", nullptr, {"lookup", "localhost"}), kAllowed,
          "looking up localhost without network:internet");
 

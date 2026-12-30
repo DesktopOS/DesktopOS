@@ -18,7 +18,7 @@ applications (curl, ssh, python)
         | per-socket shared rings + readiness event (data)
         v
 network service                        lwIP, one executor thread
-  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS resolver, SNTP client
+  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS resolver, mDNS, SNTP client
         | Ethernet channel per device (control, Cap'n Proto)
         | driver-owned shared frame pools (data)
         v
@@ -101,8 +101,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
 - **Timers.** lwIP's timeouts are kept by the service
   ([timeouts.cpp](network/timeouts.cpp), with `LWIP_TIMERS_CUSTOM`), so a cyclic timer
   runs only while it has something to count down. TCP's 250 ms timer runs while there
-  are active or TIME-WAIT connections, as lwIP runs it. MLD's 100 ms timer runs while a
-  group's report is delayed, and DHCP's 500 ms timer while a request waits for its
+  are active or TIME-WAIT connections, as lwIP runs it. IGMP's and MLD's 100 ms timers run
+  while a group's report is delayed, and DHCP's 500 ms timer while a request waits for its
   answer. ARP's, neighbor discovery's and the two reassembly timers run every second,
   together, and DHCP's coarse timer every minute. So an idle service wakes once a
   second; lwIP's own list would wake it ten times. lwIP changes what a timer has to do
@@ -111,7 +111,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   sleeps. It delivers loopback traffic after running the timeouts, so a timeout's
   loopback packets do not wait for the next wake.
 - **`configuration(since)`** reports interfaces, addresses and their origin,
-  routes and DNS servers, and waits for a change with the generation pattern. Each
+  routes, DNS servers and this machine's [local name](#local-names), and waits for a change
+  with the generation pattern. Each
   interface carries lwIP's index for it, from 1, kept while the interface exists. The C
   library's `getifaddrs()` ([ifaddrs.cpp](../library/base/mlibc/ifaddrs.cpp)) reports
   each interface's addresses from it, and `if_nametoindex()`, `if_indextoname()` and
@@ -504,6 +505,8 @@ over lwIP's UDP:
   loopback addresses and are never sent to a server (RFC 6761), and loopback addresses
   are named `localhost`. The [host name](#the-host-name) is not sent to one either: it is this
   machine's addresses, which are named for it.
+- **Names ending in `.local`** are asked of the machines on the local network
+  ([local names](#local-names)).
 - **Servers** are those of the device interfaces, or a [tunnel's](#names-in-tunnels) for the
   names it answers for. They are asked in the order `configuration` lists them, two rounds over the
   list with two seconds for each reply, and a lookup gives up after ten seconds whatever
@@ -602,14 +605,84 @@ is typed as Host name at the top of the Network page or given to
   left out. A machine with none of the families asked for answers with loopback's, so a program
   can always find its own machine by name, much as systemd's `nss-myhostname` does on Linux. The
   name under a domain, as a router's DNS may know it, is asked of servers as any other name is.
-
-Nothing announces the name over mDNS as `<name>.local`.
+- **The local network** finds the machine by the name followed by `.local`
+  ([local names](#local-names)).
 
 The suite's `useHostName` ([apps/testsuite/hostname.cpp](../apps/testsuite/hostname.cpp)) checks
 the default, that a change reaches `gethostname()`, `uname()` and `/etc/hostname`, that the
 settings refuse names that are not one label, and that lookups of the name in either case find
 only this machine's addresses and the reverse lookup of its IPv4 address the name. QEMU's DHCP
 server shows nothing of option 12; a router's list of clients is the check for that.
+
+## Local names
+
+Machines on a network find each other by name with no server, through multicast DNS (RFC 6762), and
+find what each other offers through service discovery over it (RFC 6763), as macOS, Windows, Linux with
+Avahi, printers and a NAS do. The network service does both for every program, so none has to
+take port 5353 or join a group. This machine is `desktop.local` to the others: the
+[host name](#the-host-name) followed by `.local`.
+
+[localnames.cpp](network/localnames.cpp) is the protocol, free of lwIP and of the clock;
+[multicast.cpp](network/multicast.cpp) gives it the messages, the interfaces' addresses and the time;
+and [messages.cpp](network/messages.cpp) reads and writes the messages, which the
+[resolver](#name-resolution) shares.
+
+- **Links.** It works over IPv4 and IPv6 on every device interface that is up, and on no
+  [tunnel](#tunnels). What was sent to this machine alone counts only from an address on the link,
+  and the port is the service's: a program that binds it gets `EADDRINUSE`.
+- **This machine's name** is asked for three times, a quarter of a second apart, before it is used, and
+  announced once nobody has answered. When another machine has it, this one becomes `desktop-2.local`,
+  then `desktop-3.local`, and says so in the log. The name set in the settings stays as it is.
+  `configuration` gives the name in use as `localName`, which `net` prints and Settings shows on its
+  Remote Login page. The name is claimed afresh when a link comes up, and taken
+  back when the setting `announce` in `system.network` is turned off. Off, this machine answers nothing
+  and still finds others. No name is used before the user volume is there, as while the computer
+  [asks for its password at boot](lock.md#unlocking-at-boot), since the settings on it name the machine
+  and say whether to announce it.
+- **Looking a name up.** `getaddrinfo()` and all that goes through the [resolver](#name-resolution)
+  find `nas.local`. The machines on the links are asked first, and again after a second, and have
+  three seconds before the name is taken not to exist. A machine that answers has 100 ms more to
+  give the rest of its addresses. IPv6 link-local addresses are left out, since the
+  [socket protocol](#sockets) names no interface. Answers are kept for as long as their records allow,
+  at most 75 minutes.
+- **DNS servers** are asked about a `.local` name too, for a program that may
+  [ask them](#reach), once the links have had a quarter of a second: some routers and company networks
+  give such names themselves. The first to know the name answers. A name in a
+  [tunnel's domains](#names-in-tunnels) is asked of the tunnel alone.
+- **Finding services.** `Network.services` answers the services of a type, such as `_smb._tcp`, that
+  other machines announce, each with the name a person knows it by, its machine's name and its port,
+  and waits for a change. The links are asked when a program first wants a type, and then at intervals
+  that grow from a second to a minute, for as long as a program that wants it stays connected.
+  SmbFs finds servers this way ([servers](smb.md#finding-servers)).
+- **Announcing one.** `Network.announce` announces a service at a port of this machine, under its
+  name, until the program's connection closes. SshServer announces
+  [remote login](ssh.md#who-may-connect).
+
+Both calls need `network:local`, as looking up a `.local` name does ([reach](#reach)). What is found is
+whatever machines on the network say: a name is no proof of who answers to it, which is for
+the protocol above to establish, as SSH's host keys and SMB's signing do.
+
+**Limitations.**
+
+- `getnameinfo()` does not find another machine's `.local` name from its address: it asks DNS servers
+  alone.
+- Services' TXT records are not read, and an announced service's is empty.
+- Nothing is relayed between links or into a tunnel, and Linux's
+  [virtual network](vms.md#the-network) is not a link: Linux finds `.local` names through the resolver
+  here, and its own services are not announced.
+
+### Testing local names
+
+The host test ([localnames_test.cpp](network/localnames_test.cpp)) puts several machines on a link
+whose clock it moves, and checks claiming a name and losing it to another, answers, lookups, services
+coming and going, the messages, and that malformed ones are refused.
+
+QEMU's user network has nobody else on it. `tools/run.py` puts another machine on the guest's link
+through QEMU's network filters ([neighbor.py](../tools/neighbor.py)): it answers for
+`neighbor.local` and announces the SMB fixture's server, and asks about the guest's names when the
+suite has it do so. `useLocalNames` ([names.cpp](../apps/testsuite/names.cpp)) checks that each finds
+the other's name and services, and that a service goes with the program that announced it. `useSmb`
+connects to the server by the name found, and `useNetworkReach` checks who may look.
 
 ## Reach
 
@@ -649,7 +722,8 @@ started from a terminal with full access reaches everything, as it would on anot
   `resolveAddress` ask DNS servers about any name only for a program with `network:internet`. One
   given [hosts](#hosts) may ask about those, and not for the name of an address. One with
   `network:local` may ask about the names in a [tunnel's domains](#names-in-tunnels), whose networks it
-  reaches, but not about the rest when a tunnel answers for every name. Otherwise they fail with
+  reaches, but not about the rest when a tunnel answers for every name, and has the machines on the
+  local network asked about names ending in `.local`, which reach no server. Otherwise they fail with
   `kAccessDenied`. Numeric addresses, `localhost` and loopback addresses need no server and
   are answered for any program.
 - **Exposure.** Binding to a port other than zero at an address other than loopback
@@ -678,8 +752,8 @@ started from a terminal with full access reaches everything, as it would on anot
 
 - An established connection is not checked again when the interfaces change, as when an address
   that was on the internet becomes on-link; datagrams are.
-- A program with `network:local` and not `network:internet` cannot look up names outside the tunnels'
-  domains, and there is no mDNS for it to use instead.
+- A program with `network:local` and not `network:internet` can look up a machine on the local network
+  only by its `.local` name, and not by one the router's DNS gives it.
 - A tunnel's domains are its provider's word. One that lists a public domain answers for it, and lets
   programs with only `network:local` ask its servers about names there.
 - A tunnel whose provider gives it the internet in pieces, each a specific route, makes the internet
@@ -768,6 +842,7 @@ forward by that day to within five seconds of the time measured on the monotonic
 | HTTP | libcurl and the `curl` tool ([port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable ([port](../ports/openssh/README.md)) | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and its server code is behind the [SSH server](ssh.md). | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
 | Name resolution | The network service's own resolver | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
+| Local names | The network service's own, for asking and answering both | One cache and one owner of the port for every program, driven by the service's own timers and tested on a simulated link. | lwIP's responder keeps no cache of what others say and renames nothing on a conflict without the application's help. Avahi is LGPL and is reached over D-Bus. Apple's mDNSResponder brings a daemon, sockets and an interface of its own. |
 | Compression | zlib ([port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
 | Trust store | Mozilla's CA bundle as distributed by curl | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
 

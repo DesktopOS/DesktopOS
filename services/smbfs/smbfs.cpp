@@ -865,10 +865,18 @@ private:
   Shares &shares_;
 };
 
-// What programs ask for shares through.
+// What a program asks for shares through.
 class SharesService final : public rpc::Shares::Service {
 public:
-  explicit SharesService(Shares &shares) : shares_(shares) {}
+  SharesService(base::Executor &executor, Shares &shares) : executor_(executor), shares_(shares) {}
+
+  // The program has gone, so nothing is looked for on its behalf.
+  void ended() {
+    ended_ = true;
+    if (network_) {
+      network_->close();
+    }
+  }
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::string target;
@@ -942,8 +950,48 @@ public:
     co_return;
   }
 
+  base::rpc::Handled servers(ServersContext context) override {
+    // A connection of the program's own, since the network service looks for as long as it lasts.
+    if (!network_ || base::connectionLost(*network_)) {
+      auto opened = co_await base::openService(executor_, "network");
+      if (!opened.ok() || ended_) {
+        context.fail(opened.ok() ? SystemCallError::kCanceled : opened.status());
+        co_return;
+      }
+      network_ = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                     rpc::Network::kInterfaceId);
+      network_->start();
+    }
+
+    auto transport = network_;
+    rpc::Network::Client network(*transport);
+    auto request = network.servicesRequest();
+    request.setType("_smb._tcp");
+    request.setSince(context.params().getSince());
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      context.fail(answered.status());
+      co_return;
+    }
+    context.results().setGeneration(answered.results().getGeneration());
+    auto found = answered.results().getServices();
+    auto servers = context.results().initServers(found.size());
+    for (unsigned index = 0; index < servers.size(); ++index) {
+      std::string address = found[index].getHost().cStr();
+      if (found[index].getPort() != smb::kDefaultPort) {
+        address += ":" + std::to_string(found[index].getPort());
+      }
+      servers[index].setName(found[index].getName());
+      servers[index].setAddress(address);
+    }
+    context.reply();
+  }
+
 private:
+  base::Executor &executor_;
   Shares &shares_;
+  std::shared_ptr<base::rpc::Client> network_;
+  bool ended_ = false;
 };
 
 // Answers the Loader's Provider.connect for both services: the namespace's FileSystem channel for
@@ -953,6 +1001,14 @@ public:
   Provider(base::Executor &executor, Shares &shares)
       : executor_(executor), files_(shares), shares_(shares) {}
 
+  struct Caller {
+    Caller(Provider &provider, Shares &shares)
+        : provider(provider), service(provider.executor_, shares) {}
+    Provider &provider;
+    SharesService service;
+    std::unique_ptr<rpc::Shares::Server> server;
+  };
+
   base::rpc::Handled connect(ConnectContext context) override {
     std::string_view service = context.params().getService().cStr();
     if (service == kFileSystemService) {
@@ -961,11 +1017,18 @@ public:
       server->start();
       fileSystems_.push_back(std::move(server));
     } else {
-      auto server = std::make_unique<rpc::Shares::Server>(
-          executor_, context.paramHandles.client.take(), shares_);
-      server->onEnded([](void *self) { static_cast<Provider *>(self)->scheduleReap(); }, this);
-      server->start();
-      callers_.push_back(std::move(server));
+      auto caller = std::make_unique<Caller>(*this, shares_);
+      caller->server = std::make_unique<rpc::Shares::Server>(
+          executor_, context.paramHandles.client.take(), caller->service);
+      caller->server->onEnded(
+          [](void *state) {
+            auto &ended = *static_cast<Caller *>(state);
+            ended.service.ended();
+            ended.provider.scheduleReap();
+          },
+          caller.get());
+      caller->server->start();
+      callers_.push_back(std::move(caller));
     }
     context.reply();
     co_return;
@@ -982,16 +1045,17 @@ private:
 
   base::Task reap() {
     reaping_ = false;
-    std::erase_if(callers_,
-                  [](const auto &server) { return server->finished() && server->idle(); });
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
     co_return;
   }
 
   base::Executor &executor_;
   FileSystemService files_;
-  SharesService shares_;
+  Shares &shares_;
   std::vector<std::unique_ptr<rpc::FileSystem::Server>> fileSystems_;
-  std::vector<std::unique_ptr<rpc::Shares::Server>> callers_;
+  std::vector<std::unique_ptr<Caller>> callers_;
   bool reaping_ = false;
 };
 } // namespace

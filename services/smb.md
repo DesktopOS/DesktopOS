@@ -10,6 +10,7 @@ from a shell. What remains to be built is in [smb-proposal.md](smb-proposal.md).
 
 ```sh
 smb logon --remember smb://andrew@nas.local   # once; the password on standard input
+smb servers                                   # what the local network has
 smb connect --save smb://andrew@nas.local/Media   # prints /Volumes/Media; connected at startup
 ls /Volumes/Media
 smb mounts                                    # what is connected, and where
@@ -42,6 +43,15 @@ Opening `smb` is declared use ([loader.md](../library/loader.md#declared-use)): 
 command declare it, a program run with full access may open it as any service, and no bundle may declare
 it, so a confined program cannot mount a share with the person's login. Logging on takes
 `keys:ntlm`, which SmbFs declares, and mounting takes `vfs:attach`, which no bundle may declare.
+
+## Finding servers
+
+`Shares.servers` answers the servers that announce `_smb._tcp` on the local network, as a Synology,
+a Mac and Samba with Avahi do, each by the name it gives itself and the address to connect to, such as
+`nas.local`, and waits for a change. SmbFs has the network service look for them
+([local names](network.md#local-names)) from a caller's first call until its connection closes.
+Connect to Server lists them, and `smb servers` prints what it finds in two seconds. A Windows PC
+announces itself another way and is not listed; its name or address is typed.
 
 ## Logging on
 
@@ -218,6 +228,10 @@ the [saved shares](#saved-shares) are connected again after SmbFs ends or the ma
   is written back and no lease says so. The log names the file, and `fsync` fails.
 
 ## Tests
+
+The suite's `useSmb` finds the fixture's server with `smb servers`, as another machine on the guest's
+link announces it ([testing local names](network.md#testing-local-names)), and lists its shares by the
+name found.
 
 The suite's `useSmbMount` ([testsuite.cpp](../apps/testsuite/testsuite.cpp)) runs against
 `tools/run.py`'s Samba fixture: `Shares.logOn` refuses a wrong password and keeps nothing, and

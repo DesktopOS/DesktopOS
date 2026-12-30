@@ -13,6 +13,5 @@ file renamed or replaced elsewhere meanwhile is not opened again as another.
 
 ## Later
 
-Each its own proposal when needed: finding `.local` names and `_smb._tcp` servers
-(the network service has no mDNS), WS-Discovery, forwarding byte-range locks to the server,
-server-side copy, multichannel and DFS.
+Each its own proposal when needed: finding Windows PCs, which announce themselves through
+WS-Discovery, forwarding byte-range locks to the server, multichannel and DFS.

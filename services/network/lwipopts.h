@@ -32,6 +32,10 @@
 #define LWIP_IPV6_AUTOCONFIG 1
 #define LWIP_IPV6_MLD 1
 
+// Multicast DNS is IPv4 multicast too, which routers and switches pass on only to machines that say
+// they are in the group.
+#define LWIP_IGMP 1
+
 // Reassembly otherwise keeps a pointer inside the 8-byte fragment header, which a 64-bit pointer
 // does not fit.
 #define IPV6_FRAG_COPYHEADER 1

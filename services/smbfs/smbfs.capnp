@@ -30,6 +30,12 @@ interface Shares {
   # for a password the server refuses (STATUS_LOGON_FAILURE). kInvalid for a URL naming no user or
   # an empty password. See services/smb.md#logging-on.
   logOn @4 (url :Text, password :Text, remember :Bool) -> (status :UInt32);
+
+  # The servers that announce themselves on the local network, by name (Network.services in
+  # network.capnp). The first call starts looking, so it may answer with none, and looking goes on
+  # until the connection closes. 0 reads now; a matching generation waits for a change. One
+  # outstanding wait per connection.
+  servers @5 (since :UInt64) -> (generation :UInt64, servers :List(Server));
 }
 
 struct Connected {
@@ -37,6 +43,13 @@ struct Connected {
   source @0 :Text;
   target @1 :Text;
   encrypted @2 :Bool;
+}
+
+struct Server {
+  # What the server calls itself, for a person to read.
+  name @0 :Text;
+  # HOST or HOST:PORT, as an smb:// URL has it.
+  address @1 :Text;
 }
 
 struct Listed {

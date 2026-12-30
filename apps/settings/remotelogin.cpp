@@ -304,6 +304,7 @@ base::Task RemoteLoginPage::followAddresses() {
       }
       seen = answer.results().getGeneration();
       addresses_.clear();
+      localName_ = answer.results().getLocalName().cStr();
       for (auto interface : answer.results().getInterfaces()) {
         for (auto each : interface.getAddresses()) {
           // A link-local address is no use without naming an interface of the other computer's.
@@ -436,7 +437,8 @@ ui::Element RemoteLoginPage::access() {
 
   // What the other computer needs to reach this one and to know it by.
   if (enabled_) {
-    std::string addresses;
+    // The name is found only on the local network.
+    auto addresses = (tunnels_ || addresses_.empty()) ? std::string() : localName_;
     for (const auto &address : addresses_) {
       addresses += (addresses.empty() ? "" : ", ") + address;
     }

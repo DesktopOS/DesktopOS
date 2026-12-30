@@ -327,7 +327,7 @@ intent, opens on it.
 Its check boxes let other computers log in, only let them through a VPN, and keep this one awake for
 them while it is plugged in. The last is an ordinary setting
 ([staying awake](../../services/ssh.md#staying-awake)). Below them, while it is on, are
-the addresses to connect to, the fingerprint of this computer's key, and who is logged in, each with
+the [local name](../../services/network.md#local-names) and addresses to connect to, the fingerprint of this computer's key, and who is logged in, each with
 End. Then comes each key that may log in,
 by its name, its fingerprint and when and from where it last logged in, with the [sandbox
 profile](../../library/loader.md#sandbox-profiles) what it runs is under, whether it can start system

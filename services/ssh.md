@@ -130,7 +130,9 @@ not been [reviewed](policy.md#the-review-sheet) has to be opened at the computer
 SshServer declares `network:local`, so the [network service](network.md#reach) gives it no
 connection from the internet, whatever a router passes on. The local network and
 [VPNs](network.md#tunnels) may connect, or with **From VPNs only**, VPNs alone. Turning that on ends
-the sessions that came another way.
+the sessions that came another way. While the local network may connect, SshServer announces
+`_ssh._tcp` there, and other computers reach this one by its [local name](network.md#local-names), as
+in `ssh desktop.local`.
 
 - **This computer cannot log in to itself.** A connection from one of its own addresses is refused,
   Linux's included. Whatever may reach a port here and use a key could otherwise get everything the

@@ -12,6 +12,12 @@
       "description": "This computer's name on the network. Up to 63 letters, digits and hyphens; it cannot start or end with a hyphen.",
       "default": "desktop"
     },
+    "announce": {
+      "type": "boolean",
+      "title": "Announce on the local network",
+      "description": "Lets others on the local network find this computer by its host name followed by .local.",
+      "default": true
+    },
     "interfaces": {
       "type": "object",
       "title": "Interfaces",

@@ -132,12 +132,14 @@ interface Network {
   # Every interface, the routes they imply or were given, and the DNS servers to ask, in preference
   # order, about a name in no tunnel's domain. `searchDomains` are the search domains in which those
   # servers are asked too. The two are what a resolver with one list of servers can use. The routes
-  # are not in the order they are tried (services/network.md#routing).
+  # are not in the order they are tried (services/network.md#routing). `localName` is what other
+  # machines on the local network find this one by, such as "desktop.local", or empty while they
+  # cannot.
   # Generations start at 1; 0 reads now. A matching generation waits for a change, to this or to what
   # `providers` answers. One outstanding wait per connection.
   configuration @0 (since :UInt64)
     -> (generation :UInt64, interfaces :List(Interface), routes :List(Route),
-        dnsServers :List(DnsServer), searchDomains :List(Text));
+        dnsServers :List(DnsServer), searchDomains :List(Text), localName :Text);
 
   # Sends an ICMP or ICMPv6 echo request from the service and waits for the reply. kTimedOut if
   # none came, kNotFound if no route reaches the destination, kInvalid for a link-local IPv6
@@ -171,14 +173,15 @@ interface Network {
 
   # A host name's addresses of the families asked for, in the order to try them, and the name they
   # belong to after any aliases. The service asks the DNS servers `configuration` lists, a tunnel's
-  # about the names in its domains, and keeps answers for as long as their records allow. A name
-  # without a dot is looked up in the search domains first. localhost and the names under it are this
-  # machine's loopback addresses. kNotFound when the name does not exist or has no address of those
+  # about the names in its domains, and keeps answers for as long as their records allow. A caller
+  # with the `local` scope has the machines on the local network asked about a name ending in
+  # ".local" first (services/network.md#local-names). A name without a dot is looked up in the search
+  # domains first. localhost and the names under it are this machine's loopback addresses. kNotFound when the name does not exist or has no address of those
   # families, kInvalid when it cannot be a name or no family was asked for, kNotReady when there are
   # no DNS servers, kTimedOut when none answered, kUnexpected when every one that answered failed,
   # kNoMemory when too many lookups are outstanding, and kAccessDenied when a caller without the
   # `internet` scope asks about anything but a numeric address, localhost or, with the `local` scope,
-  # a name in a tunnel's domain.
+  # a name in a tunnel's domain or one ending in ".local".
   resolve @4 (name :Text, ipv4 :Bool, ipv6 :Bool)
     -> (canonicalName :Text, addresses :List(Address));
 
@@ -252,6 +255,28 @@ interface Network {
   # (services/network.md#providers). Generations are `configuration`'s, and so is the wait, of which a
   # connection has one for both. kAccessDenied without the `providers` scope.
   providers @9 (since :UInt64) -> (generation :UInt64, providers :List(Provider));
+
+  # A service another machine on the local network announces.
+  struct LocalService {
+    # What the machine calls it, for a person to read.
+    name @0 :Text;
+    # The machine's name, ending in ".local".
+    host @1 :Text;
+    port @2 :UInt16;
+  }
+
+  # The services of a type, such as "_smb._tcp", that machines on the local network announce, by
+  # name. The first call starts looking, so it may answer with none, and looking goes on until the
+  # connection closes or asks for another type. 0 reads now; a matching generation waits for a
+  # change. One outstanding wait per connection. kAccessDenied without the `local` scope, kInvalid
+  # for what is not a type.
+  services @10 (type :Text, since :UInt64) -> (generation :UInt64, services :List(LocalService));
+
+  # Announces a service of the caller's to the local network, of a type and at a port, under this
+  # machine's name, until the connection closes. Nothing is announced while the machine has no
+  # `localName`. kAccessDenied without the `local` scope, kInvalid for what is not a type or port, or
+  # for more services than a connection may announce.
+  announce @11 (type :Text, port :UInt16) -> ();
 }
 
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves

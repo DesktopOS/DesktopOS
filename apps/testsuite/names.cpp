@@ -24,6 +24,7 @@
 #include <settings/registry.h>
 #include <string>
 #include <sys/socket.h>
+#include <unistd.h>
 #include <vector>
 
 // Host name lookups through the C library and the network service's resolver: localhost and bad
@@ -296,8 +297,131 @@ void fixture(Checks &checks, uint16_t port) {
       waitForServers([&](auto servers) { return servers.size() && servers[0].getPort() == 53; }),
       "DHCP's DNS server did not return");
 }
+
+// What tools/run.py's HTTP fixture answers a GET with, or nothing if it could not be asked.
+std::string fetch(const std::string &path) {
+  auto port = base::commandLineOption("nethttp");
+  auto descriptor = socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in to{};
+  to.sin_family = AF_INET;
+  to.sin_port = htons(static_cast<uint16_t>(strtoul(port ? port->c_str() : "0", nullptr, 10)));
+  inet_pton(AF_INET, kHost, &to.sin_addr);
+  std::string answer;
+  if ((descriptor >= 0) && !connect(descriptor, reinterpret_cast<sockaddr *>(&to), sizeof(to))) {
+    auto request = "GET " + path + " HTTP/1.1\r\nHost: fixture\r\nConnection: close\r\n\r\n";
+    if (send(descriptor, request.data(), request.size(), 0) ==
+        static_cast<ssize_t>(request.size())) {
+      char buffer[1024];
+      for (ssize_t got = 0; (got = recv(descriptor, buffer, sizeof(buffer), 0)) > 0;) {
+        answer.append(buffer, static_cast<size_t>(got));
+      }
+    }
+  }
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  auto body = answer.find("\r\n\r\n");
+  return (answer.starts_with("HTTP/1.1 200") && (body != std::string::npos))
+             ? answer.substr(body + 4)
+             : std::string();
+}
+
+// This machine's name on the local network, once it has claimed one.
+std::string localName() {
+  std::string name;
+  (void)withNetwork([&](rpc::Network::Client &network) -> base::Async<bool> {
+    for (uint64_t since = 0; name.empty();) {
+      auto request = network.configurationRequest();
+      request.setSince(since);
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        co_return false;
+      }
+      name = response.results().getLocalName().cStr();
+      since = response.results().getGeneration();
+    }
+    co_return true;
+  });
+  return name;
+}
+
+// Against the machine tools/neighbor.py puts on the guest's link.
+void neighbor(Checks &checks) {
+  auto name = localName();
+  if (!checks.check(name.ends_with(".local"), "this machine has no name on the local network")) {
+    return;
+  }
+
+  // Asked until it answers, since it first makes sure that no other machine has the name.
+  std::string said;
+  for (int tries = 0; said.empty() && (tries < 5); ++tries) {
+    said = fetch("/neighbor/ask/a/" + name);
+  }
+  std::vector<std::string> own;
+  checks.check(!lookup(name.c_str(), AF_INET, own) && (own.size() == 1) &&
+                   (said == name + " a " + own[0] + "\n"),
+               "another machine did not find this one by its name");
+  checks.check(fetch("/neighbor/ask/a/nobody.local").empty(),
+               "this machine answered for a name that is not its own");
+
+  // A service of a program's is this machine's for as long as the program is connected.
+  auto announced = withNetwork([&](rpc::Network::Client &network) -> base::Async<bool> {
+    auto request = network.announceRequest();
+    request.setType("_suite._tcp");
+    request.setPort(7777);
+    if (!(co_await request.send()).ok()) {
+      co_return false;
+    }
+    std::string listed;
+    for (int tries = 0; listed.empty() && (tries < 5); ++tries) {
+      listed = fetch("/neighbor/ask/ptr/_suite._tcp.local");
+    }
+    auto bad = network.announceRequest();
+    bad.setType("suite");
+    bad.setPort(7777);
+    co_return listed.find(" srv " + name + ":7777\n") != std::string::npos &&
+        ((co_await bad.send()).status() == SystemCallError::kInvalid);
+  });
+  checks.check(announced, "a service was not announced");
+  checks.check(fetch("/neighbor/ask/ptr/_suite._tcp.local").empty(),
+               "a service outlived the program that announced it");
+
+  // The other way: its name and its server.
+  std::vector<std::string> found;
+  checks.check(!lookup("Neighbor.local", AF_UNSPEC, found) && is(found, {kHost}),
+               "another machine was not found by its name");
+  auto listed = withNetwork([&](rpc::Network::Client &network) -> base::Async<bool> {
+    for (uint64_t since = 0;;) {
+      auto request = network.servicesRequest();
+      request.setType("_smb._tcp");
+      request.setSince(since);
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        co_return false;
+      }
+      since = response.results().getGeneration();
+      for (auto service : response.results().getServices()) {
+        if ((service.getName() == "The Neighbor") && (service.getHost() == "neighbor.local")) {
+          co_return true;
+        }
+      }
+    }
+  });
+  checks.check(listed, "another machine's service was not found");
+}
 } // namespace
 } // namespace desktop::names_test
+
+// Names on the local network, which need the machine tools/run.py puts beside this one. See
+// services/network.md#local-names.
+int useLocalNames() {
+  using namespace desktop::names_test;
+  Checks checks;
+  if (desktop::base::commandLineOption("netneighbor")) {
+    neighbor(checks);
+  }
+  return checks.failures;
+}
 
 int useNameResolution() {
   using namespace desktop::names_test;

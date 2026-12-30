@@ -102,7 +102,8 @@ changes the keys: `Settings set apps.files.shortcuts.refresh Ctrl+R`.
 ([shares.cpp](shares.cpp)):
 
 1. **The server**: its name or address, as `nas.local`, `smb://nas.local/Media` or
-   `\\nas.local\Media`, and a user name, which may be left empty to log on as whoever the key agent
+   `\\nas.local\Media`, typed or filled in by choosing one of the servers the list shows as they are
+   found on the local network ([finding servers](../../services/smb.md#finding-servers)), and a user name, which may be left empty to log on as whoever the key agent
    keeps a login for there. SmbFs lists the server's shares (`Shares.list`), or connects the one
    the address names.
 2. **A login**, asked for when the key agent keeps none for the server, or keeps one the server
@@ -124,8 +125,8 @@ The namespace's mounts (`Vfs.mounts`) say which folders are shares: those whose 
 window opened is drawn as one. A share's mount point shows a network drive rather than a folder, in
 the table as in the sidebar. **Disconnect**, in the window's menu and, for a share, its context menu
 in either, has SmbFs write the share back and unmount it, and
-the window leaves it for `/Volumes`. SmbFs is opened only to connect, log on or disconnect, so a
-window that does none of those starts nothing. Files declares `smb` to open it
+the window leaves it for `/Volumes`. SmbFs is opened only while Connect to Server is shown and to
+disconnect, so a window that does neither starts nothing. Files declares `smb` to open it
 ([files.json](files.json)).
 
 ## Opening files

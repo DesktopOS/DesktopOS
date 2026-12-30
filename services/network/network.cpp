@@ -9,6 +9,7 @@
 #include "addresses.h"
 #include "clock.h"
 #include "interface.h"
+#include "multicast.h"
 #include "providers.h"
 #include "resolver.h"
 #include "socket.h"
@@ -20,10 +21,12 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pathwatch.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <cctype>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -47,18 +50,39 @@
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
+#include <unistd.h>
 #include <vector>
 
 namespace desktop::network {
 namespace {
+// Where the user volume is once there is one, which a boot that asks for a password has none of
+// until it is given.
+constexpr const char *kUserVolume = "/User";
+
 // The longest echo the service waits for.
 constexpr uint32_t kMaxEchoMilliseconds = 60'000;
 
 // What a scope that gives one host of the internet starts with (services/network.md#hosts).
 constexpr std::string_view kHostScope = "internet/";
 
+// The most services one connection may announce.
+constexpr size_t kMostAnnounced = 8;
+
 // How long what a program's lookups found is kept once none of its connections is open.
 constexpr auto kHostsKept = std::chrono::hours(1);
+
+// Whether `type` is a service type (RFC 6763, 7): "_" and a name of up to 15 letters, digits and
+// hyphens, then "._tcp" or "._udp".
+bool isServiceType(std::string_view type) {
+  if (!type.ends_with("._tcp") && !type.ends_with("._udp")) {
+    return false;
+  }
+  type.remove_suffix(5);
+  return type.starts_with('_') && (type.size() > 1) && (type.size() <= 16) &&
+         std::all_of(type.begin() + 1, type.end(), [](unsigned char character) {
+           return std::isalnum(character) || (character == '-');
+         });
+}
 
 unsigned prefixLength(const ip4_addr_t &mask) { return __builtin_popcount(mask.addr); }
 
@@ -144,7 +168,7 @@ public:
     }
 
     if (settings_) {
-      for (const char *key : {"interfaces", "hostname"}) {
+      for (const char *key : {"interfaces", "hostname", "announce"}) {
         settings_->subscribe(key, [this](std::string_view, const settings::Value *,
                                          const settings::Value *) { reconfigure(); });
       }
@@ -154,6 +178,8 @@ public:
             base::logWarning("The network settings were not applied: %s.", error.format().c_str());
           });
     }
+    userVolume_ = std::make_unique<vfs::PathWatch>(stack_.executor(), kUserVolume,
+                                                   [this] { findUserVolume(); });
   }
 
   base::Task follow() {
@@ -206,6 +232,18 @@ public:
   std::string hostName() const {
     const auto *name = settings_ ? settings_->get("hostname") : nullptr;
     return name && name->isString() ? name->asString() : std::string();
+  }
+
+  // The name other machines on the local network are answered for, or empty to answer for none, as
+  // before the settings on the user volume can say what it is and whether to. See
+  // network.md#local-names.
+  std::string announcedName() const {
+    if (!userVolumeFound_) {
+      return {};
+    }
+    const auto *announce = settings_ ? settings_->get("announce") : nullptr;
+    return !announce || !announce->isBoolean() || announce->asBoolean() ? hostName()
+                                                                        : std::string();
   }
 
   // The DNS servers of every interface whose link is up, once each, the default interface's first,
@@ -301,6 +339,22 @@ private:
     return configuration;
   }
 
+  // Lets this machine be found by name once the user volume is there.
+  void findUserVolume() {
+    if (userVolumeFound_ || access(kUserVolume, F_OK)) {
+      return;
+    }
+
+    // Read here rather than when the watcher comes to it, so that the first name announced is the
+    // one they give. What is wrong with them the watcher says.
+    if (settings_) {
+      settings::Diagnostic error;
+      (void)settings_->load(settings::domain::filesFor({}, "system.network"), error);
+    }
+    userVolumeFound_ = true;
+    stack_.changed();
+  }
+
   // The settings changed: apply them to every interface whose device has described itself. An
   // interface the settings now disable lets its device go; one they enable again is claimed anew.
   void reconfigure() {
@@ -325,6 +379,9 @@ private:
     if (registry_) {
       stack_.executor().spawn(rescan());
     }
+
+    // What follows the configuration reads the names again.
+    stack_.changed();
   }
 
   base::Task rescan() { (void)co_await addMissing(); }
@@ -368,6 +425,8 @@ private:
   Stack &stack_;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
+  std::unique_ptr<vfs::PathWatch> userVolume_;
+  bool userVolumeFound_ = false;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::DeviceRegistry::Client> registry_;
   std::vector<std::string> present_;
@@ -380,11 +439,11 @@ private:
 class NetworkService : public rpc::Network::Service {
 public:
   NetworkService(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Providers &providers,
-                 Sockets &sockets, Resolver &resolver, Clock &clock,
+                 Sockets &sockets, Multicast &multicast, Resolver &resolver, Clock &clock,
                  std::shared_ptr<const Reach> reach, Socket::Payer payer)
       : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), providers_(providers),
-        sockets_(sockets), resolver_(resolver), clock_(clock), reach_(std::move(reach)),
-        payer_(std::move(payer)) {}
+        sockets_(sockets), multicast_(multicast), resolver_(resolver), clock_(clock),
+        reach_(std::move(reach)), payer_(std::move(payer)) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     auto status = co_await another(context.params().getSince());
@@ -625,10 +684,78 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled services(ServicesContext context) override {
+    std::string type = context.params().getType();
+    if (!reach_->local) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!isServiceType(type)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (type != watched_) {
+      if (!watched_.empty()) {
+        multicast_.unwatch(watched_);
+      }
+      watched_ = type;
+      multicast_.watch(type);
+    }
+    auto since = context.params().getSince();
+    if ((since == multicast_.generation()) && waitingForServices_) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    while (!ended && (since == multicast_.generation())) {
+      waitingForServices_ = true;
+      co_await multicast_.changes();
+      waitingForServices_ = false;
+    }
+    if (ended) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto found = multicast_.services(type);
+    context.results().setGeneration(multicast_.generation());
+    auto list = context.results().initServices(static_cast<unsigned>(found.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setName(found[index].name);
+      list[index].setHost(found[index].host);
+      list[index].setPort(found[index].port);
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled announce(AnnounceContext context) override {
+    std::string type = context.params().getType();
+    auto port = context.params().getPort();
+    if (!reach_->local) {
+      context.fail(SystemCallError::kAccessDenied);
+      co_return;
+    }
+    if (!isServiceType(type) || !port || (announced_.size() >= kMostAnnounced)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    announced_.push_back(multicast_.announce(type, port));
+    context.reply();
+  }
+
   static void disconnected(void *state) {
     auto &service = *static_cast<NetworkService *>(state);
     service.ended = true;
     service.stack_.changes().notify();
+    service.multicast_.changes().notify();
+    for (auto announced : service.announced_) {
+      service.multicast_.withdraw(announced);
+    }
+    service.announced_.clear();
+    if (!service.watched_.empty()) {
+      service.multicast_.unwatch(service.watched_);
+      service.watched_.clear();
+    }
   }
 
   bool ended = false;
@@ -846,6 +973,9 @@ private:
     }
 
     setServers(results, dns);
+    if (!multicast_.hostName().empty()) {
+      results.setLocalName(multicast_.hostName() + ".local");
+    }
     setTexts(results.initSearchDomains(static_cast<unsigned>(search.size())), search);
   }
 
@@ -854,11 +984,17 @@ private:
   Tunnels &tunnels_;
   Providers &providers_;
   Sockets &sockets_;
+  Multicast &multicast_;
   Resolver &resolver_;
   Clock &clock_;
   std::shared_ptr<const Reach> reach_;
   Socket::Payer payer_;
   bool waiting_ = false;
+
+  // The type of service being looked for, or empty, and what announce() returned.
+  std::string watched_;
+  bool waitingForServices_ = false;
+  std::vector<uint64_t> announced_;
   bool warnedLookup_ = false;
 };
 
@@ -926,9 +1062,10 @@ base::Task followNetwork(Stack &stack, Clock &clock) {
 class ProviderImplementation : public rpc::Provider::Service {
 public:
   ProviderImplementation(Stack &stack, Interfaces &interfaces, Tunnels &tunnels,
-                         Providers &providers, Sockets &sockets, Resolver &resolver, Clock &clock)
+                         Providers &providers, Sockets &sockets, Multicast &multicast,
+                         Resolver &resolver, Clock &clock)
       : stack_(stack), interfaces_(interfaces), tunnels_(tunnels), providers_(providers),
-        sockets_(sockets), resolver_(resolver), clock_(clock) {}
+        sockets_(sockets), multicast_(multicast), resolver_(resolver), clock_(clock) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     // Callers that have gone, with no call still being answered.
@@ -959,7 +1096,8 @@ public:
 
     base::Process payer = context.paramHandles.payer.take();
     auto caller = std::make_unique<Caller>(
-        stack_, interfaces_, tunnels_, providers_, sockets_, resolver_, clock_, std::move(reach),
+        stack_, interfaces_, tunnels_, providers_, sockets_, multicast_, resolver_, clock_,
+        std::move(reach),
         payer.valid() ? std::make_shared<const base::Process>(std::move(payer)) : nullptr);
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), context.paramHandles.client.take(), caller->service);
@@ -989,10 +1127,10 @@ private:
 
   struct Caller {
     Caller(Stack &stack, Interfaces &interfaces, Tunnels &tunnels, Providers &providers,
-           Sockets &sockets, Resolver &resolver, Clock &clock, std::shared_ptr<const Reach> reach,
-           Socket::Payer payer)
-        : service(stack, interfaces, tunnels, providers, sockets, resolver, clock, std::move(reach),
-                  std::move(payer)) {}
+           Sockets &sockets, Multicast &multicast, Resolver &resolver, Clock &clock,
+           std::shared_ptr<const Reach> reach, Socket::Payer payer)
+        : service(stack, interfaces, tunnels, providers, sockets, multicast, resolver, clock,
+                  std::move(reach), std::move(payer)) {}
     NetworkService service;
     std::unique_ptr<rpc::Network::Server> server;
   };
@@ -1002,6 +1140,7 @@ private:
   Tunnels &tunnels_;
   Providers &providers_;
   Sockets &sockets_;
+  Multicast &multicast_;
   Resolver &resolver_;
   Clock &clock_;
   std::vector<std::unique_ptr<Caller>> callers_;
@@ -1036,19 +1175,23 @@ int main(int, char *[], char *[]) {
     network::Interfaces interfaces(stack);
     network::Tunnels tunnels(stack);
     network::Sockets sockets(stack);
+    network::Multicast multicast(stack, [&] { return interfaces.announcedName(); });
     network::Resolver resolver(
-        stack, [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; },
+        stack, multicast,
+        [&] { return network::NameServers{interfaces.dnsServers(), tunnels.names()}; },
         [&] { return interfaces.hostName(); });
     network::Clock clock(stack, resolver);
     network::TimeSettings timeSettings(executor, clock);
     network::Providers providers(stack);
     network::ProviderImplementation provided(stack, interfaces, tunnels, providers, sockets,
-                                             resolver, clock);
+                                             multicast, resolver, clock);
     rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(interfaces.follow());
     executor.spawn(clock.run());
     executor.spawn(network::followNetwork(stack, clock));
+    executor.spawn(multicast.follow());
+    executor.spawn(multicast.run());
 
     executor.run();
   } catch (const std::exception &thrown) {

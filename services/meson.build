@@ -464,6 +464,7 @@ program_sources += {
 program_schemas += {
   'SshServer': [
     'ssh',
+    'network',
     'open',
     'keys',
     'policy',
@@ -1787,6 +1788,9 @@ program_sources += {
     'network/timeouts.cpp',
     'network/interface.cpp',
     'network/resolver.cpp',
+    'network/messages.cpp',
+    'network/localnames.cpp',
+    'network/multicast.cpp',
     'network/domains.cpp',
     'network/clock.cpp',
     'network/socket.cpp',
@@ -1830,6 +1834,19 @@ network_domains_test = executable(
   cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
 )
 test('network domains', network_domains_test)
+
+network_local_names_test = executable(
+  'network-local-names-test',
+  files(
+    'network/localnames_test.cpp',
+    'network/localnames.cpp',
+    'network/messages.cpp',
+    'network/domains.cpp',
+  ),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-I' + src_root / 'user-include'] + first_party_warning_flags,
+)
+test('network local names', network_local_names_test)
 
 network_acknowledgments_test = executable(
   'network-acknowledgments-test',

@@ -235,6 +235,10 @@ Interface *interfaceOf(const netif *netif);
 // The netif, of any kind, that has `address` as its own, or null.
 netif *holderOf(const ip_addr_t &address);
 
+// Whether `address` is on the link a device interface is on: in its IPv4 subnet, link-local, or in
+// an IPv6 prefix there.
+bool isOnLink(const netif &netif, const ip_addr_t &address);
+
 // Whether `address` is this machine's own, or on a link a device interface is on: what tunnels'
 // routes never apply to. A link-local one is on every link.
 bool isNearby(const ip_addr_t &address);

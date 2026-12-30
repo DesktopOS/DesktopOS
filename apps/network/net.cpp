@@ -53,7 +53,8 @@ int usage(int status) {
   fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "       net wifi [scan [NAME] | join NAME [PASSPHRASE] [--hidden] | leave |\n");
   fprintf(out, "                 forget NAME | on | off]\n");
-  fprintf(out, "  With no command, shows interfaces, addresses, routes and DNS servers.\n");
+  fprintf(out,
+          "  With no command, shows interfaces, addresses, local name, routes and DNS servers.\n");
   fprintf(out,
           "  ping      send COUNT echo requests (default 4), one a second, to a name or address\n");
   fprintf(out, "  lookup    show a host name's addresses, or an address's name\n");
@@ -244,6 +245,10 @@ void show(::Network::ConfigurationResults::Reader configuration) {
     if (interface.getSearchDomains().size()) {
       printf("    searches %s\n", domains(interface.getSearchDomains()).c_str());
     }
+  }
+
+  if (configuration.getLocalName().size()) {
+    printf("Name on the local network\n    %s\n", configuration.getLocalName().cStr());
   }
 
   printf("Routes\n");

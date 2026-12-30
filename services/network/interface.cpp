@@ -244,7 +244,8 @@ err_t Interface::initialize(netif *netif) {
   netif->hwaddr_len = sizeof(self.address_);
   memcpy(netif->hwaddr, self.address_, sizeof(self.address_));
   netif->mtu = static_cast<u16_t>(std::min<uint32_t>(self.mtu_, 0xffff));
-  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_MLD6;
+  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP |
+                 NETIF_FLAG_MLD6;
   netif->name[0] = 'e';
   netif->name[1] = 'n';
   netif->output = etharp_output;
@@ -750,6 +751,14 @@ bool advertisedRouter(const netif *netif) {
   return false;
 }
 } // namespace
+
+bool isOnLink(const netif &netif, const ip_addr_t &address) {
+  if (IP_IS_V6_VAL(address)) {
+    return ip6_addr_islinklocal(ip_2_ip6(&address)) || onLink(&netif, ip_2_ip6(&address));
+  }
+  return !ip4_addr_isany_val(*netif_ip4_addr(&netif)) &&
+         ip4_addr_net_eq(ip_2_ip4(&address), netif_ip4_addr(&netif), netif_ip4_netmask(&netif));
+}
 
 bool isNearby(const ip_addr_t &address) {
   if (holderOf(address)) {

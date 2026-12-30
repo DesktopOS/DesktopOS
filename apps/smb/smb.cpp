@@ -11,8 +11,11 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/timer.h>
+#include <chrono>
 #include <errno.h>
 #include <keys.rpc.h>
+#include <memory>
 #include <smb/agent.h>
 #include <smb/client.h>
 #include <smb/url.h>
@@ -39,6 +42,7 @@ int usage(int status) {
           "       smb disconnect /Volumes/NAME\n"
           "       smb logon [--remember] smb://USER@HOST[:PORT]\n"
           "       smb mounts\n"
+          "       smb servers\n"
           "       smb shares smb://[USER@]HOST[:PORT]\n"
           "       smb info smb://[USER@]HOST[:PORT][/SHARE]\n"
           "       smb ls [--encrypt] smb://[USER@]HOST[:PORT]/SHARE[/PATH]\n"
@@ -51,6 +55,7 @@ int usage(int status) {
           "  logon       log on with a password read from standard input, and keep it for\n"
           "              this session, or with --remember, for good\n"
           "  mounts      list the mounted shares\n"
+          "  servers     list the servers found on the local network\n"
           "  shares      list a server's shares\n"
           "  info        show what was negotiated with the server\n"
           "  ls          list a directory\n"
@@ -119,7 +124,48 @@ std::string readPassword(const smb::Location &location) {
   return password;
 }
 
-// connect, disconnect and mounts, which SmbFs answers.
+// How long the local network's servers are given to answer.
+constexpr auto kSeek = std::chrono::seconds(2);
+
+base::Task closeAfter(base::Executor &executor, std::shared_ptr<base::Timer> timer,
+                      base::rpc::Client &transport) {
+  timer->setAfter(kSeek);
+  if (co_await base::Awaitable(executor, timer->handle()) == SystemCallError::kSuccess) {
+    transport.close();
+  }
+}
+
+base::Async<int> listServers(base::Executor &executor, base::rpc::Client &transport,
+                             rpc::Shares::Client &shares) {
+  // Everything found until the connection is closed, which ends the last wait.
+  auto timer = std::make_shared<base::Timer>(base::Timer::create());
+  executor.spawn(closeAfter(executor, timer, transport));
+  std::vector<std::pair<std::string, std::string>> servers;
+  for (uint64_t seen = 0;;) {
+    auto request = shares.serversRequest();
+    request.setSince(seen);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      if (!seen) {
+        fprintf(stderr, "smb: looking for servers failed (%ld).\n",
+                static_cast<long>(answered.status()));
+        co_return 1;
+      }
+      break;
+    }
+    seen = answered.results().getGeneration();
+    servers.clear();
+    for (auto server : answered.results().getServers()) {
+      servers.emplace_back(server.getName().cStr(), server.getAddress().cStr());
+    }
+  }
+  for (const auto &[name, address] : servers) {
+    printf("%-24s %s\n", name.c_str(), address.c_str());
+  }
+  co_return 0;
+}
+
+// connect, disconnect, mounts and servers, which SmbFs answers.
 base::Async<int> mounting(base::Executor &executor, Command command) {
   auto opened = co_await base::openService(executor, "smb");
   if (!opened.ok()) {
@@ -169,6 +215,8 @@ base::Async<int> mounting(base::Executor &executor, Command command) {
       fprintf(stderr, "smb: no share is mounted at %s.\n", command.file.c_str());
       result = 1;
     }
+  } else if (command.verb == "servers") {
+    result = co_await listServers(executor, transport, shares);
   } else {
     auto answered = co_await shares.connectedRequest().send();
     if (!answered.ok()) {
@@ -369,8 +417,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   auto mounts = (command.verb == "connect") || (command.verb == "disconnect") ||
-                (command.verb == "mounts") || (command.verb == "logon");
-  if (command.verb == "mounts") {
+                (command.verb == "mounts") || (command.verb == "servers") ||
+                (command.verb == "logon");
+  if ((command.verb == "mounts") || (command.verb == "servers")) {
     if (!operands.empty()) {
       return usage(1);
     }

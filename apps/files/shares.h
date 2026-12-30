@@ -18,6 +18,9 @@
 #include <ui/controls.h>
 #include <vector>
 
+namespace desktop::base::rpc {
+class Client;
+}
 namespace desktop::ui {
 class WindowHost;
 }
@@ -26,7 +29,8 @@ class WindowHost;
 // asks for a server, a login when the key agent keeps none the server takes, and a share, and has
 // SmbFs connect it; which volumes there are and which folders are shares' mount points, as the
 // namespace lists them, for the sidebar, their picture and Disconnect; and disconnecting one. SmbFs
-// is asked only once a person connects or disconnects. See apps/files/README.md#shares.
+// is asked only while the dialog is shown or a share is being disconnected. See
+// apps/files/README.md#shares.
 namespace desktop::files {
 
 class Shares {
@@ -82,6 +86,13 @@ private:
   struct Dialog {
     Step step = Step::kAddress;
     ui::State<std::string> address{""};
+
+    // The servers found on the local network, by the name each goes by, with its address, and
+    // which is selected. Looked for through `seeking`, while the dialog is shown.
+    std::vector<std::pair<std::string, std::string>> servers;
+    ui::State<std::optional<size_t>> server{std::nullopt};
+    std::shared_ptr<base::rpc::Client> seeking;
+
     ui::State<std::string> user{""};
     ui::State<std::string> password{""};
     ui::State<bool> remember{true};
@@ -95,6 +106,8 @@ private:
     // Why the last step failed, and whether a request is in flight, which disables the buttons.
     std::string message;
     bool busy = false;
+
+    ~Dialog();
   };
 
   ui::Element addressView();
@@ -103,6 +116,10 @@ private:
 
   // The buttons a step ends with: `name` doing `action`, and Cancel.
   ui::Element buttons(std::string name, std::function<void()> action);
+
+  // Keeps the dialog's list of servers current until it closes.
+  base::Task seek();
+  void chooseServer();
 
   void takeAddress();
   void takeLogin();

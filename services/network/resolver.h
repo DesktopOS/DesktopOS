@@ -21,6 +21,7 @@
 #include <vector>
 
 namespace desktop::network {
+class Multicast;
 class Stack;
 
 // A DNS server to ask: an address and the port it answers on.
@@ -85,15 +86,16 @@ struct Asker {
 };
 
 // Looks names up for every program, through the servers `servers` gives, and remembers the answers
-// for as long as their records allow. The host name `hostName` gives is this machine, and is
-// answered without a server. Runs on the stack's executor. See services/network.md#name-resolution.
+// for as long as their records allow. A name ending in ".local" is asked of the machines on the
+// links first, through `multicast`. The host name `hostName` gives is this machine, and is answered
+// without a server. Runs on the stack's executor. See services/network.md#name-resolution.
 class Resolver {
 public:
   using Servers = std::function<NameServers()>;
   // The system's host name, or empty for none (services/network.md#the-host-name).
   using HostName = std::function<std::string()>;
 
-  Resolver(Stack &stack, Servers servers, HostName hostName);
+  Resolver(Stack &stack, Multicast &multicast, Servers servers, HostName hostName);
   ~Resolver();
   Resolver(const Resolver &) = delete;
   Resolver &operator=(const Resolver &) = delete;
@@ -125,18 +127,27 @@ public:
   // One question's answer and the coroutines waiting for it. Public for the receive callback.
   struct Question;
   struct Attempt;
+  struct Race;
 
 private:
   // A name, a record type, and whether a program outside the tunnels asks.
   using Key = std::tuple<std::string, uint16_t, bool>;
 
   bool mayAsk(const std::string &name, const Asker &asker) const;
+  bool mayAskServers(const std::string &name, const Asker &asker) const;
   // The answer to one question, from the cache, joined to one already being asked, or asked now.
   base::Async<std::shared_ptr<Question>> ask(const std::string &name, uint16_t type, bool outside);
   // The addresses of exactly `name`, which is normalized, with resolve's failures. `exists` is set
   // when a server has the name, whether or not with addresses of those families.
   base::Async<SystemCallError> lookUp(std::string name, bool ipv4, bool ipv6, bool outside,
                                       Found &found, bool &exists);
+  // The same, of the machines on the links as well for a name they may have, whichever has it
+  // first.
+  base::Async<SystemCallError> lookUpAnywhere(std::string name, bool ipv4, bool ipv6, Asker asker,
+                                              Found &found, bool &exists);
+  base::Task askLinks(std::shared_ptr<Race> race, std::string name, bool ipv4, bool ipv6);
+  base::Task askServersToo(std::shared_ptr<Race> race, std::string name, bool ipv4, bool ipv6,
+                           bool outside);
   base::Task askServers(std::shared_ptr<Question> question);
   // Asks one server once. An answer, including one saying the name does not exist, is recorded in
   // the question; a failure leaves the question as it was.
@@ -148,6 +159,7 @@ private:
   void prune(const NameServers &servers);
 
   Stack &stack_;
+  Multicast &multicast_;
   Servers servers_;
   HostName hostName_;
   NameServers cachedFor_;

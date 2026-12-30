@@ -69,6 +69,12 @@ struct Shares::Client {
   ~Client() { transport.stop(); }
 };
 
+Shares::Dialog::~Dialog() {
+  if (seeking) {
+    seeking->close();
+  }
+}
+
 Shares::Shares(base::Executor &executor, ui::WindowHost &host, const ui::Lifetime &lifetime,
                Options options)
     : executor_(executor), host_(host), lifetime_(lifetime), options_(std::move(options)) {}
@@ -112,6 +118,7 @@ std::string Shares::explain(smb::Status status) {
 void Shares::ask() {
   if (!dialog_) {
     dialog_ = std::make_unique<Dialog>();
+    executor_.spawn(seek());
     changed();
   }
 }
@@ -124,14 +131,15 @@ ui::Popup Shares::dialog(float growth) {
   // Each step is a dialog of its own, sized for what it holds, since a dialog keeps the size it
   // opened with; the next opens as the last closes. The heights allow a line more than the step's
   // text takes at its shortest, for a long server name or message, and grow with the text for each
-  // line and row: the address and login steps have nine, the choice the shares and four more.
+  // line and row: the login step has nine, the address five more for the servers found, and the
+  // choice the shares and four more.
   ui::Element content;
   float height = 0;
   std::string step;
   switch (dialog_->step) {
   case Step::kAddress:
     content = addressView();
-    height = 222 + 9 * growth;
+    height = 330 + 14 * growth;
     step = "address";
     break;
   case Step::kLogin:
@@ -176,6 +184,18 @@ ui::Element Shares::addressView() {
       "about",
       "A server's name or address, optionally with a share: nas.local or smb://nas.local/Media."));
   rows.push_back(ui::field("address", "Server", dialog_->address.bind()));
+  rows.push_back(ui::label("found", dialog_->servers.empty()
+                                        ? "Looking for servers on the local network..."
+                                        : "Servers on the local network:"));
+  std::vector<std::string> names;
+  for (const auto &[name, address] : dialog_->servers) {
+    names.push_back(name);
+  }
+  auto servers = ui::listBox("servers", std::move(names), dialog_->server.bind(),
+                             {lifetime_.token(), [this] { chooseServer(); }});
+  servers.width = ui::fill();
+  servers.height = ui::fixed(80);
+  rows.push_back(std::move(servers));
   rows.push_back(ui::field("user", "User name (optional)", dialog_->user.bind()));
   rows.push_back(ui::checkbox("save", "Connect at startup", dialog_->save.bind()));
   rows.push_back(ui::paragraph("message", dialog_->busy ? "Connecting..." : dialog_->message,
@@ -218,6 +238,49 @@ ui::Element Shares::choiceView() {
                                ui::LabelStyle::Secondary));
   rows.push_back(buttons("Connect", [this] { takeShare(); }));
   return ui::column("choice-step", std::move(rows));
+}
+
+base::Task Shares::seek() {
+  auto token = lifetime_.token();
+  auto opened = co_await base::openService(executor_, "smb");
+  if (!alive(token) || !dialog_ || dialog_->seeking || !opened.ok()) {
+    co_return;
+  }
+  auto transport = std::make_shared<base::rpc::Client>(executor_, opened.handles.service.take(),
+                                                       rpc::Shares::kInterfaceId);
+  dialog_->seeking = transport;
+  transport->start();
+  rpc::Shares::Client shares(*transport);
+  for (uint64_t seen = 0;;) {
+    auto request = shares.serversRequest();
+    request.setSince(seen);
+    auto answered = co_await request.send();
+    if (!answered.ok() || !alive(token) || !dialog_ || (dialog_->seeking != transport)) {
+      co_return;
+    }
+    seen = answered.results().getGeneration();
+
+    // The one selected stays so wherever it is now.
+    auto chosen = dialog_->server.get();
+    auto address = chosen ? dialog_->servers[*chosen].second : std::string();
+    dialog_->servers.clear();
+    chosen.reset();
+    for (auto server : answered.results().getServers()) {
+      if (!address.empty() && (address == server.getAddress().cStr())) {
+        chosen = dialog_->servers.size();
+      }
+      dialog_->servers.emplace_back(server.getName().cStr(), server.getAddress().cStr());
+    }
+    dialog_->server.set(chosen);
+    changed();
+  }
+}
+
+void Shares::chooseServer() {
+  if (auto chosen = dialog_->server.get(); chosen && (*chosen < dialog_->servers.size())) {
+    dialog_->address.set(dialog_->servers[*chosen].second);
+    changed();
+  }
 }
 
 void Shares::takeAddress() {

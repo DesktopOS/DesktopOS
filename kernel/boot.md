@@ -586,8 +586,8 @@ its `Netboot/`:
 
 On a Synology NAS, Web Station serves a shared folder over HTTP, and pushing to it
 needs SSH and the rsync service enabled in its control panel. The PC needs an
-address the network service can reach, by IP or by a name the network's DNS
-resolves, since there is no mDNS.
+address the network service can reach, by IP, by a name the network's DNS
+resolves, or by its [local name](../services/network.md#local-names), as `nas.local`.
 
 ## The ARM machines
 
