@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../hid/contactdevice.h"
+#include "../hid/touchpadservice.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -21,17 +22,11 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
-#include <touchpad.capnp.h>
-#include <touchpad.rpc.h>
 #include <vector>
 
 // A Windows Precision Touchpad, from any HID transport: selects its contact-reporting input mode
 // and turns its reports into frames of contacts for the compositor. See drivers/i2c.md.
 namespace desktop::hid_touchpad {
-namespace {
-constexpr uint32_t kReadBatch = 64;
-} // namespace
-
 struct BoundDevice {
   BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
       : contacts(executor, std::move(name), std::move(channel)) {}
@@ -41,68 +36,11 @@ struct BoundDevice {
   std::vector<std::unique_ptr<rpc::Touchpad::Server>> callers;
 };
 
-class TouchpadService : public rpc::Touchpad::Service {
-public:
-  explicit TouchpadService(hid::ContactDevice &device) : device_(device) {}
-
-  base::rpc::Handled describe(DescribeContext context) override {
-    const auto &surface = device_.layout.surface();
-    context.results().setWidth(surface.width);
-    context.results().setHeight(surface.height);
-    context.results().setWidthMicrometers(surface.widthMicrometers);
-    context.results().setHeightMicrometers(surface.heightMicrometers);
-    context.results().setContacts(surface.contacts);
-    context.results().setClickpad(surface.clickpad);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled read(ReadContext context) override {
-    auto wanted = context.params().getCount();
-    if (wanted > kReadBatch) {
-      wanted = kReadBatch;
-    }
-
-    while (wanted && device_.frames.empty()) {
-      if (!device_.online) {
-        context.fail(SystemCallError::kCanceled);
-        co_return;
-      }
-
-      co_await device_.ready;
-    }
-
-    auto count = wanted < device_.frames.size() ? wanted : device_.frames.size();
-    auto frames = context.results().initFrames(static_cast<unsigned>(count));
-    for (unsigned i = 0; i < count; ++i) {
-      const auto &frame = device_.frames.front();
-      frames[i].setTime(frame.time);
-      frames[i].setArrived(device_.arrivals.front());
-      frames[i].setButton(frame.button);
-      auto contacts = frames[i].initContacts(static_cast<unsigned>(frame.contacts.size()));
-      for (unsigned j = 0; j < frame.contacts.size(); ++j) {
-        const auto &contact = frame.contacts[j];
-        contacts[j].setIdentifier(contact.identifier);
-        contacts[j].setX(contact.x);
-        contacts[j].setY(contact.y);
-        contacts[j].setTouching(contact.touching);
-        contacts[j].setFinger(contact.finger);
-      }
-      device_.pop();
-    }
-
-    context.reply();
-    co_return;
-  }
-
-private:
-  hid::ContactDevice &device_;
-};
-
 class TouchpadDeviceServer : public rpc::DeviceProvider::Service {
 public:
   TouchpadDeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(device.contacts) {}
+      : executor_(executor), device_(device),
+        service_(device.contacts, device.contacts.layout.surface()) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.contacts.online) {
@@ -145,7 +83,7 @@ public:
 private:
   base::Executor &executor_;
   BoundDevice &device_;
-  TouchpadService service_;
+  hid::TouchpadService service_;
 };
 
 class HidTouchpad : public rpc::DriverProvider::Service {

@@ -17,11 +17,12 @@ enum HidBus {
   usb @1;
   i2c @2;
   bluetooth @3;
+  spi @4;
 }
 
 # What a USB HID interface says it is to firmware that reads no report descriptors, by its boot
-# subclass and protocol (HID 1.11, 4.2 and 4.3). `unknown` on a bus with no such declaration: I2C
-# and Bluetooth.
+# subclass and protocol (HID 1.11, 4.2 and 4.3). `unknown` on a bus with no such declaration, which is
+# every other one.
 enum HidBoot {
   unknown @0;
   none @1;

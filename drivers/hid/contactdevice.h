@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "contactqueue.h"
 #include "contacts.h"
 #include "report.h"
 
@@ -14,9 +15,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/rpc/client.h>
-#include <base/waiters.h>
 #include <cstdint>
-#include <deque>
 #include <hid.capnp.h>
 #include <hid.rpc.h>
 #include <string>
@@ -25,7 +24,7 @@
 // the modes it is put in, and the frames it has sent until a reader takes them. HidTouchpad and
 // HidTouchscreen share it and differ in what they publish. See drivers/i2c.md.
 namespace desktop::hid {
-struct ContactDevice {
+struct ContactDevice : ContactQueue {
   ContactDevice(base::Executor &executor, std::string name, base::Channel channel);
 
   std::string name;
@@ -34,21 +33,6 @@ struct ContactDevice {
 
   ReportMap reports;
   ContactLayout layout;
-  bool online = false;
-
-  std::deque<ContactFrame> frames;
-
-  // When each frame's last report arrived, in the same order.
-  std::deque<uint64_t> arrivals;
-
-  // Reads waiting for a frame, woken when one is queued and when the device goes.
-  base::Waiters ready;
-
-  void signal() { ready.notify(); }
-  void pop() {
-    frames.pop_front();
-    arrivals.pop_front();
-  }
 };
 
 // Reads the report descriptor and finds the contacts of the application collection with `usage`,

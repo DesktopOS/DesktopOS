@@ -52,6 +52,7 @@ constexpr uint32_t kUsageHat = 0x39;
 constexpr uint32_t kBusUsb = 0x03;
 constexpr uint32_t kBusBluetooth = 0x05;
 constexpr uint32_t kBusI2c = 0x18;
+constexpr uint32_t kBusSpi = 0x1c;
 constexpr uint32_t kErrorIo = 5;
 constexpr uint32_t kErrorAccess = 13;
 
@@ -61,6 +62,8 @@ uint32_t busOf(::HidBus bus) {
     return kBusBluetooth;
   case ::HidBus::I2C:
     return kBusI2c;
+  case ::HidBus::SPI:
+    return kBusSpi;
   default:
     return kBusUsb;
   }

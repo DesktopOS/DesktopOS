@@ -15,7 +15,6 @@
 
 namespace desktop::hid {
 namespace {
-constexpr size_t kBufferedFrames = 512;
 constexpr uint32_t kReportBatch = 64;
 
 uint64_t now() {
@@ -38,8 +37,8 @@ base::Async<bool> setFeature(ContactDevice &device, uint8_t report, std::vector<
 } // namespace
 
 ContactDevice::ContactDevice(base::Executor &executor, std::string name, base::Channel channel)
-    : name(std::move(name)), transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId),
-      hid(this->transport), ready(executor) {
+    : ContactQueue(executor), name(std::move(name)),
+      transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId), hid(this->transport) {
   this->transport.start();
 }
 
@@ -118,11 +117,7 @@ base::Task pumpContacts(ContactDevice &device) {
         continue;
       }
 
-      if (device.frames.size() == kBufferedFrames) {
-        device.pop();
-      }
-      device.frames.push_back(std::move(*frame));
-      device.arrivals.push_back(arrived);
+      device.push(std::move(*frame), arrived);
     }
 
     if (device.frames.size() != before) {
