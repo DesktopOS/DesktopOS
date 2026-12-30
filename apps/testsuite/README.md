@@ -36,6 +36,10 @@ passed.`, and a name that matched no test that ran fails the run, so a misspelli
 test this machine skips cannot pass having run nothing. The machine still boots in full
 and the run still ends through the Power service.
 
+The suite stops at the first test that fails. With `keepgoing=1` on the kernel's command line it
+runs the rest and ends by naming those that failed, for a machine where some are expected to.
+`tools/run.py` stops at the first failure either way.
+
 A test that relies on state an earlier one left can fail when it runs alone. Use this to
 iterate. A change is validated by a whole run.
 

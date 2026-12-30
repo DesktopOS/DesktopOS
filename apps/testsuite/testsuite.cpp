@@ -25941,15 +25941,17 @@ static int useStandardFilesystem() {
   check(!ec && (status.type() == fs::file_type::regular), "status", ec);
 
   // Both directions. Times are stored in whole seconds, so a written value reads back truncated.
+  // The new time is later, since a machine without a clock counts from 1970, the earliest a file's
+  // time can be.
   ec.clear();
   auto written = fs::last_write_time(root / "a.txt", ec);
   check(!ec, "last_write_time", ec);
   ec.clear();
-  fs::last_write_time(root / "a.txt", written - std::chrono::seconds(60), ec);
+  fs::last_write_time(root / "a.txt", written + std::chrono::seconds(60), ec);
   check(!ec, "last_write_time(set)", ec);
   ec.clear();
   auto again = fs::last_write_time(root / "a.txt", ec);
-  if (!ec && (std::chrono::duration_cast<std::chrono::seconds>(written - again).count() != 60)) {
+  if (!ec && (std::chrono::duration_cast<std::chrono::seconds>(again - written).count() != 60)) {
     desktop::base::logError("std::filesystem::last_write_time did not keep what it was given.");
     ++failures;
   }
@@ -33059,6 +33061,9 @@ static int endsAProcessOverItsLimit() {
 // look at when a run approaches it.
 static std::vector<std::pair<const char *, uint64_t>> testDurations;
 
+// The tests that failed, which only a run with keepgoing=1 goes on from.
+static std::vector<const char *> failedTests;
+
 // A test's name as tests= spells it: letters and digits only, in lower case. The command line
 // separates its words with spaces, which many names contain, so "channel-calls" and "channelcalls"
 // both name "channel calls".
@@ -33127,6 +33132,10 @@ static int runTest(const char *name, int (*test)()) {
     desktop::base::logError("%s failed with %d failed check(s) after %llu ms.", name, result,
                             static_cast<unsigned long long>(took / 1000));
     printf("Tests failed in %s (%d failed check%s).\n", name, result, result == 1 ? "" : "s");
+    if (bootOption("keepgoing", "") == "1") {
+      failedTests.push_back(name);
+      return 0;
+    }
   } else {
     desktop::base::logDebug("%s passed in %llu ms.", name,
                             static_cast<unsigned long long>(took / 1000));
@@ -38863,6 +38872,14 @@ static int finishSuite() {
   }
   if (unmatched) {
     printf("Tests failed: tests= named %d test(s) that did not run.\n", unmatched);
+    return 1;
+  }
+
+  if (!failedTests.empty()) {
+    for (auto *name : failedTests) {
+      desktop::base::logError("  failed: %s", name);
+    }
+    printf("The suite finished with %zu failed test(s).\n", failedTests.size());
     return 1;
   }
 
