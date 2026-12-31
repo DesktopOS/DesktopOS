@@ -650,7 +650,8 @@ struct Table {
   // columns' declared widths. Without a binding the columns cannot be resized.
   Binding<TableWidths> widths;
 
-  // What the rows are of, such as a folder's path. A change scrolls back to the top.
+  // What the rows are of, such as a folder's path. A change scrolls back to the top, or to the row
+  // selected.
   std::string contents;
 
   // Whether it has a header. Without one the rows take its place, the columns have no titles to

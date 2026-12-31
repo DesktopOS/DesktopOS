@@ -270,6 +270,9 @@ public:
       state.offset = 0;
       state.reveal = false;
       state.typed.clear();
+      // What is selected among them is shown, though it was among those before.
+      state.selected.reset();
+      state.identity.clear();
     }
     auto selected = table_.selected.get();
     auto identity = identityOf(selected);
@@ -797,14 +800,14 @@ public:
   // the tile's column, and Left and Right move by a tile.
   //
   // While a name is edited, what the field has no use for goes nowhere else, but Escape, which ends
-  // that.
+  // that, and a space, which is typed in it once nothing has taken its key.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (table_.edit) {
       if (press.key == Key::Escape) {
         auto canceled = table_.edit->canceled;
         canceled.invoke();
       }
-      return true;
+      return press.key != Key::Space || press.control;
     }
     if (press.control || table_.count == 0) {
       return false;

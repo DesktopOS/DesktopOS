@@ -252,8 +252,8 @@ rows in view. [`ui::Table`](../../user-include/ui/controls.h) declares its colum
 there are and a function making the row at an index (a picture and one text per column), a binding
 to the selected row's index, a binding to the sort, optionally a binding to the widths the
 columns have been dragged to and the items of a context menu, and `contents` naming what the rows
-are of: a change to it, as showing another folder makes, scrolls back to the top and closes a
-context menu opened on the rows. The element's action opens the selected row.
+are of: a change to it, as showing another folder makes, scrolls back to the top, or to the row
+selected, and closes a context menu opened on the rows. The element's action opens the selected row.
 `TableGeometry::of` gives its parts in the tree's coordinates.
 
 Inside a one-unit rule, the header is 20 units tall and the rows 18, with the first column's

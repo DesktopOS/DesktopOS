@@ -3638,6 +3638,12 @@ void tables() {
   contents = "/two";
   tree.update(view());
   tree.layout(300, 252, 0);
+  check(ui::TableGeometry::of(*tree.find("files")).offset > 0,
+        "what is still selected in new contents is in view");
+  selected.set(std::nullopt);
+  contents = "/three";
+  tree.update(view());
+  tree.layout(300, 252, 0);
   check(ui::TableGeometry::of(*tree.find("files")).offset == 0, "new contents start at the top");
   selected.set(25);
   tree.update(view());
@@ -4303,6 +4309,7 @@ void editingNames() {
           "a field is over the name, with the keyboard");
     tree.key(ui::Key::Down);
     check(focus() && browser.selection()->name == "notes.txt", "whose keys move no selection");
+    check(!tree.key(ui::Key::Space), "a space typed in it is left to be typed");
     tree.text("diary");
     tree.key(ui::Key::Enter);
     lay();
