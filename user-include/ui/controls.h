@@ -89,6 +89,8 @@ struct Cell {
 // to a logical unit; the fixed-width face's cell; and the text's growth (Tree::textGrowth), which
 // its rows and controls add. Once a person has resized the dialog by its frame, which it then keeps
 // until it closes, `resized` says so and `given` is the size of its content now, in logical units.
+// `tall` answers how tall what the dialog declares is at a width, its padding included
+// (Tree::tall).
 struct Room {
   float width = kUnbounded, height = kUnbounded;
   float scale = 1;
@@ -96,6 +98,7 @@ struct Room {
   float growth = 0;
   bool resized = false;
   Size given;
+  std::function<float(float width)> tall;
 };
 
 // The room a container offers a child: a range for each axis.
@@ -1024,7 +1027,8 @@ Export Element meter(std::string key, std::string name, float fraction,
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and where Unicode's
 // line breaking (UAX #14) allows, such as after a space or a hyphen, where a line would grow wider.
-// A word wider than `width` is a line of its own, and the white space a line breaks after belongs
+// A word wider than `width` starts a line and is broken between characters (grapheme clusters)
+// wherever a line is full, unless `width` is nothing. The white space a line breaks after belongs
 // to neither line.
 Export std::vector<std::string_view>
 wrapLines(std::string_view text, float width,
@@ -1044,6 +1048,12 @@ Export Popup hud(Id id, Element content, float width, float height, HudPlace pla
                  Action dismissed = {});
 Export Popup dialog(Id id, std::string title, Element content, float width, float height,
                     Action dismissed = {});
+
+// A dialog that asks or says something: `parts` one above another, usually a paragraph, over the
+// buttons that answer it, at the right. It is as tall as they are, so a long name in the text makes
+// it taller. It takes the keyboard, and Escape dismisses it.
+Export Popup question(Id id, std::string title, std::vector<Element> parts,
+                      std::vector<Element> answers, Action dismissed, float width = 380);
 
 struct Export Rect {
   float x = 0, y = 0, width = 0, height = 0;
@@ -1449,6 +1459,10 @@ public:
   // it has none of its own and fills.
   Size preferred(const Node &node, float width) const;
 
+  // How tall a declaration would be as the root of a tree `width` units wide, by this tree's
+  // measures, with the padding layout() gives it: what a dialog as tall as what it shows is given.
+  float tall(Element root, float width, float padding = 8) const;
+
   // A held scroll arrow or channel keeps scrolling until it is released. The tree has no clock, so
   // its owner calls repeat() on ScrollBar's schedule for as long as repeating() says one is held,
   // which it asks the overlay's control, the capturing control and the control a drag over the
@@ -1513,7 +1527,7 @@ private:
       return std::hash<const void *>()(asked.first) ^ std::hash<float>()(asked.second) * 31;
     }
   };
-  Node build(Element element, Id id, Building &building);
+  static Node build(Element element, Id id, Building &building);
   Node *findMutable(const Id &id);
   bool grip(Node &node, const PointerPress &press);
   void activateNode(Node &node);

@@ -760,29 +760,21 @@ private:
   // the choice for every file of its type.
   ui::Popup openWithDialog() {
     auto cancel = ui::Action{lifetime_.token(), [this] { choosing_.reset(); }};
+    auto about = ui::paragraph("about", "Open " + ui::files::leaf(choosing_->path) + " (" +
+                                            choosing_->description + ") with:");
     std::vector<ui::Element> rows;
-    rows.push_back(ui::paragraph("about", "Open " + ui::files::leaf(choosing_->path) + " (" +
-                                              choosing_->description + ") with:"));
     for (size_t index = 0; index < choosing_->handlers.size(); ++index) {
       const auto &handler = choosing_->handlers[index];
       rows.push_back(ui::radioButton("application-" + std::to_string(index), handler.name,
                                      handler.application, choosing_->application.bind()));
     }
-    rows.push_back(
-        ui::checkbox("always", "Always use it for this file type", choosing_->always.bind()));
-    rows.push_back(ui::row(
-        "answer", {ui::spacer("gap"),
-                   ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
-                   ui::button("keep", "Cancel", cancel)}));
-    // The question, a row for each application, the check box and the buttons, with a line to spare
-    // for a name long enough to wrap the question; each line and row grows with the text.
-    auto handlers = static_cast<float>(choosing_->handlers.size());
-    auto height = 100 + 22 * handlers + (handlers + 4) * fonts_.growth();
-    auto dialog = ui::dialog("open-with", "Open With", ui::column("choices", std::move(rows)), 380,
-                             height, cancel);
-    dialog.focus = true;
-    dialog.escape = true;
-    return dialog;
+    return ui::question(
+        "open-with", "Open With",
+        {std::move(about), ui::column("applications", std::move(rows)),
+         ui::checkbox("always", "Always use it for this file type", choosing_->always.bind())},
+        {ui::defaultButton("open", "Open", {lifetime_.token(), [this] { openChosen(); }}),
+         ui::button("keep", "Cancel", cancel)},
+        cancel);
   }
   void openChosen() {
     auto choosing = std::move(choosing_);

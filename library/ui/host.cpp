@@ -458,6 +458,9 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
                            static_cast<float>(configuration.height)};
         }
       }
+      fitting.tall = [this, &popup = entry.popup](float width) {
+        return tree_.tall(popup.content, width, popup.padding);
+      };
       auto size = entry.popup.fit(fitting);
       entry.popup.width = size.width;
       entry.popup.height = size.height;
@@ -1238,6 +1241,7 @@ base::Task WindowHost::render() {
   // and the compositor shows the window without converting it. Its own colors are sRGB, which Skia
   // converts as it draws them. Refused, it draws in sRGB, which the window then says nothing of.
   preferred_ = co_await window_.setColor(window::Window::Color::kPreferred);
+  bool remeasured = false;
   while (running_) {
     co_await Changed{*this};
     if (!running_) {
@@ -1274,6 +1278,7 @@ base::Task WindowHost::render() {
     if (fonts_.generation() != measured_ || configuration.scale != measuredScale_) {
       measured_ = fonts_.generation();
       measuredScale_ = configuration.scale;
+      remeasured = true;
       tree_.measure([this, scale = configuration.scale](std::string_view value) {
         auto *sized = fonts_.at(scale);
         return sized ? sized->measure(value) : 0.0f;
@@ -1384,6 +1389,12 @@ base::Task WindowHost::render() {
     ++frames_;
     for (auto next : std::exchange(presentWaiters_, {})) {
       executor_.ready(next);
+    }
+    // A dialog sized to what it shows was sized by the widths and rows text had before.
+    if (std::exchange(remeasured, false) && std::ranges::any_of(sessions_, [](const auto &session) {
+          return !session->closing && session->popup.fit;
+        })) {
+      invalidate();
     }
     if (options_.presented) {
       options_.presented();

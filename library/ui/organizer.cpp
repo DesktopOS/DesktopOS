@@ -199,22 +199,15 @@ Popup Organizer::deletingQuestion() {
   auto verb = std::string(redoing_ ? "Redo" : "Undo");
   auto asked = !deletingToUndo_ ? "Permanently delete " + what + "?"
                                 : verb + "ing this permanently deletes " + what + ".";
-  auto question = paragraph("question", asked + " This cannot be undone.");
   auto accept = deletingToUndo_ ? verb : std::string("Delete");
-  auto buttons =
-      row("answer", {spacer("gap"),
-                     defaultButton("delete", accept, {owner_.token(), [this] { removeAsked(); }}),
-                     button("keep", "Cancel", cancel)});
   auto title = deletingToUndo_    ? verb.c_str()
                : !one             ? "Delete Items"
                : deletingFolders_ ? "Delete Folder"
                                   : "Delete File";
-  auto result =
-      dialog("delete", title, column("confirm", {std::move(question), std::move(buttons)}), 380, 96,
-             cancel);
-  result.focus = true;
-  result.escape = true;
-  return result;
+  return ui::question("delete", title, {paragraph("question", asked + " This cannot be undone.")},
+                      {defaultButton("delete", accept, {owner_.token(), [this] { removeAsked(); }}),
+                       button("keep", "Cancel", cancel)},
+                      cancel);
 }
 
 // What to do about the files of a paste whose names are taken: for one, buttons that each do it;
@@ -235,7 +228,6 @@ Popup Organizer::clashQuestion() {
                          : "What is replaced goes to the Trash.",
                     LabelStyle::Secondary);
   std::vector<Element> parts;
-  float width = 420, height = 0;
   if (asked.clashes.size() == 1) {
     const auto &clash = asked.clashes.front();
     auto choose = [&](Choice choice) {
@@ -253,71 +245,65 @@ Popup Organizer::clashQuestion() {
                   labelled("there", label("there-label", "Existing:"),
                            {label("there-side", describe(clash.there), LabelStyle::Tabular)})}));
     parts.push_back(std::move(note));
-    parts.push_back(
-        row("answer", {spacer("gap"), defaultButton("both", "Keep Both", choose(Choice::KeepBoth)),
-                       button("replace", "Replace", choose(Choice::Replace)),
-                       button("keep", "Cancel", cancel)}));
-    height = 136;
-  } else {
-    width = 700;
-    height = 360;
-    parts.push_back(paragraph("question", std::to_string(asked.clashes.size()) +
-                                              " items already exist in " + into + "."));
-    Table table;
-    table.columns = {{"name", "Name", fill().atLeast(120)},
-                     {"new", "New", fixed(200), false, true},
-                     {"there", "Existing", fixed(200), false, true},
-                     {"action", "Action", fixed(80)}};
-    table.count = asked.clashes.size();
-    table.row = [this, describe, &asked](size_t index) {
-      TableRow result;
-      if (clashing_.empty() || clashing_.front().get() != &asked || index >= asked.clashes.size()) {
-        return result;
-      }
-      const auto &clash = asked.clashes[index];
-      // By where it goes in the folder pasted into, since folders are merged.
-      auto name = files::within(clash.target, asked.folder) && asked.folder != "/"
-                      ? clash.target.substr(asked.folder.size() + 1)
-                      : clash.target;
-      result.icon = clash.pasted.folder ? Icon::Folder : Icon::File;
-      result.cells = {std::move(name), describe(clash.pasted), describe(clash.there),
-                      nameOf(asked.choices[index])};
-      result.identity = clash.target;
-      return result;
-    };
-    table.selected = asked.row.bind();
-    table.selection = asked.rows.bind();
-    table.contents = "clashes";
-    auto list = ui::table("clashes", std::move(table));
-    list.label = "Items that already exist";
-    list.height = fill();
-    parts.push_back(std::move(list));
-    auto choose = [&](std::string key, const char *title, Choice choice) {
-      return button(std::move(key), title, {owner_.token(), [this, choice] {
-                                              auto &asked = *clashing_.front();
-                                              for (auto index : asked.rows.get()) {
-                                                asked.choices[index] = choice;
-                                              }
-                                            }});
-    };
-    note.width = fill();
-    parts.push_back(
-        row("choices",
-            {label("selected", "Selected items:"), choose("replace", "Replace", Choice::Replace),
-             choose("both", "Keep Both", Choice::KeepBoth), choose("skip", "Skip", Choice::Skip)}));
-    parts.push_back(row("answer", {std::move(note),
-                                   defaultButton("continue", asked.files.cut ? "Move" : "Copy",
-                                                 {owner_.token(), [this] { answer(); }}),
-                                   button("keep", "Cancel", cancel)}));
+    return ui::question("clash", "File Already Exists", std::move(parts),
+                        {defaultButton("both", "Keep Both", choose(Choice::KeepBoth)),
+                         button("replace", "Replace", choose(Choice::Replace)),
+                         button("keep", "Cancel", cancel)},
+                        cancel, 420);
   }
+  parts.push_back(paragraph("question", std::to_string(asked.clashes.size()) +
+                                            " items already exist in " + into + "."));
+  Table table;
+  table.columns = {{"name", "Name", fill().atLeast(120)},
+                   {"new", "New", fixed(200), false, true},
+                   {"there", "Existing", fixed(200), false, true},
+                   {"action", "Action", fixed(80)}};
+  table.count = asked.clashes.size();
+  table.row = [this, describe, &asked](size_t index) {
+    TableRow result;
+    if (clashing_.empty() || clashing_.front().get() != &asked || index >= asked.clashes.size()) {
+      return result;
+    }
+    const auto &clash = asked.clashes[index];
+    // By where it goes in the folder pasted into, since folders are merged.
+    auto name = files::within(clash.target, asked.folder) && asked.folder != "/"
+                    ? clash.target.substr(asked.folder.size() + 1)
+                    : clash.target;
+    result.icon = clash.pasted.folder ? Icon::Folder : Icon::File;
+    result.cells = {std::move(name), describe(clash.pasted), describe(clash.there),
+                    nameOf(asked.choices[index])};
+    result.identity = clash.target;
+    return result;
+  };
+  table.selected = asked.row.bind();
+  table.selection = asked.rows.bind();
+  table.contents = "clashes";
+  auto list = ui::table("clashes", std::move(table));
+  list.label = "Items that already exist";
+  list.height = fill();
+  parts.push_back(std::move(list));
+  auto choose = [&](std::string key, const char *title, Choice choice) {
+    return button(std::move(key), title, {owner_.token(), [this, choice] {
+                                            auto &asked = *clashing_.front();
+                                            for (auto index : asked.rows.get()) {
+                                              asked.choices[index] = choice;
+                                            }
+                                          }});
+  };
+  note.width = fill();
+  parts.push_back(
+      row("choices",
+          {label("selected", "Selected items:"), choose("replace", "Replace", Choice::Replace),
+           choose("both", "Keep Both", Choice::KeepBoth), choose("skip", "Skip", Choice::Skip)}));
+  parts.push_back(row("answer", {std::move(note),
+                                 defaultButton("continue", asked.files.cut ? "Move" : "Copy",
+                                               {owner_.token(), [this] { answer(); }}),
+                                 button("keep", "Cancel", cancel)}));
   auto result =
-      dialog("clash", asked.clashes.size() == 1 ? "File Already Exists" : "Files Already Exist",
-             column("confirm", std::move(parts)), width, height, cancel);
+      dialog("clash", "Files Already Exist", column("confirm", std::move(parts)), 700, 360, cancel);
   result.focus = true;
   result.escape = true;
-  if (asked.clashes.size() > 1) {
-    result.focusOn = "clashes";
-  }
+  result.focusOn = "clashes";
   return result;
 }
 
@@ -652,14 +638,10 @@ Popup Organizer::closingQuestion() {
                          close();
                        }
                      }};
-  auto asked = paragraph("question", underWay_.front().title + " is not finished. Stop it?");
-  auto buttons = row("answer", {spacer("gap"), defaultButton("stop", "Stop and Close", stop),
-                                button("keep", "Keep Open", keep)});
-  auto result = dialog("close", "Close Window",
-                       column("confirm", {std::move(asked), std::move(buttons)}), 380, 96, keep);
-  result.focus = true;
-  result.escape = true;
-  return result;
+  return ui::question(
+      "close", "Close Window",
+      {paragraph("question", underWay_.front().title + " is not finished. Stop it?")},
+      {defaultButton("stop", "Stop and Close", stop), button("keep", "Keep Open", keep)}, keep);
 }
 
 void Organizer::stop() {

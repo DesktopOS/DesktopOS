@@ -696,38 +696,25 @@ private:
                 : "End " + named +
                       "? It is asked to quit and can save its work first. A program that ignores "
                       "the request stops immediately.");
-      auto title = force ? "Force End" : "End";
-      auto buttons = ui::row(
-          "answer", {ui::spacer("gap"),
-                     ui::defaultButton("end", title,
-                                       {lifetime_.token(),
-                                        [this] {
-                                          auto [process, force] = *std::exchange(ending_, {});
-                                          executor_.spawn(endProcess(std::move(process), force));
-                                          host.invalidate();
-                                        }}),
-                     ui::button("keep", "Cancel", cancel)});
-      auto dialog = ui::dialog("ending", force ? "Force End Process" : "End Process",
-                               ui::column("confirm", {std::move(question), std::move(buttons)}),
-                               380, 96 + 4 * fonts_.growth(), cancel);
-      dialog.focus = true;
-      dialog.escape = true;
-      root.popups.push_back(std::move(dialog));
+      auto end = ui::Action{lifetime_.token(), [this] {
+                              auto [process, force] = *std::exchange(ending_, {});
+                              executor_.spawn(endProcess(std::move(process), force));
+                              host.invalidate();
+                            }};
+      root.popups.push_back(
+          ui::question("ending", force ? "Force End Process" : "End Process", {std::move(question)},
+                       {ui::defaultButton("end", force ? "Force End" : "End", end),
+                        ui::button("keep", "Cancel", cancel)},
+                       cancel));
     }
     if (refusal_) {
       auto dismiss = ui::Action{lifetime_.token(), [this] {
                                   refusal_.reset();
                                   host.invalidate();
                                 }};
-      auto dialog = ui::dialog(
-          "refused", "Activity",
-          ui::column("refusal", {ui::paragraph("reason", *refusal_),
-                                 ui::row("answer", {ui::spacer("gap"),
-                                                    ui::defaultButton("ok", "OK", dismiss)})}),
-          380, 80 + 3 * fonts_.growth(), dismiss);
-      dialog.focus = true;
-      dialog.escape = true;
-      root.popups.push_back(std::move(dialog));
+      root.popups.push_back(ui::question("refused", "Activity",
+                                         {ui::paragraph("reason", *refusal_)},
+                                         {ui::defaultButton("ok", "OK", dismiss)}, dismiss));
     }
   }
 

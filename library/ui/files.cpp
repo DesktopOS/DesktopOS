@@ -1722,22 +1722,14 @@ Element FileDialog::view() {
       asked += caution_ + " ";
     }
     asked += replacing_ ? "Replace it?" : folders ? "Choose it?" : "Save it?";
-    auto question = paragraph("question", std::move(asked));
-    auto buttons = row(
-        "answer", {spacer("gap"),
-                   defaultButton("replace",
-                                 replacing_ ? "Replace"
-                                 : folders  ? "Choose"
-                                            : "Save",
-                                 {lifetime_.token(), [this] { replace(); }}),
-                   button("keep", "Cancel", {lifetime_.token(), [this] { confirming_.clear(); }})});
-    auto confirm =
-        dialog("replace", folders ? "Confirm Choose Folder" : "Confirm Save As",
-               column("confirm", {std::move(question), std::move(buttons)}), 360,
-               caution_.empty() ? 96 : 116, {lifetime_.token(), [this] { confirming_.clear(); }});
-    confirm.focus = true;
-    confirm.escape = true;
-    result.popups.push_back(std::move(confirm));
+    auto cancel = Action{lifetime_.token(), [this] { confirming_.clear(); }};
+    auto accept = replacing_ ? "Replace" : folders ? "Choose" : "Save";
+    result.popups.push_back(
+        question("replace", folders ? "Confirm Choose Folder" : "Confirm Save As",
+                 {paragraph("question", std::move(asked))},
+                 {defaultButton("replace", accept, {lifetime_.token(), [this] { replace(); }}),
+                  button("keep", "Cancel", cancel)},
+                 cancel));
   }
   if (preview_.ready()) {
     result.popups.push_back(preview_.popup(lifetime_));

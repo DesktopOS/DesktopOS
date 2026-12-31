@@ -102,8 +102,7 @@ struct TileName {
   bool cut = false;
 };
 
-// Broken where a line of text may be, and within a word too wide for a line, as a long file name
-// often is. What does not fit the last line is cut off there with an ellipsis.
+// Broken as a paragraph is. What does not fit the last line is cut off there with an ellipsis.
 TileName tileName(std::string_view text, float width, const Measure &measure) {
   TileName result;
   while (!text.empty()) {
@@ -121,9 +120,6 @@ TileName tileName(std::string_view text, float width, const Measure &measure) {
       break;
     }
     auto line = wrapLines(text, width, measure).front();
-    if (measure(line) > width) {
-      line = text.substr(0, fitting(line, width, {}, measure));
-    }
     result.lines.emplace_back(line);
     text.remove_prefix(line.size());
     while (text.starts_with(' ') || text.starts_with('\n')) {

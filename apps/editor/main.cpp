@@ -429,19 +429,13 @@ private:
     root.height = ui::fill();
     if (asking_) {
       auto cancel = ui::Action{lifetime_.token(), [this] { asking_.reset(); }};
-      auto question = ui::paragraph("question", "Save the changes to " + name() + "?");
-      auto buttons = ui::row(
-          "answer",
-          {ui::spacer("gap"),
-           ui::defaultButton("save", "Save", {lifetime_.token(), [this] { answer(true); }}),
+      root.popups.push_back(ui::question(
+          "save-changes", "Editor",
+          {ui::paragraph("question", "Save the changes to " + name() + "?")},
+          {ui::defaultButton("save", "Save", {lifetime_.token(), [this] { answer(true); }}),
            ui::button("discard", "Don't Save", {lifetime_.token(), [this] { answer(false); }}),
-           ui::button("cancel", "Cancel", cancel)});
-      auto dialog = ui::dialog("save-changes", "Editor",
-                               ui::column("asking", {std::move(question), std::move(buttons)}), 380,
-                               80 + 3 * fonts_.growth(), cancel);
-      dialog.focus = true;
-      dialog.escape = true;
-      root.popups.push_back(std::move(dialog));
+           ui::button("cancel", "Cancel", cancel)},
+          cancel));
     }
     return root;
   }

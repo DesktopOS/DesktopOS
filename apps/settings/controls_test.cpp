@@ -3343,7 +3343,18 @@ void lengths() {
   check(lines.size() == 3 && lines[0] == "one two" && lines[1] == "three" && lines[2] == "four",
         "text wraps at the spaces where a line would grow too wide, and at newlines");
   lines = ui::wrapLines("unbreakable", 40, eight);
-  check(lines.size() == 1 && lines[0] == "unbreakable", "a word too wide is a line of its own");
+  check(lines.size() == 3 && lines[0] == "unbre" && lines[1] == "akabl" && lines[2] == "e",
+        "a word too wide for a line is broken where it is full");
+  lines = ui::wrapLines("a unbreakable b", 40, eight);
+  check(lines.size() == 4 && lines[0] == "a" && lines[1] == "unbre" && lines[3] == "e b",
+        "from a line of its own, with what follows it after its end");
+  lines = ui::wrapLines("e\u0301e\u0301", 8, [](std::string_view text) {
+    return 8.0f * static_cast<float>(std::ranges::count(text, 'e'));
+  });
+  check(lines.size() == 2 && lines[0] == "e\u0301", "and never within a character");
+  check(ui::wrapLines("unbreakable", 4, eight).size() == 11 &&
+            ui::wrapLines("unbreakable", 0, eight).size() == 1,
+        "a line has at least one, and no room at all breaks no words");
   lines = ui::wrapLines("long-word", 48, eight);
   check(lines.size() == 2 && lines[0] == "long-" && lines[1] == "word",
         "text wraps where Unicode's line breaking allows, such as after a hyphen");
@@ -3357,6 +3368,28 @@ void lengths() {
         "a wrapping label is a line tall for each line at its width, and pushes what follows");
   tree.layout(400, 200);
   check(tree.find("note")->bounds.height == 18, "and one line when it fits");
+
+  // A question is as tall as what it says, whatever its host shows.
+  auto asked = [&](std::string text) {
+    auto popup =
+        ui::question("ask", "Ask", {ui::paragraph("question", std::move(text))},
+                     {ui::defaultButton("yes", "Yes", {}), ui::button("no", "No", {})}, {}, 200);
+    ui::Room room{.height = 300};
+    room.tall = [&](float width) { return tree.tall(popup.content, width, popup.padding); };
+    auto size = popup.fit(room);
+    ui::Tree shown;
+    shown.measure(eight);
+    shown.update(std::move(popup.content));
+    shown.layout(size.width, size.height, popup.padding);
+    auto answer = shown.find("no")->bounds;
+    check(size.width == 200 && (size.height == 300 || answer.y + answer.height + 8 == size.height),
+          "a question ends just below its buttons");
+    return size.height;
+  };
+  auto brief = asked("Delete it?");
+  check(brief == 8 + 18 + 8 + 22 + 8 && asked("Delete " + std::string(60, 'n') + "?") == brief + 54,
+        "a name too long for a line makes it taller");
+  check(asked(std::string(2000, 'n')) == 300, "as far as the screen has room");
 
   // A label in a style with a face of its own is as wide as that face draws it: tabular figures
   // can be wider than a font's default ones.

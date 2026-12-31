@@ -32,6 +32,21 @@ Popup dialog(Id id, std::string title, Element content, float width, float heigh
   made.title = std::move(title);
   return made;
 }
+Popup question(Id id, std::string title, std::vector<Element> parts, std::vector<Element> answers,
+               Action dismissed, float width) {
+  constexpr float kGap = 8;
+  answers.insert(answers.begin(), spacer("gap"));
+  parts.push_back(row("answer", std::move(answers)));
+  auto made =
+      dialog(std::move(id), std::move(title), column("asked", std::move(parts), {.gap = kGap}),
+             width, 0, std::move(dismissed));
+  made.fit = [width](const Room &room) {
+    return Size{width, std::min(room.tall(width), room.height)};
+  };
+  made.focus = true;
+  made.escape = true;
+  return made;
+}
 bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
@@ -56,19 +71,30 @@ std::vector<std::string_view> wrapLines(std::string_view text, float width,
       return paragraph.substr(first, last - first);
     };
 
-    // Greedily: a line runs to the furthest break where it still fits, or to the first break when
-    // nothing does, so a word too wide is a line of its own.
+    // The most whole characters from `first` that fit, at least one, where not all up to `last` do.
+    auto within = [&](size_t first, size_t last) {
+      const auto &characters = breaks.graphemes;
+      auto from = std::upper_bound(characters.begin(), characters.end(), first);
+      auto to = std::lower_bound(from, characters.end(), last);
+      auto fits = std::partition_point(from, to, [&](size_t at) {
+        return measure(paragraph.substr(first, at - first)) <= width;
+      });
+      return fits != from ? *(fits - 1) : from != to ? *from : last;
+    };
+
+    // Greedily: a line runs to the furthest break where it still fits, or when nothing does, to
+    // within the first word. No room at all, as before a window has its size, breaks no words.
     size_t start = 0;
     while (true) {
       auto next = std::upper_bound(breaks.lines.begin(), breaks.lines.end(), start);
-      if (next == breaks.lines.end()) {
-        lines.push_back(line(start, paragraph.size()));
-        break;
-      }
-      auto fits = *next;
-      for (auto at = next + 1; at != breaks.lines.end() && measure(line(start, *at)) <= width;
-           ++at) {
-        fits = *at;
+      auto fits = next == breaks.lines.end() ? paragraph.size() : *next;
+      if (width > 0 && measure(line(start, fits)) > width) {
+        fits = within(start, fits);
+      } else {
+        while (next != breaks.lines.end() && ++next != breaks.lines.end() &&
+               measure(line(start, *next)) <= width) {
+          fits = *next;
+        }
       }
       lines.push_back(line(start, fits));
       start = fits;
@@ -465,6 +491,16 @@ Size Tree::measured(const Node &node, float width) const {
   float tall = e.height.kind == Length::Kind::Fixed ? e.height.value + e.height.lines * growth_
                                                     : content.height;
   return {own ? e.width.clamp(own) : 0, e.height.clamp(tall)};
+}
+float Tree::tall(Element root, float width, float padding) const {
+  if (!root.control) {
+    return 0;
+  }
+  auto around = 2 * root.control->padding(padding);
+  Building building;
+  auto key = keyOf(root, 0);
+  auto node = build(std::move(root), std::move(key), building);
+  return preferred(node, std::max(0.0f, width - around)).height + around;
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
 const Node *Tree::find(std::string_view path) const {

@@ -141,7 +141,7 @@ Labels, captions, menus and fields draw shaped text with fallback through `drawi
 a time. [`drawing::breaks`](../user-include/drawing/text.h) gives grapheme, word and line
 boundaries from ICU: text fields edit by grapheme cluster and Unicode word
 ([text editing](ui/README.md#text-editing)), `ui::wrapLines` wraps where Unicode's line breaking
-allows, and window captions are cut short between graphemes.
+allows and breaks a word wider than a line between graphemes, and window captions are cut short between graphemes.
 
 ## Remaining
 

@@ -97,7 +97,8 @@ text rather than clipping it. An element whose fixed height holds text says so w
 table shown some rows tall does. `Room::growth` gives the same to a dialog sized to what it shows,
 and `Fonts::growth` to a program sizing a window before it draws one.
 
-A label clips its text, and a `ui::paragraph` breaks its text at spaces
+A label clips its text, and a `ui::paragraph` breaks its text at spaces, and within a word too wide
+for a line, as a long file name can be,
 with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
 which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
 text, a same-sized bold heading, secondary text in the `secondaryText` color, normal text with
@@ -1089,7 +1090,14 @@ screen's scale and the fixed-width cell, and the dialog is given each new size a
 person resizes it by its frame, it keeps their size until it closes, so it is sized to what it shows
 again only when it is next opened. Until then the room says it was resized and gives the size its
 content has (`Room::resized`, `Room::given`), and each change to it rebuilds the declaration, so
-what the dialog shows can follow the size a person gives it. A preview sizes itself so.
+what the dialog shows can follow the size a person gives it. A preview sizes itself so. `Room::tall`
+says how tall what is declared would be at a width (`Tree::tall`), for a dialog as tall as what it
+shows, and the declaration is rebuilt when the window's text changes size, since that changes the
+answer.
+
+`ui::question` declares a dialog that asks or says something: a paragraph, and anything else it is
+given, over the buttons that answer it. It is as tall as they are, up to the room there is, so a
+file's name in the text can be of any length. It takes the keyboard, and Escape dismisses it.
 
 The host opens a popup when a declaration first includes it, once its window has presented a
 frame to place it by, and gives it a window host of its own that draws with the same fonts and
