@@ -362,6 +362,35 @@ bool takesEntries(const Value &schema, std::string_view name) {
   return !additional || !additional->isBoolean() || additional->asBoolean();
 }
 
+// Takes out of a file's layer what its schema has no setting for, naming each in `ignored`: a file
+// may be from a version of the system with a setting this one lacks, and the rest of it stands.
+void takeUnnamed(const Value &schema, Value &layer, const std::string &path,
+                 std::vector<Diagnostic> &ignored) {
+  if (layer.isArray()) {
+    const auto *items = schema.find("items");
+    for (size_t index = 0; items && index < layer.asArray().size(); ++index) {
+      takeUnnamed(*items, layer.asArray()[index], path + "[" + std::to_string(index) + "]",
+                  ignored);
+    }
+    return;
+  }
+  if (!layer.isObject()) {
+    return;
+  }
+  std::vector<std::string> unnamed;
+  for (auto &[name, member] : layer.asObject()) {
+    if (const auto *known = memberSchema(schema, name)) {
+      takeUnnamed(*known, member, path::join(path, name), ignored);
+    } else if (!takesEntries(schema, name)) {
+      ignored.push_back({path::join(path, name), "is not a setting and is ignored"});
+      unnamed.push_back(name);
+    }
+  }
+  for (const auto &name : unnamed) {
+    layer.erasePath(path::join(std::vector{name}));
+  }
+}
+
 bool holdsNull(const Value &value) {
   if (value.isNull()) {
     return true;
@@ -738,6 +767,7 @@ struct Store::Impl {
   Value runtime{Value::Object{}};
   Value effective{Value::Object{}};
   bool loaded = false;
+  std::vector<Diagnostic> ignored;
 
   struct Observer {
     size_t token;
@@ -787,7 +817,20 @@ struct Store::Impl {
       error.source = userSource;
       return false;
     }
-    return replace(std::move(systemLayer), std::move(userLayer), runtime, error);
+    std::vector<Diagnostic> unnamed;
+    for (auto [layer, source] :
+         {std::pair{&systemLayer, systemSource}, std::pair{&userLayer, userSource}}) {
+      auto from = unnamed.size();
+      takeUnnamed(schema.document(), *layer, {}, unnamed);
+      for (auto index = from; index < unnamed.size(); ++index) {
+        unnamed[index].source = source;
+      }
+    }
+    if (!replace(std::move(systemLayer), std::move(userLayer), runtime, error)) {
+      return false;
+    }
+    ignored = std::move(unnamed);
+    return true;
   }
 };
 
@@ -797,6 +840,7 @@ Store::Store(Store &&) noexcept = default;
 Store &Store::operator=(Store &&) noexcept = default;
 
 const Schema &Store::schema() const noexcept { return impl_->schema; }
+const std::vector<Diagnostic> &Store::ignored() const noexcept { return impl_->ignored; }
 
 bool Store::load(const SettingsPaths &paths, Diagnostic &error) {
   if (!impl_->schema.valid()) {

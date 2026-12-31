@@ -475,6 +475,10 @@ bool Registry::load(std::vector<Diagnostic> &diagnostics) {
         continue;
       }
     }
+    for (auto ignored : store->ignored()) {
+      ignored.path = name + "." + ignored.path;
+      diagnostics.push_back(std::move(ignored));
+    }
     impl_->names.push_back(name);
     impl_->stores.push_back(std::move(store));
   }

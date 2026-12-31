@@ -41,6 +41,10 @@ public:
   bool loadText(std::string_view system, std::string_view user, Diagnostic &error);
   bool reload(Diagnostic &error);
 
+  // What the files last loaded set that the schema has no setting for, which is left out of the
+  // configuration, and of the user's file once that is saved.
+  const std::vector<Diagnostic> &ignored() const noexcept;
+
   // Writes the user layer to its file, which takes as long as the disk does. saving() gives what
   // save() would do now, with the values as they are now, for another thread to do: calling it does
   // not touch the store, which belongs to one thread.

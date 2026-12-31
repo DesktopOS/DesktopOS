@@ -578,6 +578,37 @@ void registryTests() {
         "the repaired file did not hold the write");
   check(broken.reset("system.display.scale", error), "the repair could not be reset");
 
+  // A setting the schema does not have is reported and ignored, wherever it is, and the rest of the
+  // file is read. The next write leaves it out.
+  check(
+      writeTree(roots.system + "/System/Pointer.schema.json",
+                R"json({"type":"object","additionalProperties":false,"properties":{
+                    "speed":{"type":"number","default":1.0},
+                    "devices":{"type":"object","default":{},"additionalProperties":{
+                      "type":"object","additionalProperties":false,"properties":{
+                        "wheel":{"type":"integer","default":3}}}}}})json") &&
+          writeTree(roots.user + "/System/Pointer.json",
+                    R"({"speed": 2.5, "gone": 1, "devices": {"Mouse": {"tilt": 1, "wheel": 5}}})"),
+      "could not seed settings that are gone");
+  Registry newer(roots);
+  diagnostics.clear();
+  check(newer.load(diagnostics) && diagnostics.size() == 2 &&
+            std::ranges::count(diagnostics, "system.pointer.gone", &Diagnostic::path) == 1 &&
+            std::ranges::count(diagnostics, "system.pointer.devices.Mouse.tilt",
+                               &Diagnostic::path) == 1,
+        "settings the schema does not have were not reported");
+  check(newer.get("system.pointer.speed")->asNumber() == 2.5 &&
+            newer.get("system.pointer.devices.Mouse.wheel")->asInteger() == 5,
+        "the rest of their file was not read");
+  check(!newer.set("system.pointer.gone", Value(int64_t(1)), error),
+        "a setting the schema does not have was set");
+  check(newer.set("system.pointer.speed", Value(3.0), error),
+        "a file that had a setting the schema does not could not be written");
+  auto written = readAll((roots.user + "/System/Pointer.json").c_str());
+  check(written.find("gone") == std::string::npos && written.find("tilt") == std::string::npos &&
+            written.find("wheel") != std::string::npos,
+        "a write kept a setting the schema does not have, or lost one it has");
+
   const auto keys = registry.keys();
   check(std::find(keys.begin(), keys.end(), "system.display.color.temperature") != keys.end(),
         "a nested key was missing from the key space");

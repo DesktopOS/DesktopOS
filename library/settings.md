@@ -63,7 +63,9 @@ opens that domain's `Store` directly with `domain::open`.
 
 A domain whose schema will not parse is left out of the registry and reported. A domain whose
 settings files are absent or invalid is kept at its schema defaults and also reported, so the GUI
-and CLI can still describe and repair it.
+and CLI can still describe and repair it. A member of a file that the schema has no setting for, as
+one saved by a version of the system that had another setting, is reported and ignored
+(`Store::ignored`), and the rest of the file is read. Saving the domain leaves it out.
 
 ## Application domains
 
