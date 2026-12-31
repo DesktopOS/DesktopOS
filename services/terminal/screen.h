@@ -621,8 +621,10 @@ private:
   // Whether the prompt last moved to is on a viewport row.
   bool jumpedRow(uint32_t row) const;
 
-  // Forgets the commands whose prompt was on the part of the screen a program erased.
+  // Forgets the commands whose prompt was on the part of the screen a program erased, and what one
+  // begun before it wrote there.
   void dropCommands(Point from, Point to);
+  void cutCommands(Point from, Point to);
   void expireCommands();
 
   // Brings a line into view if it is not in view, clear of a command pinned over it.

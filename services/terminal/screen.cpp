@@ -869,6 +869,7 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status,
       }
       commands_.pop_back();
     }
+    cutCommands(here, {endLine(), 0});
     commands_.push_back({.prompt = here, .input = here, .serial = nextCommand_++});
     // Output that never ends a line, repeated at one place, cannot make more than the screen holds.
     if (commands_.size() > scrollback_ + rows_) {
@@ -921,9 +922,24 @@ void Screen::dropCommands(Point from, Point to) {
   if (dropped) {
     damageBar();
   }
+  cutCommands(from, to);
   if (dropped && jumped_ &&
       !(commandAtOrBefore(*jumped_) && commandAtOrBefore(*jumped_)->prompt.line == *jumped_)) {
     clearJump();
+  }
+}
+
+void Screen::cutCommands(Point from, Point to) {
+  for (auto command = commands_.rbegin(); command != commands_.rend(); ++command) {
+    auto above = command->end && *command->end <= from;
+    for (auto *mark : {&command->output, &command->end}) {
+      if (*mark && **mark > from && **mark <= to) {
+        *mark = from;
+      }
+    }
+    if (above) {
+      return;
+    }
   }
 }
 

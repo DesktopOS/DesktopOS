@@ -124,7 +124,8 @@ file ([zshrc](../ports/zsh/zshrc)) writes them, the prompt's marks inside its `P
 A prompt that ran no command is forgotten when the next prompt begins, so pressing Enter on an empty
 line leaves no stop, and neither does a prompt redrawn for a window change. A `D` without a `C` is
 ignored for the same reason. The marks are kept for a command's prompt line: those on rows a
-program erases are forgotten, as are those on rows that expire from scrollback.
+program erases are forgotten, as are those on rows that expire from scrollback. A command whose output
+is erased in part, as by Control+L, ends where the erased part began.
 
 A prompt marked at the first column begins a line of its own, though zsh fills the row above to its
 edge to reach it.

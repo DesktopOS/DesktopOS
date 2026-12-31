@@ -2898,6 +2898,17 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(screen.takeCursorMove() == 0, "nor does a click while a command runs");
   write("\33]133;D;0\7");
 
+  // Clearing the screen leaves a command that began above it what it wrote there.
+  forget();
+  run("m", lines, "0");
+  write("\33[H\33[2J");
+  run("k", "y\r\n", "0");
+  test.check(screen.jumpPrompt(true) && screen.jumpPrompt(true) && screen.selectOutput() &&
+                 screen.selection().starts_with("0\n") && !screen.selection().contains("k"),
+             "a command's output ends where the screen was cleared");
+  screen.clearJump();
+  screen.scrollView(-static_cast<int64_t>(screen.scrollbackRows()));
+
   // A command never run is not a stop, and erasing the screen forgets those on it. Those above it
   // in history are not erased, so this starts from none.
   forget();
