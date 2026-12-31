@@ -11,7 +11,8 @@
 
 // locale.cpp on the build machine, over the data the image installs, which ICU_DATA names: the
 // identifiers preferences make, times and dates of each length in a few locales and with each
-// change, numbers, and collation. Runs in UTC, as the C library's local time it formats in.
+// change, numbers, collation and capitals. Runs in UTC, as the C library's local time it formats
+// in.
 namespace {
 using namespace desktop::locale;
 
@@ -104,6 +105,17 @@ void collation() {
   expect("Swedish a with a ring after z", with("sv-SE").compare("z", "år") < 0);
 }
 
+void capitals() {
+  auto american = with("en-US");
+  expect("small letters", american.capitalize("My ÉTÉ.JPG", Capitals::kNone), "my été.jpg");
+  expect("capitals", american.capitalize("my été.jpg", Capitals::kAll), "MY ÉTÉ.JPG");
+  expect("each word", american.capitalize("DON'T_go 2nd-best été", Capitals::kWords),
+         "Don't_Go 2nd-Best Été");
+  expect("the first word", american.capitalize("(MY HOLIDAY) photos", Capitals::kFirst),
+         "(My holiday) photos");
+  expect("a Turkish i", with("tr-TR").capitalize("izmir", Capitals::kWords), "İzmir");
+}
+
 } // namespace
 
 int main() {
@@ -112,6 +124,7 @@ int main() {
   times();
   numbers();
   collation();
+  capitals();
   if (failures) {
     printf("%d failure(s)\n", failures);
     return 1;

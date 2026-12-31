@@ -14,6 +14,7 @@
 #include <ui/files/browser.h>
 #include <ui/files/notice.h>
 #include <ui/files/operations.h>
+#include <ui/files/renaming.h>
 #include <ui/files/trash.h>
 #include <vector>
 
@@ -68,14 +69,14 @@ public:
   std::vector<Command> commands(bool focused, bool asked = false);
 
   // The context menu's items for what the browser has selected: Cut, Copy, Paste, Paste Into
-  // Folder for one folder, Duplicate, after a separator Rename for one entry and Delete, and after
-  // another New Folder, each showing the keys `commands` gives the command of the same id, as
-  // rebound. Without a selection, Paste and New Folder go into the folder shown.
+  // Folder for one folder, Duplicate, after a separator Rename and Delete, and after another New
+  // Folder, each showing the keys `commands` gives the command of the same id, as rebound. Without
+  // a selection, Paste and New Folder go into the folder shown.
   std::vector<Element> menu(const Commands &commands);
 
-  // The question deleting for good, undoing, pasting where names are taken or mayClose asks: a
-  // dialog to declare over the browser's window while asking().
-  bool asking() const { return close_ || !deleting_.empty() || !clashing_.empty(); }
+  // The question deleting for good, undoing, pasting where names are taken, renaming several or
+  // mayClose asks: a dialog to declare over the browser's window while asking().
+  bool asking() const { return close_ || renaming_ || !deleting_.empty() || !clashing_.empty(); }
   Popup question();
 
   // What has failed, until it is closed, and once a paste or delete has run for a couple of
@@ -114,7 +115,7 @@ public:
   // Makes a folder in pasteFolder(), named "New Folder", or "New Folder 2" and so on where that is
   // taken, and then has the browser edit its name. Closes the browser's search field first.
   void newFolder();
-  // Has the browser edit the name of the one entry selected.
+  // Has the browser edit the name of the one entry selected, or asks what to call several.
   void rename();
   // Gives the entry at `path` the name typed in place of its own, as Browser::Options::renamed
   // asks, and selects it once renamed. Answers why the name is refused: it is empty, holds a slash,
@@ -170,8 +171,9 @@ private:
   void leaveUndone();
   base::Async<bool> weighRemoval(std::vector<std::string> paths);
 
-  // Deletes for good what a person was asked about.
+  // Deletes for good what a person was asked about, and renames what they were.
   void removeAsked();
+  void renameAsked();
   Popup clashQuestion();
   Popup deletingQuestion();
   Popup closingQuestion();
@@ -243,6 +245,8 @@ private:
   // meanwhile, as a key held down does, asks once.
   std::vector<std::string> weighing_;
   bool deletingToUndo_ = false;
+  // What several entries are to be called, while a person is asked.
+  std::unique_ptr<Renaming> renaming_;
   // The pastes whose names clash, the first asked about.
   std::deque<std::unique_ptr<Clashing>> clashing_;
   // What can be undone and done again, the last at the end; and what is being weighed or undone,

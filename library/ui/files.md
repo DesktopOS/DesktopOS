@@ -12,6 +12,7 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves, deletes and renames files and makes folders on a thread of its own. |
 | Search | [search.h](../../user-include/ui/files/search.h) | Finds what a browser [seeks](#searching) below the folder it shows, with Operations of its own. |
 | Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes, deletes and renames a browser's files and makes folders in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, the questions they ask, and the notice of how far it has come and what failed. The Files application and the Open service's file dialogs each keep one. |
+| Renaming | [renaming.h](../../user-include/ui/files/renaming.h) | Makes new names for [several entries](#renaming-several) at once, and declares the dialog that asks how. |
 | Notice | [notice.h](../../user-include/ui/files/notice.h) | Declares that [notice](#progress-and-errors), from a request's progress and failures. |
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
@@ -255,7 +256,7 @@ owner's own, which open and preview the selection: Cut, Copy and Paste, Paste In
 folder, Duplicate, then Rename and Delete, then New Folder ([below](#new-folders-and-renaming)). A
 secondary press selects the row under it first, unless it is among several selected, or nothing below
 the rows, where only Paste and New Folder can be chosen; with several selected, Paste Into Folder is
-left out and Rename cannot be chosen.
+left out and Rename asks what to call them ([below](#renaming-several)).
 Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, Super+D
 Duplicate, Delete moving to [the Trash](#the-trash) and Shift+Delete deleting for good, while the
 table has focus, as the owner says, and `Organizer::history` gives Super+Z and Super+Shift+Z [undoing
@@ -401,7 +402,8 @@ New Folder, on Control+Shift+N and last in the table's context menu, makes a fol
 would go: beside the selection, or in the folder shown when nothing is selected. It is named `New
 Folder`, or `New Folder 2` and so on where that is taken, and its name is then edited where it is
 shown. While something is [sought](#searching), New Folder closes the search first. Rename, on F2
-and in the context menu with one entry selected, edits that entry's name the same way. Neither runs
+and in the context menu, edits the name of the one entry selected the same way, and asks about
+[several](#renaming-several). Neither runs
 while something is being asked. Rename and the context menu's items run only while the table has
 focus, and New Folder from the window's menu wherever the focus is.
 
@@ -411,7 +413,7 @@ begins it, is selected whole. An entry not listed yet, as a folder just made is 
 it is. Enter takes what was typed, and so does the keyboard going elsewhere, as with a press on
 something else. Escape leaves the name as it was, as showing another folder or view does.
 
-The name is taken with spaces and tabs trimmed from its ends. One that is empty, holds a slash, is
+The name is taken with spaces trimmed from its ends. One that is empty, holds a slash, is
 `.` or `..`, or that something else in the folder has, comparing names ignoring case as volumes do,
 is refused, and the field stays with the reason beneath it. Left with such a name, the entry keeps
 its own, and the status line gives the reason. Changing only a name's capitals changes only them. An
@@ -422,6 +424,38 @@ Either can be [undone](#undo), a folder made and then named in two steps. `Opera
 folder or renames the entry on its thread (`makeFolder`, `rename`), and replaces nothing: a name that
 something took meanwhile is a [failure](#progress-and-errors). The entry renamed is selected once its
 folder is listed again (`Browser::reveal`).
+
+### Renaming several
+
+With several entries selected, Rename opens a dialog (`Renaming`,
+[renaming.h](../../user-include/ui/files/renaming.h)) that makes their new names by one rule, over a
+table of each name and the new one, which follows what is typed:
+
+- **Replace text** puts one text in place of another wherever a name holds it, ignoring case unless
+  Match case is checked.
+- **Number** follows each name with a number, or puts it before, in the order the entries are shown.
+  A name typed there takes the place of each file's own. The number typed as the first says how many
+  digits each has at least, so 001 goes on to 002.
+- **Add modified date** adds the date each was modified, as `2026-12-31`, after the name or before
+  it.
+- **Change capitals** makes the letters lowercase, uppercase, or capital only at the start of each
+  word or of the name, by the locale's rules ([`Locale::capitalize`](../locale.md#the-locale-library)).
+
+A file's extension stays as it is. Replace text and Change capitals reach it too once Include
+extensions is checked. Names are trimmed as one typed is.
+
+A new name that cannot be used is marked with why: it is empty, holds a slash, is `.` or `..`, is
+longer than 255 bytes, is the same as another of the new ones, or belongs to something else in the
+folder. The name of an entry that is itself renamed is free, so two can exchange theirs. Rename stays
+disabled while any is marked, or while no name changes. The names are checked again against the folder
+as Rename is pressed.
+
+`Operations::rename` with several renames them as one request, in line with pastes and deletes, whose
+[progress](#progress-and-errors) the notice shows, and it is one request to [undo](#undo). What is in
+a folder is renamed before the folder. Where one entry's new name is another's old one, the other is
+renamed first, and where they go around in a circle, one of them has a hidden name beside the others
+until the rest are done. A request canceled stops between these. An entry that cannot be renamed
+keeps its name, and the rest go on. All of those renamed are selected.
 
 ## Dragging and dropping
 

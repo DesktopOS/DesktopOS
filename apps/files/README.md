@@ -120,7 +120,7 @@ Super+M, lists in this order and its keys run:
 | Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, unless text is being edited; see [undo](../../library/ui/files.md#undo) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Duplicate | `duplicate` | Super+D | Copy every entry selected beside itself, under a copy name, while the table has focus |
-| Rename | `rename` | F2 | Edit the name of the one entry selected where it is shown, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
+| Rename | `rename` | F2 | Edit the name of the one entry selected where it is shown, or [rename several](../../library/ui/files.md#renaming-several) by a rule, while the table has focus |
 | Delete | `delete` | Delete | Move the selected entries to [the Trash](../../library/ui/files.md#the-trash), or ask to delete them where there is none, while the table has focus |
 | Delete Permanently… | `delete-permanently` | Shift+Delete | Ask to delete the selected entries for good, while the table has focus. In the Trash its key is Delete |
 | Put Back | `put-back` | | In the Trash, move the selected items back to where they were |

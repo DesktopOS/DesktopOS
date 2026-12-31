@@ -53,6 +53,10 @@ struct Export Preferences {
 // (Wednesday, October 21, 2026), each as the locale orders and spells them.
 enum class Length { kShort, kMedium, kLong, kFull };
 
+// Which letters of a text are capitals: none, all, or the first of each word or of the text alone,
+// with the rest small.
+enum class Capitals { kNone, kAll, kWords, kFirst };
+
 // One set of preferences' formatters and collator, made as they are first used and kept. Copies
 // share them; any thread may use one.
 //
@@ -94,6 +98,10 @@ public:
   // The order of two UTF-8 strings by the locale's collation: below zero when `a` sorts first.
   // `numeric` sorts runs of digits by their value, so file2 comes before file10.
   int compare(std::string_view a, std::string_view b, bool numeric = false) const;
+
+  // UTF-8 text with other capitals, as the locale's language has them. A word begins at a letter
+  // with no letter, digit or apostrophe before it.
+  std::string capitalize(std::string_view text, Capitals capitals) const;
 
 private:
   struct Impl;

@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <drawing/raster.h>
 #include <fcntl.h>
+#include <filesystem/name.h>
 #include <fstream>
 #include <functional>
 #include <icons/controls.h>
@@ -24,6 +25,7 @@
 #include <ui/files/dialog.h>
 #include <ui/files/notice.h>
 #include <ui/files/preview_window.h>
+#include <ui/files/renaming.h>
 #include <ui/fonts.h>
 #include <ui/image.h>
 #include <ui/paint.h>
@@ -5783,6 +5785,110 @@ void finding() {
   check(!ui::names(tree.focus(), "address"), "with nothing to complete, Tab leaves the field");
 }
 
+// What renaming several files makes of their names, what it refuses, and the dialog that asks.
+void renaming() {
+  namespace files = ui::files;
+  using Kind = files::NameRule::Kind;
+  const locale::Locale american;
+  constexpr uint64_t kModified = 1792595045; // 2026-10-21
+  std::vector<files::Renamed> entries = {{"/Home/IMG_1.jpg", false, kModified},
+                                         {"/Home/img_2.JPG", false, kModified},
+                                         {"/Home/v1.5 img", true}};
+  std::set<std::string> others = {"photo 3.jpg"};
+  auto taken = [&](const std::string &folder, std::string_view name) {
+    return folder == "/Home" && std::ranges::any_of(others, [&](const std::string &other) {
+             return filesystem::sameName(other, name);
+           });
+  };
+  // The new names, each followed by its problem.
+  auto names = [&](const files::NameRule &rule) {
+    files::rename(entries, rule, american, taken);
+    std::string all;
+    for (const auto &entry : entries) {
+      all += (all.empty() ? "" : "|") + entry.name + (entry.problem.empty() ? "" : "!") +
+             entry.problem;
+    }
+    return all;
+  };
+  check(names({.find = "img_", .with = "Beach "}) == "Beach 1.jpg|Beach 2.JPG|v1.5 img",
+        "text is replaced ignoring case, and what does not hold it keeps its name");
+  check(names({.find = "img_", .with = "a", .matchCase = true}) == "IMG_1.jpg|a2.JPG|v1.5 img",
+        "or matching it");
+  check(names({.find = "jpg", .with = "png"}) == "IMG_1.jpg|img_2.JPG|v1.5 img" &&
+            names({.find = "jpg", .with = "png", .extensions = true}) ==
+                "IMG_1.png|img_2.png|v1.5 img",
+        "extensions are left alone unless they are included");
+  check(names({.find = "1", .with = "2"}) == "IMG_2.jpg!Already exists|img_2.JPG|v2.5 img",
+        "a name one of them keeps is not taken by another");
+  check(names({.find = "img_1"}) == "!Empty|img_2.JPG|v1.5 img",
+        "a name is not left with only its extension");
+  check(names({.find = "_", .with = "/"}) ==
+            "IMG/1.jpg!Holds a slash|img/2.JPG!Holds a slash|v1.5 img",
+        "a name cannot hold a slash");
+  check(names({.kind = Kind::Number, .name = "Photo"}) == "Photo 1.jpg|Photo 2.JPG|Photo 3",
+        "files are numbered in order");
+  check(names({.kind = Kind::Number, .start = "009", .before = true}) ==
+            "009 IMG_1.jpg|010 img_2.JPG|011 v1.5 img",
+        "with as many digits as the first has, and before their own names");
+  check(names({.kind = Kind::Number, .name = "Photo", .start = "3"}) ==
+            "Photo 3.jpg!Already exists|Photo 4.JPG|Photo 5",
+        "a name something else has is refused, ignoring case");
+  check(!files::follows({.kind = Kind::Number, .start = "x"}) &&
+            names({.kind = Kind::Number, .start = "x"}) == "IMG_1.jpg|img_2.JPG|v1.5 img",
+        "a number that is not one changes nothing");
+  check(names({.kind = Kind::Date}) == "IMG_1 2026-10-21.jpg|img_2 2026-10-21.JPG|v1.5 img!No date",
+        "the date follows the name, and a volume that keeps none is said to");
+  check(names({.kind = Kind::Capitals, .capitals = locale::Capitals::kWords}) ==
+            "Img_1.jpg|Img_2.JPG|V1.5 Img",
+        "words are capitalized");
+
+  // Names are exchanged and passed on, and none is given twice.
+  entries = {{"/Home/a1", false}, {"/Home/a2", false}, {"/Home/a3", false}};
+  others = {"a4"};
+  check(names({.kind = Kind::Number, .name = "a"}) == "a 1|a 2|a 3", "names are free");
+  entries = {{"/Home/n 1", false}, {"/Home/n 2", false}};
+  others.clear();
+  check(names({.kind = Kind::Number, .name = "n", .start = "2"}) == "n 2|n 3",
+        "a name another of them leaves can be taken");
+  check(names({.find = "1", .with = "x"}) == "n x|n 2" && names({.find = " 1"}) == "n|n 2",
+        "text is taken away");
+  entries = {{"/Home/ab", false}, {"/Home/aab", false}, {"/Home/b/ab", false}};
+  check(names({.find = "a"}) == "b!Same as another|b!Same as another|b",
+        "two in one folder cannot have one name, and two in different folders can");
+
+  // The dialog follows what is typed, and Rename waits for names that can be used.
+  ui::Lifetime owner;
+  int accepted = 0, canceled = 0;
+  files::Renaming asking(
+      {{"/Home/one.txt", false}, {"/Home/two.txt", false}}, american,
+      [](const std::string &, std::string_view name) { return name == "3.txt"; });
+  ui::Tree tree;
+  auto lay = [&] {
+    auto popup = asking.question(owner, {owner.token(), [&] { ++accepted; }},
+                                 {owner.token(), [&] { ++canceled; }});
+    check(tree.update(std::move(popup.content)), "the renaming dialog is valid");
+    tree.layout(popup.width, popup.height, popup.padding);
+  };
+  auto said = [&] { return tree.find("note")->element.label; };
+  lay();
+  check(!tree.act(tree.find("rename")->id, ui::Act::Activate) && asking.changes().empty() &&
+            said() == "0 of 2 names change.",
+        "nothing is renamed until a name changes");
+  check(tree.set(tree.find("find")->id, "one") && tree.set(tree.find("with")->id, "3"),
+        "the text to replace can be typed");
+  lay();
+  check(!tree.act(tree.find("rename")->id, ui::Act::Activate) && asking.changes().empty() &&
+            said() == "1 name cannot be used.",
+        "a name that is taken holds up the rest");
+  check(tree.set(tree.find("with")->id, "1"), "another name can be typed");
+  lay();
+  auto changes = asking.changes();
+  check(tree.act(tree.find("rename")->id, ui::Act::Activate) && accepted == 1 &&
+            changes.size() == 1 && changes[0].path == "/Home/one.txt" && changes[0].name == "1.txt",
+        "and only what changes is renamed");
+  check(tree.act(tree.find("keep")->id, ui::Act::Activate) && canceled == 1, "or nothing");
+}
+
 // Browsing folders without a volume: paths, sorting, sizes, and a Browser and FileDialog given
 // listings by hand, as the Files application and the dialogs are given them by the system.
 void browsing() {
@@ -5959,7 +6065,7 @@ void browsing() {
         "names are found ignoring case, as volumes compare them");
 
   // An entry made is selected once the listing that shows it arrives.
-  browser.reveal("/Home/made");
+  browser.reveal({"/Home/made"});
   check(!browser.selection() || browser.selection()->path != "/Home/made",
         "an entry was selected before it was listed");
   auto made = entries;
@@ -7387,6 +7493,7 @@ int tests(const char *output) {
   tableSelections();
   finding();
   searching();
+  renaming();
   browsing();
   browserViews();
   notices();

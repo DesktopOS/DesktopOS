@@ -3,6 +3,7 @@
 #include <filesystem/name.h>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <set>
 #include <ui/files/organizer.h>
 #include <ui/host.h>
@@ -124,10 +125,10 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .enabled = selected,
                       .run = [this] { duplicate(); }});
   commands.push_back({.id = "rename",
-                      .title = "Rename",
-                      .keywords = {"name", "move"},
+                      .title = browser_.selectedItems().size() > 1 ? "Rename\u2026" : "Rename",
+                      .keywords = {"name", "move", "batch", "replace", "number"},
                       .chord = Chord::parse("F2").value_or(Chord()),
-                      .enabled = focused && browser_.selectedItems().size() == 1,
+                      .enabled = selected,
                       .run = [this] { rename(); }});
   commands.push_back({.id = "delete",
                       .title = "Delete",
@@ -177,8 +178,8 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
   items.push_back(menuItem("duplicate", "Duplicate", act([this] { duplicate(); }), item != nullptr,
                            MenuMark::None, keys("duplicate")));
   items.push_back(separator("gap"));
-  items.push_back(menuItem("rename", "Rename", act([this] { rename(); }), item && !many,
-                           MenuMark::None, keys("rename")));
+  items.push_back(menuItem("rename", many ? "Rename\u2026" : "Rename", act([this] { rename(); }),
+                           item != nullptr, MenuMark::None, keys("rename")));
   items.push_back(menuItem("delete", "Delete", act([this] { remove(false); }), item != nullptr,
                            MenuMark::None, keys("delete")));
   items.push_back(separator("making"));
@@ -190,6 +191,10 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
 Popup Organizer::question() {
   if (close_) {
     return closingQuestion();
+  }
+  if (renaming_) {
+    return renaming_->question(owner_, {owner_.token(), [this] { renameAsked(); }},
+                               {owner_.token(), [this] { renaming_.reset(); }});
   }
   return !deleting_.empty() ? deletingQuestion() : clashQuestion();
 }
@@ -520,7 +525,7 @@ void Organizer::startUndo() {
           }
           undoing_.reset();
           if (!done.made.empty()) {
-            browser_.reveal(done.made.front());
+            browser_.reveal(done.made);
           }
           ended(done);
         }));
@@ -791,9 +796,45 @@ void Organizer::newFolder() {
 }
 
 void Organizer::rename() {
-  if (auto selected = browser_.selectedItems(); selected.size() == 1 && !asking()) {
-    browser_.edit(selected.front()->path);
+  auto selected = browser_.selectedItems();
+  if (selected.empty() || asking()) {
+    return;
   }
+  if (selected.size() == 1) {
+    browser_.edit(selected.front()->path);
+    return;
+  }
+  std::vector<Renamed> entries;
+  for (const auto *item : selected) {
+    entries.push_back({.path = item->path, .folder = item->folder, .modified = item->modified});
+  }
+  renaming_ = std::make_unique<Renaming>(
+      std::move(entries), browser_.conventions(),
+      [this](const std::string &folder, std::string_view name) { return taken(folder, name); });
+}
+
+void Organizer::renameAsked() {
+  auto changes = renaming_->changes();
+  if (changes.empty()) {
+    // The folder changed as they were being asked about, which the dialog now shows.
+    return;
+  }
+  renaming_.reset();
+  std::vector<Operations::Naming> namings;
+  std::vector<std::string> paths;
+  for (auto &change : changes) {
+    paths.push_back(change.path);
+    namings.push_back({std::move(change.path), std::move(change.name)});
+  }
+  auto what = named(paths);
+  began("Renaming " + what, "Renamed " + what,
+        transfers_.rename(std::move(namings), [this, what](Operations::Result done) {
+          did("Rename of " + what, done.steps);
+          if (!done.made.empty()) {
+            browser_.reveal(done.made);
+          }
+          ended(done);
+        }));
 }
 
 std::string Organizer::rename(const std::string &path, const std::string &name) {
@@ -830,7 +871,7 @@ void Organizer::made(Operations::Result done) {
   say();
   failures_.add(done.failures);
   if (!done.made.empty()) {
-    browser_.reveal(done.made.front());
+    browser_.reveal(done.made);
   }
   settle(done);
   host_.invalidate();
@@ -839,12 +880,15 @@ void Organizer::made(Operations::Result done) {
 void Organizer::settle(const Operations::Result &done) {
   auto gone = done.gone;
   std::vector<std::string> there;
-  for (const auto &step : done.steps) {
+  std::set<std::string> left; // since, as a name something had only on its way to another
+  for (const auto &step : std::views::reverse(done.steps)) {
+    if ((step.kind == Step::Kind::Added || step.kind == Step::Kind::Moved) &&
+        !left.contains(step.to)) {
+      there.push_back(step.to);
+    }
     if (step.kind != Step::Kind::Added) {
       gone.push_back(step.from);
-    }
-    if (step.kind == Step::Kind::Added || step.kind == Step::Kind::Moved) {
-      there.push_back(step.to);
+      left.insert(step.from);
     }
   }
   browser_.changed(gone, std::move(there));

@@ -778,9 +778,9 @@ Export Element label(std::string key, std::string text, LabelStyle style = Label
 Export Element paragraph(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
 // A single-line text field. A compact one uses its name as a hint instead of a caption above it. A
-// secret one draws asterisks and allows paste, but neither copy nor cut. It accepts at most
-// `maxLength` printable ASCII bytes per edited value. Set Element::action for Enter in it to run
-// that rather than press the default button.
+// secret one draws asterisks and allows paste, but neither copy nor cut. It holds at most
+// `maxLength` bytes of UTF-8, none of them control characters. Set Element::action for Enter in it
+// to run that rather than press the default button.
 struct FieldOptions {
   bool compact = false;
   bool secret = false;

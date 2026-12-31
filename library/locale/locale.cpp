@@ -17,6 +17,7 @@
 #include <unicode/numberformatter.h>
 #include <unicode/simpletz.h>
 #include <unicode/smpdtfmt.h>
+#include <unicode/uchar.h>
 #include <unicode/ulocdata.h>
 #include <unicode/unistr.h>
 
@@ -259,6 +260,41 @@ int Locale::compare(std::string_view a, std::string_view b, bool numeric) const 
       collator->compareUTF8(icu::StringPiece(a.data(), static_cast<int32_t>(a.size())),
                             icu::StringPiece(b.data(), static_cast<int32_t>(b.size())), status);
   return order == UCOL_LESS ? -1 : order == UCOL_GREATER ? 1 : 0;
+}
+
+std::string Locale::capitalize(std::string_view text, Capitals capitals) const {
+  auto whole = icu::UnicodeString::fromUTF8(
+      icu::StringPiece(text.data(), static_cast<int32_t>(text.size())));
+  if (capitals == Capitals::kAll) {
+    return utf8(whole.toUpper(impl_->locale));
+  }
+  whole.toLower(impl_->locale);
+  if (capitals == Capitals::kNone) {
+    return utf8(whole);
+  }
+  icu::UnicodeString result;
+  bool within = false, first = true;
+  for (int32_t at = 0; at < whole.length(); at = whole.moveIndex32(at, 1)) {
+    auto character = whole.char32At(at);
+    if (u_isalpha(character) && !within && first) {
+      // The locale's capital, as a Turkish dotted I, but for the few letters whose capital at the
+      // start of a word is another, or is none.
+      auto capital = icu::UnicodeString(character).toUpper(impl_->locale);
+      if (u_totitle(character) != u_toupper(character) || capital.countChar32() != 1) {
+        capital = icu::UnicodeString(u_totitle(character));
+      }
+      result.append(capital);
+      first = capitals == Capitals::kWords;
+    } else {
+      result.append(character);
+    }
+    constexpr UChar32 kApostrophe = 0x2019;
+    auto type = u_charType(character);
+    within =
+        u_isalnum(character) ||
+        (within && (type == U_NON_SPACING_MARK || character == '\'' || character == kApostrophe));
+  }
+  return utf8(result);
 }
 
 } // namespace desktop::locale

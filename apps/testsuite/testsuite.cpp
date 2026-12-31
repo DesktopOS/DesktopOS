@@ -25868,6 +25868,69 @@ static int useFileOperations() {
             read(root + "/destination/file copy.txt") == "file" && undo(movedAgain).ok(),
         "a move was not done again");
 
+  // Several at once: each to the next one's name, two exchanging theirs, one in other capitals, and
+  // a folder along with what is in it.
+  const auto several = root + "/several/";
+  fs::create_directories(several + "in", error);
+  for (const char *name : {"1", "2", "3", "a", "b", "low", "in/side"}) {
+    write(several + name, name);
+  }
+  auto renameAll = [&](std::vector<files::Operations::Naming> namings) {
+    for (auto &naming : namings) {
+      naming.path = several + naming.path;
+    }
+    return wait([&](files::Operations::Done done) {
+      operations.rename(std::move(namings), std::move(done));
+    });
+  };
+  using Names = std::vector<std::pair<const char *, const char *>>;
+  auto named = [&](const Names &names) {
+    return std::ranges::all_of(
+        names, [&](const auto &each) { return read(several + each.first) == each.second; });
+  };
+  const Names before = {{"1", "1"},
+                        {"2", "2"},
+                        {"3", "3"},
+                        {"a", "a"},
+                        {"b", "b"},
+                        {"low", "low"},
+                        {"in/side", "in/side"}};
+  const Names after = {{"2", "1"},
+                       {"3", "2"},
+                       {"4", "3"},
+                       {"b", "a"},
+                       {"a", "b"},
+                       {"LOW", "low"},
+                       {"out/inside", "in/side"}};
+  auto all = renameAll({{"1", "2"},
+                        {"2", "3"},
+                        {"3", "4"},
+                        {"a", "b"},
+                        {"b", "a"},
+                        {"low", "LOW"},
+                        {"in/side", "inside"},
+                        {"in", "out"}});
+  check(all.ok() && named(after) && !fs::exists(several + "1") && !fs::exists(several + "in") &&
+            all.made.size() == 8 && all.made[3] == several + "b" &&
+            all.made[6] == several + "out/inside",
+        "several were not renamed at once");
+  auto allBack = undo(all);
+  check(allBack.ok() && named(before) && !fs::exists(several + "4"),
+        "renaming several was not undone");
+  check(undo(allBack).ok() && named(after), "renaming several was not done again");
+  auto some = renameAll({{"4", "LOW"}, {"2", "one"}, {"3", "2"}});
+  check(some.failures.listed ==
+                std::vector<std::string>{"Could not rename 4: LOW already exists."} &&
+            named({{"4", "3"}, {"LOW", "low"}, {"one", "1"}, {"2", "2"}}),
+        "renaming several replaced a file, or stopped at it");
+  std::vector<std::string> strays;
+  for (const auto &entry : fs::directory_iterator(root + "/several", error)) {
+    if (entry.path().filename().string().starts_with('.')) {
+      strays.push_back(entry.path().string());
+    }
+  }
+  check(strays.empty(), "renaming several left a file under a hidden name");
+
   check(untrashable({root + "/file.txt", root, "/tmp", "/User", root + "/destination"}, false) ==
             std::vector<std::string>{root, "/tmp", "/User"},
         "what the Trash cannot take was not told from what it can");
@@ -25951,7 +26014,7 @@ static int useFileOperations() {
 
   auto removed = wait([&](files::Operations::Done done) {
     operations.remove({root + "/destination", root + "/folder", root + "/new", root + "/old",
-                       root + "/file.txt", root + "/.Trash"},
+                       root + "/file.txt", root + "/several", root + "/.Trash"},
                       std::move(done));
   });
   check(removed.ok() && removed.steps.empty() && !fs::exists(root + "/destination") &&

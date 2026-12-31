@@ -165,6 +165,15 @@ public:
   // it.
   void rename(std::string path, std::string name, Done done);
 
+  // Another name in the same folder for something.
+  struct Naming {
+    std::string path, name;
+  };
+  // Gives several things their new names, each new path in `made`, in the order given. One may
+  // take a name another of them leaves, so two can exchange theirs, and what is in a folder may be
+  // renamed along with it. Otherwise as rename() does each, going on past what cannot be.
+  std::shared_ptr<Job> rename(std::vector<Naming> namings, Done done);
+
   // Whether a request is under way or waiting.
   bool busy() const { return pending_ != 0; }
 

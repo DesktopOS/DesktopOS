@@ -35,21 +35,6 @@ int compareNames(std::string_view left, std::string_view right, const locale::Lo
   return left.compare(right) < 0 ? -1 : (left == right ? 0 : 1);
 }
 
-std::string trimmed(std::string_view text) {
-  auto first = text.find_first_not_of(' ');
-  if (first == std::string_view::npos) {
-    return {};
-  }
-  return std::string(text.substr(first, text.find_last_not_of(' ') - first + 1));
-}
-
-// Where a name's extension begins, which editing it leaves unselected: its last dot, unless that
-// begins the name, and the end for a folder.
-size_t extensionAt(std::string_view name, bool folder) {
-  auto dot = name.rfind('.');
-  return folder || dot == std::string_view::npos || dot == 0 ? name.size() : dot;
-}
-
 // A path's components, without the slashes.
 std::vector<std::string_view> components(std::string_view path) {
   std::vector<std::string_view> result;
@@ -178,6 +163,19 @@ std::string join(std::string_view folder, std::string_view name) {
   return normalize(name, folder.empty() ? "/" : folder);
 }
 
+size_t extensionAt(std::string_view name, bool folder) {
+  auto dot = name.rfind('.');
+  return folder || dot == std::string_view::npos || dot == 0 ? name.size() : dot;
+}
+
+std::string trimmed(std::string_view text) {
+  auto first = text.find_first_not_of(' ');
+  if (first == std::string_view::npos) {
+    return {};
+  }
+  return std::string(text.substr(first, text.find_last_not_of(' ') - first + 1));
+}
+
 void sort(std::vector<Entry> &entries, const TableSort &by, const locale::Locale &locale) {
   std::stable_sort(entries.begin(), entries.end(), [&](const Entry &left, const Entry &right) {
     if (left.folder != right.folder) {
@@ -228,12 +226,8 @@ std::string pasteName(std::string_view name, bool folder, unsigned attempt) {
   if (attempt == 0) {
     return std::string(name);
   }
-  auto dot = folder ? std::string_view::npos : name.rfind('.');
-  if (dot == 0) {
-    dot = std::string_view::npos;
-  }
-  auto stem = name.substr(0, dot);
-  auto extension = dot == std::string_view::npos ? std::string_view() : name.substr(dot);
+  auto dot = extensionAt(name, folder);
+  auto stem = name.substr(0, dot), extension = name.substr(dot);
   auto copy = attempt == 1 ? std::string(" copy") : " copy " + std::to_string(attempt);
   return std::string(stem) + copy + std::string(extension);
 }
@@ -747,6 +741,7 @@ void Browser::settle(std::string folder, std::vector<Entry> entries) {
     }
     folder_ = std::move(folder);
     revealing_.clear();
+    revealed_.clear();
     room_.reset();
   }
   entries_ = std::move(entries);
@@ -1084,11 +1079,30 @@ void Browser::load(size_t index) {
   add(pane, entries_, folder_, 0);
   std::ranges::copy_if(found_, std::back_inserter(pane.shown),
                        [this](const Item &item) { return visible(item); });
-  if (!revealing_.empty() &&
-      std::ranges::find(pane.shown, revealing_, &Item::path) != pane.shown.end()) {
-    keep = {std::exchange(revealing_, {})};
-    current = keep.front();
-    led_ = false;
+  if (!revealing_.empty() && !revealed_.empty() &&
+      std::set<std::string>(keep.begin(), keep.end()) != revealed_) {
+    // Something else was selected since.
+    revealing_.clear();
+    revealed_.clear();
+  }
+  if (!revealing_.empty()) {
+    std::set<std::string_view> made(revealing_.begin(), revealing_.end());
+    std::set<std::string> there;
+    for (const auto &item : pane.shown) {
+      if (made.contains(item.path)) {
+        there.insert(item.path);
+      }
+    }
+    if (!there.empty()) {
+      keep = {there.begin(), there.end()};
+      current = revealing_.front();
+      led_ = false;
+      revealed_ = std::move(there);
+      if (revealed_.size() == made.size()) {
+        revealing_.clear();
+        revealed_.clear();
+      }
+    }
   }
   selectPaths(keep, current);
   followEdit();
@@ -1317,10 +1331,12 @@ std::optional<TableEdit> Browser::editIn(const Pane &pane, const Lifetime &owner
   return edit;
 }
 
-void Browser::reveal(std::string path) {
-  revealing_ = std::move(path);
+void Browser::reveal(std::vector<std::string> paths) {
+  auto before = selectedPathsShown();
+  revealing_ = std::move(paths);
+  revealed_.clear();
   rebuild();
-  if (revealing_.empty() && options_.selected) {
+  if (selectedPathsShown() != before && options_.selected) {
     options_.selected();
   }
 }

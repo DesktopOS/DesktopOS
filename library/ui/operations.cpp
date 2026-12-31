@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <sys/exchange.h>
 #include <sys/stat.h>
 #include <system_error>
@@ -707,6 +708,158 @@ void renameFile(const std::string &path, const std::string &name, Operations::Jo
   result.made.push_back(std::move(target));
 }
 
+// Renaming several things at once, as the thread does it.
+class Renames {
+public:
+  Renames(const std::vector<Operations::Naming> &namings, Operations::Job &job,
+          Operations::Result &result)
+      : job_(job), result_(result) {
+    for (const auto &naming : namings) {
+      changes_.push_back({naming.path, join(parent(naming.path), naming.name)});
+    }
+  }
+
+  void run() {
+    job_.counted(0, changes_.size());
+    // What is in a folder before the folder, so that each is where it was said to be.
+    std::map<size_t, std::map<std::string, std::vector<size_t>>, std::greater<>> levels;
+    for (size_t index = 0; index < changes_.size(); ++index) {
+      const auto &from = changes_[index].from;
+      levels[static_cast<size_t>(std::ranges::count(from, '/'))][parent(from)].push_back(index);
+    }
+    for (const auto &[depth, folders] : levels) {
+      for (const auto &[folder, indexes] : folders) {
+        renameIn(indexes);
+      }
+    }
+    for (const auto &change : changes_) {
+      if (change.done) {
+        result_.made.push_back(now(change.from));
+      }
+    }
+  }
+
+private:
+  struct Change {
+    std::string from, to;
+    bool done = false;
+  };
+  struct NameLess {
+    bool operator()(const std::string &left, const std::string &right) const {
+      return filesystem::compareNames(left, right) < 0;
+    }
+  };
+
+  // Where what was at `path` is, once it and the folders it is in have been renamed.
+  std::string now(const std::string &path) const {
+    auto folder = parent(path);
+    if (folder == path) {
+      return path;
+    }
+    auto moved = moved_.find(path);
+    return join(now(folder), leaf(moved == moved_.end() ? path : moved->second));
+  }
+
+  // Renames what is in one folder. What another of them has yet to leave the name of waits for it,
+  // so the last of each chain goes first; and where they go around, as two exchanging names do, one
+  // leaves for a name nothing has until the rest have gone.
+  void renameIn(const std::vector<size_t> &indexes) {
+    std::map<std::string, size_t, NameLess> had;
+    for (auto index : indexes) {
+      had.emplace(leaf(changes_[index].from), index);
+    }
+    for (auto index : indexes) {
+      if (job_.canceled()) {
+        return;
+      }
+      std::vector<size_t> chain;
+      bool around = false;
+      for (auto next = std::optional(index); next && !visited_.contains(*next);) {
+        chain.push_back(*next);
+        visited_.insert(*next);
+        auto holder = had.find(leaf(changes_[*next].to));
+        next = holder == had.end() ? std::nullopt : std::optional(holder->second);
+        around = chain.size() > 1 && next == chain.front();
+      }
+      std::string between;
+      if (around) {
+        between = setAside(changes_[chain.front()]);
+      }
+      while (!chain.empty()) {
+        auto &change = changes_[chain.back()];
+        chain.pop_back();
+        if (chain.empty() && !between.empty()) {
+          bringBack(change, between);
+        } else {
+          rename(change);
+        }
+        job_.finishedEntry();
+      }
+    }
+  }
+
+  void rename(Change &change) {
+    std::error_code error;
+    if (filesystem::sameName(leaf(change.from), leaf(change.to))) {
+      error = recapitalize(change.from, change.to);
+    } else if (described(change.to)) {
+      error = std::make_error_code(std::errc::file_exists);
+    } else {
+      fs::rename(change.from, change.to, error);
+    }
+    finished(change, change.from, error);
+  }
+
+  std::string setAside(const Change &change) {
+    auto between = unusedName(change.from);
+    std::error_code error;
+    fs::rename(change.from, between, error);
+    if (error) {
+      // Renaming it in its turn says why.
+      return {};
+    }
+    result_.steps.push_back({Step::Kind::Moved, change.from, between});
+    return between;
+  }
+
+  // Gives what setAside() took its new name, or its old one back.
+  void bringBack(Change &change, const std::string &between) {
+    std::error_code error;
+    if (described(change.to)) {
+      error = std::make_error_code(std::errc::file_exists);
+    } else {
+      fs::rename(between, change.to, error);
+    }
+    if (error) {
+      auto back = freeName(parent(change.from), leaf(change.from), isFolder(described(between)));
+      std::error_code ignored;
+      fs::rename(between, back, ignored);
+      if (!ignored) {
+        result_.steps.push_back({Step::Kind::Moved, between, back});
+      }
+    }
+    finished(change, between, error);
+  }
+
+  void finished(Change &change, const std::string &from, const std::error_code &error) {
+    if (error) {
+      job_.failed(error == std::errc::file_exists
+                      ? "Could not rename " + leaf(change.from) + ": " + taken(leaf(change.to))
+                      : "Could not rename " + leaf(change.from) + ": " + reason(error) + ".");
+      return;
+    }
+    change.done = true;
+    moved_[change.from] = change.to;
+    result_.steps.push_back({Step::Kind::Moved, from, change.to});
+  }
+
+  Operations::Job &job_;
+  Operations::Result &result_;
+  std::vector<Change> changes_;
+  std::set<size_t> visited_;
+  std::map<std::string, std::string> moved_; // what was renamed, from where to where
+};
+
 void trashFiles(const std::vector<std::string> &paths, const TrashPlaces &places,
                 Operations::Job &job, Operations::Result &result) {
   Doing doing(job, "delete");
@@ -1006,6 +1159,12 @@ void Operations::rename(std::string path, std::string name, Done done) {
   queue([path = std::move(path),
          name = std::move(name)](Job &job, Result &result) { renameFile(path, name, job, result); },
         std::move(done));
+}
+
+std::shared_ptr<Operations::Job> Operations::rename(std::vector<Naming> namings, Done done) {
+  return queue([namings = std::move(namings)](
+                   Job &job, Result &result) { Renames(namings, job, result).run(); },
+               std::move(done));
 }
 
 std::shared_ptr<Operations::Job> Operations::remove(std::vector<std::string> paths, Done done) {

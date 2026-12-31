@@ -46,6 +46,7 @@ foreach build, options : library_builds
       'preview.cpp',
       'preview_pane.cpp',
       'preview_window.cpp',
+      'renaming.cpp',
       'search.cpp',
       'slider.cpp',
       'splitter.cpp',

@@ -41,8 +41,8 @@ library:
   ICU locale they make.
 - `Locale` writes times and dates at four lengths (`time`, `date`, `dateTime`), by any ICU skeleton
   (`format`), and numbers (`number`, `integer`); compares UTF-8 strings by the locale's collation,
-  optionally ordering digits by value (`compare`); and says which hour cycle, first day of the week
-  and measurement system are in effect. Formatters and collators are made when first used and
+  optionally ordering digits by value (`compare`); changes a text's capitals (`capitalize`); and says
+  which hour cycle, first day of the week and measurement system are in effect. Formatters and collators are made when first used and
   kept; one `Locale` may be used from any thread.
 - `Locale::system()` reads the settings once; a `Follower` keeps a `Locale` for them and calls back
   when they change, through a [settings watcher](settings.md).
@@ -117,7 +117,7 @@ reads carries them.
 
 `locale-test` (`meson test locales`) checks liblocale on the build machine over the installed data:
 identifiers, every length of time and date in American, German, British and Japanese conventions,
-each setting's change, numbers, and collation. The Settings window's titled choices and drop-down
+each setting's change, numbers, collation and capitals. The Settings window's titled choices and drop-down
 are checked by `ui-test`. `useLocales` checks, on the running system, that liblocale reads the
 installed schema and follows a change to it; that the C library's named locales have their names,
 formats, separators and currency, collate as ICU does through `strcoll`, `strxfrm` and `wcscoll`,

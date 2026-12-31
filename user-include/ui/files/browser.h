@@ -66,6 +66,11 @@ Export std::string parent(std::string_view path);
 // A path's last component, or empty for the root.
 Export std::string leaf(std::string_view path);
 Export std::string join(std::string_view folder, std::string_view name);
+// Where a name's extension begins, at its dot: nowhere, which is the name's end, for a folder's
+// name and for one whose only dot begins it.
+Export size_t extensionAt(std::string_view name, bool folder);
+// A name as it was typed, without the spaces around it.
+Export std::string trimmed(std::string_view text);
 
 // The columns a browser's table shows, by the keys its sort names.
 inline constexpr std::string_view kName = "name";
@@ -91,8 +96,7 @@ Export std::string formatTime(uint64_t seconds, const locale::Locale &locale);
 Export bool within(std::string_view path, std::string_view folder);
 
 // The name a file pasted where `name` is taken tries on its `attempt`th try: the name itself, then
-// "report copy.txt", "report copy 2.txt" and so on, keeping a file's extension last. A folder's
-// name, and a name whose only dot begins it, has no extension.
+// "report copy.txt", "report copy 2.txt" and so on, keeping its extension last (extensionAt).
 Export std::string pasteName(std::string_view name, bool folder, unsigned attempt);
 
 // Files cut or copied, by path, as the clipboard holds them for a paste, in the clipboard format
@@ -390,10 +394,10 @@ public:
   // Entries are on their way out, as those being deleted are, and are no longer selected. With
   // nothing else selected, the one in the row after the last of them is, or else before the first.
   void leave(const std::vector<std::string> &paths);
-  // Selects the item with this path alone once the table shows it, as an entry just made or
-  // renamed is once its folder is listed again: at once if it is shown already. Showing another
-  // folder forgets it.
-  void reveal(std::string path);
+  // Selects the items with these paths alone, each once the table shows it, as entries just made or
+  // renamed are once their folder is listed again: at once if it does already. Showing another
+  // folder, or something else being selected once any of them is, forgets the rest.
+  void reveal(std::vector<std::string> paths);
 
   // Has a field in place of the name of the entry at `path`, now or once it is listed, holding the
   // name with all but its extension selected. Enter, or the keyboard going elsewhere, gives what
@@ -648,7 +652,9 @@ private:
   void followEdit();
   std::optional<TableEdit> editIn(const Pane &pane, const Lifetime &owner);
 
-  std::string revealing_; // the path reveal() waits to select
+  // What reveal() waits to select, and which of it is selected while the rest is waited for.
+  std::vector<std::string> revealing_;
+  std::set<std::string> revealed_;
 
   // The folders opened in the outline, or the column view's other than the one shown, by path: the
   // listing each waits for, and its contents once listed.
