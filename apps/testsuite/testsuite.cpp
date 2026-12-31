@@ -18020,6 +18020,132 @@ static int useDevices() {
   return failures;
 }
 
+// The CRC-32 zlib and Python's binascii give, going on from that of what came before.
+static uint32_t crc32Of(const unsigned char *bytes, size_t size, uint32_t before = 0) {
+  static const auto table = [] {
+    std::array<uint32_t, 256> made = {};
+    for (uint32_t index = 0; index < made.size(); ++index) {
+      auto crc = index;
+      for (int bit = 0; bit < 8; ++bit) {
+        crc = (crc >> 1) ^ (0xedb88320 & (0u - (crc & 1)));
+      }
+      made[index] = crc;
+    }
+    return made;
+  }();
+  auto crc = ~before;
+  for (size_t at = 0; at < size; ++at) {
+    crc = (crc >> 8) ^ table[(crc ^ bytes[at]) & 0xff];
+  }
+  return ~crc;
+}
+
+// Reads stretches spread over a disk from its first block to its last, and logs the CRC-32 of each,
+// which another system's reading of the same blocks can be compared with, and how fast they came.
+static desktop::base::Task diskReadsCaller(desktop::base::Executor &executor,
+                                           desktop::rpc::DeviceRegistry::Client &devices,
+                                           std::string name, int &failures) {
+  constexpr size_t kStretch = 1024 * 1024;
+  constexpr uint64_t kStretches = 64;
+
+  auto request = devices.openRequest();
+  request.setName(name.c_str());
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    desktop::base::logError("Measuring disk reads: opening %s gave %ld.", name.c_str(),
+                            static_cast<long>(opened.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  desktop::base::rpc::Client transport(executor, opened.handles.device.take(),
+                                       desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client disk(transport);
+  transport.start();
+
+  auto described = co_await disk.infoRequest().send();
+  auto blocks = described.ok() ? described.results().getBlockCount() : 0;
+  auto blockSize = described.ok() ? described.results().getBlockSize() : 0;
+  // Zero for a disk that takes any amount.
+  uint64_t atOnce = described.ok() ? described.results().getMaximumTransfer() : 0;
+  atOnce = atOnce ? std::min<uint64_t>(kStretch, atOnce) : kStretch;
+  LentBuffer buffer;
+  if (!blocks || (atOnce < blockSize) || !co_await borrowBuffer(disk, atOnce, buffer)) {
+    desktop::base::logError("Measuring disk reads: %s would not be read.", name.c_str());
+    ++failures;
+  } else {
+    auto count = static_cast<uint32_t>(std::min<uint64_t>(blocks, kStretch / blockSize));
+    auto most = static_cast<uint32_t>(atOnce / blockSize);
+    auto stretches = std::min(kStretches, blocks / count);
+    uint64_t took = 0;
+    for (uint64_t index = 0; index < stretches; ++index) {
+      auto at = (stretches > 1) ? (blocks - count) / (stretches - 1) * index : 0;
+      at = (index && (index == stretches - 1)) ? blocks - count : at;
+      uint32_t crc = 0;
+      auto read = true;
+      for (uint32_t done = 0; read && (done < count);) {
+        auto piece = std::min(most, count - done);
+        auto start = nowMicroseconds();
+        read = co_await readBlocks(disk, at + done, piece, buffer);
+        took += nowMicroseconds() - start;
+        crc = crc32Of(buffer.bytes, size_t{piece} * blockSize, crc);
+        done += piece;
+      }
+      if (!read) {
+        desktop::base::logError("Measuring disk reads: %u blocks at %llu of %s were not read.",
+                                count, static_cast<unsigned long long>(at), name.c_str());
+        ++failures;
+        continue;
+      }
+      desktop::base::logInfo("%s: %u blocks at %llu are %08x.", name.c_str(), count,
+                             static_cast<unsigned long long>(at), crc);
+    }
+    auto bytes = stretches * count * blockSize;
+    desktop::base::logInfo("%s: read %llu MB in %llu us, %llu MB/s.", name.c_str(),
+                           static_cast<unsigned long long>(bytes >> 20),
+                           static_cast<unsigned long long>(took),
+                           static_cast<unsigned long long>(took ? bytes / took : 0));
+  }
+  transport.stop();
+  executor.stop();
+}
+
+static int measureDiskReads() {
+  desktop::base::Channel channel;
+  desktop::base::Executor executor;
+  if (!executor.valid() ||
+      (openService("devices", channel) != desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(transport);
+  transport.start();
+
+  int failures = 0;
+  std::vector<std::string> names;
+  executor.spawn([](desktop::base::Executor &executor,
+                    desktop::rpc::DeviceRegistry::Client &devices,
+                    std::vector<std::string> &names) -> desktop::base::Task {
+    auto request = devices.listRequest();
+    request.setClass("block");
+    auto listed = co_await request.send();
+    if (listed.ok()) {
+      for (auto name : listed.results().getDevices()) {
+        names.emplace_back(name.cStr());
+      }
+    }
+    executor.stop();
+  }(executor, devices, names));
+  executor.run();
+  for (const auto &name : names) {
+    executor.spawn(diskReadsCaller(executor, devices, name, failures));
+    executor.run();
+  }
+  transport.close();
+  return names.empty() ? 1 : failures;
+}
+
 // Opens one device by name from the registry, as a step a device class's caller takes before using
 // its interface.
 static desktop::base::Task openDevice(desktop::base::Executor &executor,
@@ -37474,6 +37600,11 @@ int main(int argc, char *argv[], char *[]) {
   }
   if (measuring("fatwrites")) {
     if (auto result = runTest("measureFatWrites", measureFatWrites)) {
+      return result;
+    }
+  }
+  if (measuring("diskreads")) {
+    if (auto result = runTest("measureDiskReads", measureDiskReads)) {
       return result;
     }
   }

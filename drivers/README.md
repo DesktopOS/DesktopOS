@@ -742,6 +742,13 @@ VirtioBlock, UsbStorage and RamDisk read them one after another through
 [block/transfers.h](block/transfers.h), each through the code that serves a write.
 `Block.write` names one run, since a file system writes runs it has just allocated.
 
+### Measuring and checking a disk's reads
+
+`tools/run.py test <arch> --headless --tests measureDiskReads --command-line measure=diskreads` reads 64
+stretches of 1 MB from each disk, spread evenly from its first block to its last. It logs the CRC-32 of
+each, to compare with another system's reading of the same blocks, and then how fast the disk gave them,
+one call at a time, each for as much as the disk takes at once.
+
 ## Discarding blocks
 
 `Block.discard` tells a device that ranges of blocks, up to 256 of them, hold nothing
