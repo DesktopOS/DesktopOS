@@ -1,0 +1,8 @@
+{
+  "program": "AppleNvme",
+  "services": ["driver.applenvme"],
+  "devices": ["dt:apple,nvme-ans2"],
+  "class": "block",
+  "presents": ["sensors"],
+  "dma": 4194304
+}

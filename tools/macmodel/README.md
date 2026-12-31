@@ -20,10 +20,12 @@ each other. It is no evidence that the hardware is as written.
   started processor is next. The timers and the interrupts between processors are FIQs,
   raised through Apple's IPI registers.
 - **Apple's serial port and watchdog.** The watchdog resets the machine as the kernel's
-  only way to restart. Nothing turns the machine off, so a run ends with a restart.
+  only way to restart.
+- **The SMC**, as far as turning the machine off. As a Mac does when its power chip has not been
+  told too, the model restarts. A test run looks for the line the model prints first.
 - **A GICv2m frame** for message interrupts, whose lines are the AIC's, in place of the
   Mac's own PCIe message controller.
-- **Power domains, two pin controllers and an SPI controller**, those the laptop's keyboard and
+- **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard and
   touchpad need.
 - **With `--hardware`, a panel** of 3456×2234 with 10 bits a channel, in the virtio GPU's
   place. As with the one Apple's loader leaves lit, its pixels are in memory past what the
@@ -32,6 +34,12 @@ each other. It is no evidence that the hardware is as written.
 - **With `--hardware`, the keyboard and touchpad** on the SPI controller, in the USB keyboard's
   place. The USB tablet and mouse stay. [What they report](#the-keyboard-and-touchpad) is sent to
   them from outside.
+- **With `--hardware`, the SSD**, in the NVMe disk's place: the controller, its coprocessor and
+  mailbox, and the filter on the coprocessor's memory. The disk has blocks of 4 KB and the
+  partitions of a Mac with DesktopOS installed: between Apple's, an EFI system partition, two system
+  slots, the first of which the system runs from, and one for a volume. It is in memory, so nothing
+  written to it outlasts the run. The suite's `useMacSsd` tries to write each of them, and installs
+  the running build in the other slot.
 - **With `--iommu`, an SMMUv3 with 16 KB pages alone** in front of PCIe. It is not a Mac's
   IOMMU, but what the kernel does differently for one is the same: its page is larger than
   the processor's, and it cannot translate the addresses RAM has.
@@ -43,6 +51,11 @@ the chip's registers accessed in another size than its own or mapped as anything
 Device-nGnRnE, and a system register it does not know. It covers a device used without its power
 domain, a domain turned off or turned on before one it needs, SPI data sent before the pins are
 connected, or faster or sooner than the keyboard takes it, and a damaged request to the keyboard.
+
+For the SSD it covers a coprocessor stopped while awake or given memory its filter does not allow, a
+command whose entry in the controller's filter does not match it or whose identifier is still in use,
+a completion acknowledged before the filter was told, a shutdown with the queues in place, and any
+command but those a disk needs. It covers a write anywhere but in the partitions between Apple's.
 
 ## The keyboard and touchpad
 
@@ -59,7 +72,7 @@ lowercase hexadecimal. Anything else that arrives is ignored. The functions at t
 
 - EL2, which the model has for itself, and so virtual machines.
 - What else an M1 Pro has and the board does not: its other power domains, pins and SPI
-  controllers, I2C, SMC, SSD, display controller, GPU and sound.
+  controllers, I2C, the SMC's other keys, power chips, display controller, GPU and sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -71,7 +84,11 @@ lowercase hexadecimal. Anything else that arrives is ignored. The functions at t
 | [macmodel.py](../macmodel.py) | Builds the monitor when a run starts, writes the devicetree, and turns the board's QEMU command into the model's |
 | [monitor.S](monitor.S) | The entry, the exception vectors and the way into the kernel |
 | [monitor.cpp](monitor.cpp) | Stage 2 tables without the pages of what is modeled, so that touching one arrives at EL2 and is carried out on the board's hardware |
-| [input.cpp](input.cpp) | The keyboard and touchpad, and the power domains, pins and SPI controller between them and the processor |
+| [power.cpp](power.cpp) | The power domains |
+| [input.cpp](input.cpp) | The keyboard and touchpad, and the pins and SPI controller between them and the processor |
+| [coprocessor.cpp](coprocessor.cpp) | A coprocessor as its mailbox shows it |
+| [storage.cpp](storage.cpp) | The SSD |
+| [smc.cpp](smc.cpp) | The SMC |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 
 The GIC delivers to the kernel directly. What the Mac raises as a FIQ is in the GIC's group

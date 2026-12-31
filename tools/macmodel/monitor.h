@@ -43,6 +43,17 @@ struct Region {
 // reads the line as a panic's.
 [[noreturn]] void fail(const char *what, uint64_t value);
 
+// The console, and the machine starting again.
+void print(const char *text);
+[[noreturn]] void reset();
+
+void copy(void *to, const void *from, uint64_t size);
+void clear(void *from, uint64_t size);
+
+// Stops the run unless a register of the mailbox at `mailbox` is accessed in its own size, which is
+// 64 bits for a message and 32 for the rest.
+void checkMailWidth(uint64_t address, uint64_t mailbox, bool wide);
+
 // Sets the level of one of the Mac's wired lines that the board has no counterpart for.
 void setLine(uint32_t line, bool raised);
 } // namespace desktop::macmodel

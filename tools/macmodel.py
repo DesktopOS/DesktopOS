@@ -11,6 +11,9 @@ import struct
 import subprocess
 import tempfile
 
+import gpt
+import mkfatimage
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SOURCES = os.path.join(ROOT, "tools", "macmodel")
 TOOLCHAIN = os.path.join(ROOT, "build", "toolchain", "install", "bin")
@@ -19,6 +22,7 @@ TOOLCHAIN = os.path.join(ROOT, "build", "toolchain", "install", "bin")
 MONITOR = "MacModel.bin"
 DEVICETREE = "MacModel.dtb"
 PARAMETERS = "MacModel.parameters"
+DISK = "MacModel.disk"
 
 # Where the monitor looks for its parameters, and the magic number they start with; see monitor.cpp.
 PARAMETERS_ADDRESS = 0x43FFF000
@@ -37,6 +41,10 @@ LOADER_SIZE = 0x200000
 # What m1n1 reserves for the tree of the 16-inch model, which is more than the tree takes.
 TREE_SIZE = 0x2E754
 KERNEL_OFFSET = 0x2600000
+
+# What the model prints when it is told to turn off, which ends in a restart (tools/macmodel/smc.cpp).
+TURNED_OFF = "The Mac model's SMC was told to turn the machine off."
+
 MEGABYTES_2 = 0x200000
 
 # The 16-inch model's panel, whose pixels are at the end of memory, past what the tree says the kernel may use.
@@ -58,8 +66,10 @@ WIRED_LINES = 1024
 AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
-# tools/macmodel/input.cpp has the registers.
+# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD and the SMC are in power.cpp,
+# storage.cpp and smc.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
+SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
 LEVEL_LOW = 8
 
@@ -73,6 +83,10 @@ POWER_MANAGERS = [
             (0x1D8, "afi", [], True),
             (0x118, "pms", [], True),
             (0x120, "gpio", ["pms", "sio"], False),
+            (0x140, "pcie1_ref", [], False),
+            (0x148, "apcie_st", ["pcie1_ref"], False),
+            (0x2E8, "apcie_st_sys", ["apcie_st", "ans2"], False),
+            (0x2F0, "apcie_st1_sys", ["apcie_st", "ans2"], False),
         ],
     ),
     (
@@ -81,16 +95,18 @@ POWER_MANAGERS = [
         [
             (0x148, "afnc2_ioa", ["afi"], True),
             (0x150, "afnc2_ls", ["afnc2_ioa"], True),
+            (0x158, "afnc2_lw0", ["afnc2_ls"], True),
             (0x160, "afnc2_lw1", ["afnc2_ls"], True),
             (0x180, "sio", ["afnc2_lw1"], False),
             (0x1E8, "spi_p", ["sio"], False),
             (0x208, "spi3", ["spi_p"], False),
+            (0x3B8, "ans2", ["afnc2_lw0"], False),
         ],
     ),
     (0x292280000, 0x4000, [(0x80, "nub_gpio", [], True)]),
 ]
 DOMAINS = {
-    name: 16 + index for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
+    name: 32 + index for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
 }
 
 
@@ -182,7 +198,7 @@ def power_managers() -> list[Node]:
                     reg=cells(offset, 4),
                     label=name,
                     phandle=DOMAINS[name],
-                    more={"#power-domain-cells": 0}
+                    more={"#power-domain-cells": 0, "#reset-cells": 0}
                     | ({"apple,always-on": True} if always else {})
                     | ({"power-domains": cells(*(DOMAINS[parent] for parent in parents))} if parents else {}),
                 )
@@ -251,10 +267,139 @@ def keyboard(present: bool) -> list[Node]:
     ]
 
 
-def devicetree(memory: int, tree_at: int, ramdisk: tuple[int, int], arguments: str, iommu: bool, screen: int) -> bytes:
+def mailbox(address: int, line: int, phandle: int, **properties: object) -> Node:
+    return Node(
+        f"mbox@{address:x}",
+        compatible=["apple,t6000-asc-mailbox", "apple,asc-mailbox-v4"],
+        reg=wide(address, 0x4000),
+        interrupts=b"".join(interrupt(line + place) for place in range(4)),
+        interrupt_names=["send-empty", "send-not-empty", "recv-empty", "recv-not-empty"],
+        phandle=phandle,
+        more={"#mbox-cells": 0},
+        **properties,
+    )
+
+
+def controller() -> list[Node]:
+    """The system management controller and its mailbox."""
+    return [
+        mailbox(0x290408000, 0x2F2, SMC_MAILBOX),
+        Node(
+            "smc@290400000",
+            compatible=["apple,t6000-smc", "apple,smc"],
+            reg=wide(0x290400000, 0x4000, 0x291E00000, 0x100000),
+            reg_names=["smc", "sram"],
+            mboxes=SMC_MAILBOX,
+        ),
+    ]
+
+
+def storage() -> list[Node]:
+    """The SSD, its coprocessor's mailbox, and the filter that says which memory the coprocessor may reach."""
+    return [
+        mailbox(0x38F408000, 0x42D, SSD_MAILBOX, power_domains=DOMAINS["ans2"]),
+        Node(
+            "sart@393c50000",
+            compatible="apple,t6000-sart",
+            reg=wide(0x393C50000, 0x10000),
+            power_domains=DOMAINS["ans2"],
+            phandle=SSD_FILTER,
+        ),
+        Node(
+            "nvme@393cc0000",
+            compatible=["apple,t6000-nvme-ans2", "apple,nvme-ans2"],
+            reg=wide(0x393CC0000, 0x40000, 0x38F400000, 0x4000),
+            reg_names=["nvme", "ans"],
+            interrupts=interrupt(0x64D),
+            mboxes=SSD_MAILBOX,
+            power_domains=cells(*(DOMAINS[name] for name in ("ans2", "apcie_st_sys", "apcie_st1_sys"))),
+            power_domain_names=["ans", "apcie0", "apcie1"],
+            resets=DOMAINS["ans2"],
+            more={"apple,sart": SSD_FILTER},
+        ),
+    ]
+
+
+# The SSD's blocks, and its partitions in the order a Mac with DesktopOS has them: what is before those that may be
+# written, those, and what is after. Each has a name, a type and how many blocks, of which a system slot has what the
+# system volume needs. macOS names none of the partitions it makes with a type of DesktopOS's. The EFI system partition
+# is the size of the 16-inch laptop's.
+DISK_BLOCK = 4096
+DISK_FIRST = 6
+EFI_BLOCKS = 73461
+BEFORE_OURS = [
+    ("iBootSystemContainer", gpt.GPT_TYPE_APPLE_BOOT, 1024),
+    ("Container", gpt.GPT_TYPE_APPLE_APFS, 4096),
+]
+OURS = [
+    ("EFI - MODEL", gpt.GPT_TYPE_ESP, EFI_BLOCKS),
+    ("", gpt.GPT_TYPE_SYSTEM, 0),
+    ("", gpt.GPT_TYPE_SYSTEM, 0),
+    ("", gpt.GPT_TYPE_VOLUME, 1024),
+]
+AFTER_OURS = [("RecoveryOSContainer", gpt.GPT_TYPE_APPLE_RECOVERY, 1024)]
+
+# What the EFI system partition holds before an install: a file of the first stage's, which nothing may change.
+FIRST_STAGE = "/m1n1/boot.bin"
+
+
+def disk(system: str, output: str) -> tuple[int, int, int]:
+    """Writes the SSD's contents: Apple's partitions, filled with a pattern, and between them DesktopOS's, the first of
+    whose system slots has the one partition of the disk image `system`. Returns its size, and the first block and the
+    blocks of what may be written."""
+    with open(system, "rb") as source:
+        record = source.read(gpt.SECTOR_SIZE)
+        start, sectors = struct.unpack_from("<2I", record, 446 + 8)
+        source.seek(start * gpt.SECTOR_SIZE)
+        contents = source.read(sectors * gpt.SECTOR_SIZE)
+
+    entries = bytearray(gpt.GPT_ENTRY_COUNT * gpt.GPT_ENTRY_SIZE)
+    entry_blocks = len(entries) // DISK_BLOCK
+    placed = []
+    at = DISK_FIRST
+    for index, (name, kind, blocks) in enumerate([*BEFORE_OURS, *OURS, *AFTER_OURS]):
+        blocks = blocks or align(len(contents), DISK_BLOCK) // DISK_BLOCK
+        entry = gpt.gpt_entry(kind, gpt.stable_guid("mac-model", str(index)), at, at + blocks - 1, name)
+        entries[index * gpt.GPT_ENTRY_SIZE : (index + 1) * gpt.GPT_ENTRY_SIZE] = entry
+        placed.append((at, blocks))
+        at += blocks
+    ours = placed[len(BEFORE_OURS) : -len(AFTER_OURS)]
+    size = align((at + entry_blocks + 1) * DISK_BLOCK, MEGABYTES_2)
+    last = size // DISK_BLOCK - 1
+
+    def header(own: int, other: int, array: int) -> bytes:
+        usable = (DISK_FIRST, last - entry_blocks - 1)
+        return gpt.gpt_header(own, other, array, *usable, gpt.stable_guid("mac-model", "disk"), bytes(entries))
+
+    with open(output, "wb") as target:
+        target.truncate(size)
+        target.write(gpt.partitions([(1, last, gpt.PARTITION_TYPE_PROTECTIVE, False)]))
+        target.seek(DISK_BLOCK)
+        target.write(header(1, last, 2))
+        target.seek(2 * DISK_BLOCK)
+        target.write(entries)
+        for first, blocks in placed:
+            if (first, blocks) not in ours:
+                target.seek(first * DISK_BLOCK)
+                target.write(b"macOS's " * (blocks * DISK_BLOCK // 8))
+        target.seek(ours[1][0] * DISK_BLOCK)
+        target.write(contents)
+        target.seek((last - entry_blocks) * DISK_BLOCK)
+        target.write(entries)
+        target.write(header(last, 1, last - entry_blocks))
+
+    efi = mkfatimage.Volume(output, ours[0][0] * DISK_BLOCK, "EFI", "4d6f646c")
+    efi.format(ours[0][1], DISK_BLOCK)
+    efi.write(FIRST_STAGE, b"The first stage's.\n")
+    return size, ours[0][0], ours[-1][0] + ours[-1][1] - ours[0][0]
+
+
+def devicetree(
+    memory: int, tree_at: int, ramdisk: tuple[int, int], arguments: str, iommu: bool, screen: int, ssd: bool
+) -> bytes:
     """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
-    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, and a screen, keyboard and touchpad if the screen's
-    pixels are anywhere."""
+    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, a screen, keyboard and touchpad if the screen's
+    pixels are anywhere, and its SSD if `ssd`."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -327,6 +472,8 @@ def devicetree(memory: int, tree_at: int, ramdisk: tuple[int, int], arguments: s
             status="okay",
         ),
         *keyboard(bool(screen)),
+        *controller(),
+        *(storage() if ssd else []),
         # The rest is the board's.
         Node(
             "clock@9010000",
@@ -407,6 +554,19 @@ def take(command: list[str], option: str) -> str:
     return value
 
 
+def take_nvme(command: list[str]) -> str | None:
+    """Removes the NVMe controller and its drive from the command and returns the drive's file, or None without one."""
+    device = next((word for word in command if word.startswith("nvme,")), None)
+    if not device:
+        return None
+    name = dict(part.split("=", 1) for part in device.split(",")[1:])["drive"]
+    drive = next(word for word in command if word.startswith("if=none") and f"id={name}," in word + ",")
+    for word in (device, drive):
+        at = command.index(word)
+        del command[at - 1 : at + 1]
+    return dict(part.split("=", 1) for part in drive.split(","))["file"]
+
+
 def megabytes(size: str) -> int:
     """QEMU's -m, whose plain number is in megabytes."""
     unit = {"M": 1, "G": 1024}.get(size[-1].upper())
@@ -430,17 +590,19 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        for name in ("monitor", "input"):
+        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc")
+        for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
-        run("ld.lld", "-T", os.path.join(SOURCES, "monitor.ld"), "entry.o", "monitor.o", "input.o", "-o", "monitor.elf")
+        objects = [name + ".o" for name in parts]
+        run("ld.lld", "-T", os.path.join(SOURCES, "monitor.ld"), "entry.o", *objects, "-o", "monitor.elf")
         run("llvm-objcopy", "-O", "binary", "monitor.elf", os.path.abspath(output))
 
 
 def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     """The virt board's command, complete with its -append, made to boot the same media on the model. With `panel` it
-    has the Mac's own screen in place of the board's virtio GPU, and its keyboard and touchpad in place of the USB
-    keyboard."""
+    has the Mac's own screen in place of the board's virtio GPU, its keyboard and touchpad in place of the USB keyboard,
+    and its SSD in place of an NVMe disk, if the board has one."""
     build(os.path.join(directory, MONITOR))
 
     command = list(command)
@@ -456,6 +618,10 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
             del command[at - 1 : at + 1]
         usable -= SCREEN_MEMORY
         screen = screen_address(memory)
+    ssd = take_nvme(command) if panel else None
+    disk_size, first_writable, writable = (0, 0, 0)
+    if ssd:
+        disk_size, first_writable, writable = disk(os.path.join(directory, ssd), os.path.join(directory, DISK))
     iommu = ",iommu=smmuv3" if ",iommu=smmuv3" in command[command.index("-M") + 1] else ""
 
     with open(os.path.join(directory, kernel), "rb") as image:
@@ -469,9 +635,14 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
         raise SystemExit("The ramdisk does not fit in the model's memory; give it more with --memory.")
 
     with open(os.path.join(directory, DEVICETREE), "wb") as output:
-        output.write(devicetree(usable, tree_at, (ramdisk_at, ramdisk_size), arguments, bool(iommu), screen))
+        ramdisk_range = (ramdisk_at, ramdisk_size)
+        output.write(devicetree(usable, tree_at, ramdisk_range, arguments, bool(iommu), screen, bool(ssd)))
+
+    # The SSD's contents are after the memory the Mac has.
+    disk_at = MEMORY_BASE + memory
     with open(os.path.join(directory, PARAMETERS), "wb") as output:
-        output.write(PARAMETERS_MAGIC + struct.pack("<5Q", memory, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS)))
+        described = (memory + disk_size, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS))
+        output.write(PARAMETERS_MAGIC + struct.pack("<9Q", *described, disk_at, disk_size, first_writable, writable))
 
     # EL2 is the monitor's, and message interrupts go through the GICv2m frame, which the Mac's interrupt controller can
     # stand behind as the ITS cannot. The configuration space and window PCIe has below 4 GB stay where they are
@@ -483,6 +654,8 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     command[command.index("-smp") + 1] = str(len(PROCESSORS))
 
     placed = [(kernel, kernel_at), (DEVICETREE, tree_at), (ramdisk, ramdisk_at), (PARAMETERS, PARAMETERS_ADDRESS)]
+    if ssd:
+        placed.append((DISK, disk_at))
     return [
         *command,
         "-bios",
@@ -490,7 +663,7 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
         "-m",
         f"{BOARD_MEMORY},slots=1,maxmem=1100G",
         "-object",
-        f"memory-backend-ram,id=mac,size={memory}",
+        f"memory-backend-ram,id=mac,size={memory + disk_size}",
         "-device",
         f"pc-dimm,memdev=mac,addr={MEMORY_BASE:#x}",
         *(

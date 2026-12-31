@@ -1884,9 +1884,9 @@ def watch(
 
     With `again`, a guest that stops itself as `stop_reason` asks is booted a second time in the same machine: `again`
     prepares that boot, such as by writing its command line, and the reset keeps memory as a warm reset does. That boot
-    must then pass and power off, and print each line of `again_console`. See boot_again. With `again_cold`, the second
-    boot is in a new QEMU instead, whose memory starts empty, as a machine whose memory a reset does not keep: only the
-    disks and the firmware's variables carry across.
+    must then pass and power off. The last boot must also print each line of `again_console`. See boot_again. With
+    `again_cold`, the second boot is in a new QEMU instead, whose memory starts empty, as a machine whose memory a reset
+    does not keep: only the disks and the firmware's variables carry across.
 
     With `expect_panic`, the first boot passes by panicking and then being reset, rather than by the suite passing: by
     the kernel itself for "kernel", and by QEMU's watchdog, which QMP reports, for "watchdog". `inject`, if any, is what
@@ -1999,9 +1999,21 @@ def watch(
                         stopping_at = None
                         deadline = time.monotonic() + timeout
                         continue
-                    missing = [line for line in again_console if line not in transcript[boot_start:]]
+                    # What the machine said last may still be on its way when QMP says that it stopped.
+                    drained = time.monotonic() + FAILURE_DRAIN_SECONDS
+                    while missing := [line for line in again_console if line not in transcript[boot_start:]]:
+                        left = drained - time.monotonic()
+                        if left <= 0 or not selector.select(left):
+                            break
+                        data = os.read(process.stdout.fileno(), 65536)
+                        if not data:
+                            break
+                        text = data.decode("utf-8", "replace")
+                        sys.stdout.write(text)
+                        sys.stdout.flush()
+                        transcript += text
                     if missing:
-                        print(f'The second boot did not say "{missing[0]}".', file=sys.stderr)
+                        print(f'The console did not say "{missing[0]}".', file=sys.stderr)
                         break
                     outcome = 0
                     break
@@ -2458,8 +2470,6 @@ def main() -> int:
             raise SystemExit("--mac is a machine for the aarch64 build.")
         if arguments.tpm or arguments.disk or arguments.graphics == "vulkan":
             raise SystemExit("--tpm, --disk and --graphics vulkan need the virt board, which --mac replaces.")
-        if arguments.power == "off":
-            arguments.power = "restart"
 
     if arguments.iommu and arguments.graphics == "vulkan":
         raise SystemExit("--iommu needs the ordinary virtio GPU, which --graphics vulkan replaces.")
@@ -2740,6 +2750,8 @@ def main() -> int:
     ):
         expected = "Restarting-the-machine."
         again_console = ("Panic record: the last boot ended without a panic.",)
+    elif arguments.mac and arguments.mode == "test" and arguments.power == "off":
+        again_console = (macmodel.TURNED_OFF,)
     if expected:
         # The fixtures the first boot's suites reach are left out: the second boot's read none of them, and with them
         # the line passes what the machine keeps.
@@ -3256,7 +3268,9 @@ def lockup_reset(lockup: str | None) -> str:
 def run_qemu(
     command: list[str], directory: str, arguments, environment=None, again=None, again_console=(), again_cold=False
 ) -> int:
-    stop_reason = GUEST_STOP_REASONS["restart" if arguments.lockup else arguments.power]
+    # A Mac told to turn off restarts, as the model does (tools/macmodel/README.md).
+    restarts = arguments.lockup or (arguments.mac and arguments.power == "off")
+    stop_reason = GUEST_STOP_REASONS["restart" if restarts else arguments.power]
     if not arguments.headless:
         return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
 

@@ -82,11 +82,13 @@ The firmware path is tried first where it exists.
 
 - **The `Acpi` service**, on x86-64. Power-off evaluates `\_S5_` from the DSDT,
   which needs the AML interpreter; reset uses the FADT reset register. Neither
-  call replies, so the service waits a bounded time for the machine to stop.
-  See [acpi/acpi.md](acpi/acpi.md).
+  call replies unless it fails, so the service waits a bounded time for the machine
+  to stop. See [acpi/acpi.md](acpi/acpi.md).
+- **The SMC**, on a Mac, which its [driver](../drivers/README.md#a-macs-smc) tells to
+  turn the machine off. It does not restart it.
 - **`systemPower`**, on every machine. On the virt board this is PSCI
-  `SYSTEM_OFF` and `SYSTEM_RESET`, and it is the only path, since aarch64 boards
-  here have no ACPI. On a PC it is a reset sequence (port 0xcf9, the keyboard
+  `SYSTEM_OFF` and `SYSTEM_RESET`, and it is the only path. On a Mac it is the
+  watchdog, which restarts the machine whichever was asked for. On a PC it is a reset sequence (port 0xcf9, the keyboard
   controller, then a triple fault) for when ACPI is unavailable; it cannot power
   a PC off.
 
@@ -184,7 +186,7 @@ suite's own suspend forces past, and zero otherwise, including with `sleep=idle`
 refusal, and the suite's own suspend checks only that, since forcing past VirtioGpu
 would leave it awake on a device QEMU resets.
 
-A machine with no firmware device (every aarch64 board), or whose firmware offers
+A machine with no firmware device (the virt board), or whose firmware offers
 neither S3 nor suspending to idle, answers `kNoCall` without suspending anything.
 
 ### Waking
@@ -268,16 +270,16 @@ The compositor sees the input, so Power asks it with `Compositor.idle`. The
 countdown also starts over when the service starts and whenever a suspend ends,
 for any reason and whether or not the machine slept: the monotonic clock does not
 count the sleep, so the compositor's idle time after waking still includes the
-time before it. A machine that cannot suspend therefore tries again, and logs
-that it cannot, once per timeout of continued idleness.
+time before it. A machine that fails to suspend therefore tries again, and logs
+that it could not, once per timeout of continued idleness.
 
 One check runs at a time, at the earliest moment the machine could be due: the
 timeout after the countdown last started over, and after that the time left
 going by the compositor's answer. A changed setting, the session locking or
 unlocking, or a battery change from the firmware, which can mean the adapter
 changed, has the check run again at once. A machine
-without a firmware device, as every aarch64 board is, cannot suspend and has no
-idle check.
+without a firmware device, as the virt board is, or whose firmware says it does not
+sleep, has no idle check.
 
 Only input to the compositor counts, and a [hold](#holding-the-machine-awake) in
 effect keeps the machine up whatever the countdown says. Typing over a network

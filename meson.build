@@ -2194,10 +2194,14 @@ if arch == 'x86_64'
   boot_service_manifests += files('services/acpi/acpi.json')
 endif
 
-# Its counterpart on a machine that describes itself with a devicetree, for the same reason.
+# Its counterpart on a machine that describes itself with a devicetree, for the same reason, and the
+# driver of a Mac's SSD.
 if arch == 'aarch64'
-  boot_service_programs += ['Devicetree']
-  boot_service_manifests += files('services/devicetree/devicetree.json')
+  boot_service_programs += ['Devicetree', 'AppleNvme']
+  boot_service_manifests += files(
+    'services/devicetree/devicetree.json',
+    'drivers/applenvme/applenvme.json',
+  )
 endif
 
 # The RAM disk driver. When a boot loader has placed disks in memory, they hold the system volume, so

@@ -9,6 +9,7 @@
 #include "input.h"
 
 #include "monitor.h"
+#include "power.h"
 
 namespace desktop::macmodel {
 namespace {
@@ -22,80 +23,6 @@ uint64_t nanoseconds() {
   auto ticks = READ_REGISTER("cntpct_el0");
   auto rate = READ_REGISTER("cntfrq_el0");
   return ticks / rate * kSecond + ticks % rate * kSecond / rate;
-}
-
-/**********************************************************
- *   Power domains
- **********************************************************/
-
-enum DomainName : unsigned {
-  kAfi,
-  kIoa,
-  kLs,
-  kLw1,
-  kSio,
-  kSpiP,
-  kSpi3,
-  kPms,
-  kGpio,
-  kNubGpio,
-  kDomainCount
-};
-
-struct Domain {
-  uint64_t address;
-
-  // A bit for each domain this one needs.
-  uint32_t parents;
-  bool on;
-};
-
-// Those the tree says are always on, and the rest off, as firmware may leave them.
-Domain Domains[kDomainCount] = {
-    {0x28e0801d8, 0, true},
-    {0x28e580148, 1u << kAfi, true},
-    {0x28e580150, 1u << kIoa, true},
-    {0x28e580160, 1u << kLs, true},
-    {0x28e580180, 1u << kLw1, false},
-    {0x28e5801e8, 1u << kSio, false},
-    {0x28e580208, 1u << kSpiP, false},
-    {0x28e080118, 0, true},
-    {0x28e080120, (1u << kPms) | (1u << kSio), false},
-    {0x292280080, 0, true},
-};
-
-Domain *domainAt(uint64_t address) {
-  for (auto &domain : Domains) {
-    if (domain.address == address) {
-      return &domain;
-    }
-  }
-  return nullptr;
-}
-
-constexpr uint32_t kPowerOn = 0xf;
-
-uint32_t readDomain(const Domain &domain) { return domain.on ? kPowerOn | (kPowerOn << 4) : 0; }
-
-void writeDomain(Domain &domain, uint32_t value) {
-  constexpr uint32_t kTarget = 0xf;
-  constexpr uint32_t kAutomatic = 1u << 28;
-  if (((value & kTarget) != kPowerOn) || (value & kAutomatic)) {
-    fail("a power domain turned off, at", domain.address);
-  }
-  for (unsigned parent = 0; parent < kDomainCount; ++parent) {
-    if ((domain.parents & (1u << parent)) && !Domains[parent].on) {
-      fail("a power domain turned on before one it needs, at", domain.address);
-    }
-  }
-  domain.on = true;
-}
-
-// On the Mac an access to a device without power is an error the processor cannot return from.
-void needPower(DomainName domain, uint64_t address) {
-  if (!Domains[domain].on) {
-    fail("a device used without its power domain, at", address);
-  }
 }
 
 /**********************************************************
@@ -568,15 +495,11 @@ void deliver() {
 } // namespace
 
 bool isInput(uint64_t address) {
-  return domainAt(address) || within(address, Main.base) || within(address, Nub.base) ||
-         within(address, kSpi);
+  return within(address, Main.base) || within(address, Nub.base) || within(address, kSpi);
 }
 
 uint32_t readInput(uint64_t address) {
   Region region(InputLock);
-  if (const auto *domain = domainAt(address)) {
-    return readDomain(*domain);
-  }
   if (within(address, kSpi)) {
     needPower(kSpi3, address);
     return readSpi(Controller, address - kSpi);
@@ -587,10 +510,6 @@ uint32_t readInput(uint64_t address) {
 
 void writeInput(uint64_t address, uint32_t value) {
   Region region(InputLock);
-  if (auto *domain = domainAt(address)) {
-    writeDomain(*domain, value);
-    return;
-  }
   if (within(address, kSpi)) {
     needPower(kSpi3, address);
     writeSpi(Controller, address - kSpi, value);

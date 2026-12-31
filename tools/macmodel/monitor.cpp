@@ -9,6 +9,9 @@
 #include "monitor.h"
 
 #include "input.h"
+#include "power.h"
+#include "smc.h"
+#include "storage.h"
 
 // Makes QEMU's virt board look to a kernel at EL1 like an M1 Pro Mac, as far as the kernel's own
 // drivers can tell. See README.md for what it models and how.
@@ -31,6 +34,9 @@ struct Parameters {
   uint64_t devicetree;
   uint64_t releases;
   uint64_t processors;
+
+  // The SSD's contents, after the kernel's memory.
+  Disk disk;
 };
 constexpr uint64_t kParametersMagic = 0x4c45444f4d43414d; // "MACMODEL"
 constexpr uint64_t kParametersAddress = 0x43fff000;
@@ -71,11 +77,15 @@ void put(char c) {
   write32(kBoardSerial, static_cast<uint8_t>(c));
 }
 
+} // namespace
+
 void print(const char *text) {
   for (; *text; ++text) {
     put(*text);
   }
 }
+
+namespace {
 
 void printHex(uint64_t value) {
   for (int shift = 60; shift >= 0; shift -= 4) {
@@ -93,13 +103,43 @@ uint64_t secureCall(uint64_t function, uint64_t first = 0, uint64_t second = 0,
   return x0;
 }
 
+} // namespace
+
 [[noreturn]] void reset() {
   secureCall(0x84000009);
   for (;;) {
   }
 }
 
-} // namespace
+void copy(void *to, const void *from, uint64_t size) {
+  auto *into = static_cast<uint8_t *>(to);
+  auto *out = static_cast<const uint8_t *>(from);
+  for (; size >= 8 && !((reinterpret_cast<uint64_t>(into) | reinterpret_cast<uint64_t>(out)) & 7);
+       size -= 8, into += 8, out += 8) {
+    *reinterpret_cast<uint64_t *>(into) = *reinterpret_cast<const uint64_t *>(out);
+  }
+  while (size--) {
+    *into++ = *out++;
+  }
+}
+
+void clear(void *from, uint64_t size) {
+  for (auto *at = static_cast<volatile uint8_t *>(from); size--;) {
+    *at++ = 0;
+  }
+}
+
+// What the compiler calls to copy a structure.
+extern "C" void *memcpy(void *to, const void *from, size_t size) {
+  copy(to, from, size);
+  return to;
+}
+
+void checkMailWidth(uint64_t address, uint64_t mailbox, bool wide) {
+  if (wide != ((address >= mailbox + 0x800) && (address < mailbox + 0x840))) {
+    fail("a register read or written in another size than its own, at", address);
+  }
+}
 
 [[noreturn]] void fail(const char *what, uint64_t value) {
   print("\nKERNEL PANIC: the Mac model stopped: ");
@@ -229,6 +269,10 @@ constexpr uint32_t kLineCount = 1792;
 constexpr uint32_t kMaxLineCount = 4096;
 constexpr uint32_t kWiredBase = 1024;
 constexpr uint32_t kIommuFirst = 74;
+
+// The first of the board's lines after its virtio transports' and before its IOMMU's, which nothing
+// is wired to. The Mac's lines of those numbers are its own.
+constexpr uint32_t kUnwiredFirst = 48;
 constexpr uint32_t kMessageFirst = 78;
 constexpr uint32_t kMessageLast = 111;
 
@@ -256,11 +300,12 @@ uint32_t boardLine(uint32_t line) {
   if ((line >= kMessageFirst) && (line <= kMessageLast)) {
     return line + 32;
   }
-  if ((line >= kWiredBase) && (line < kWiredBase + kMessageFirst) &&
-      (line - kWiredBase + 32 != kSerialInterrupt)) {
-    return line - kWiredBase + 32;
+  auto wired = line - kWiredBase;
+  if ((line < kWiredBase) || (wired >= kMessageFirst) || (wired + 32 == kSerialInterrupt) ||
+      ((wired >= kUnwiredFirst) && (wired < kIommuFirst))) {
+    return kNoLine;
   }
-  return kNoLine;
+  return wired + 32;
 }
 
 uint32_t macLine(uint32_t interrupt) {
@@ -736,10 +781,13 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     return (address >= base) && (address < base + size);
   };
 
-  // Only the IOMMU has registers of 64 bits.
+  // Only the IOMMU and the mailboxes have registers of 64 bits.
   auto iommu = within(kBoardIommu, 0x1000);
+  auto storage = isStorage(address);
+  auto smc = isSmc(address);
   auto wide = ((syndrome >> 22) & 3) == 3;
-  if (!(syndrome & kValid) || !((((syndrome >> 22) & 3) == 2) || (wide && iommu))) {
+  if (!(syndrome & kValid) ||
+      !((((syndrome >> 22) & 3) == 2) || (wide && (iommu || storage || smc)))) {
     fail("an access that is not one 32-bit register's, at", address);
   }
 
@@ -761,8 +809,14 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   } else if (within(kWatchdog, 0x4000)) {
     write ? writeWatchdog(address - kWatchdog, value)
           : void(result = readWatchdog(address - kWatchdog));
+  } else if (isDomain(address)) {
+    write ? writeDomain(address, value) : void(result = readDomain(address));
   } else if (isInput(address)) {
     write ? writeInput(address, value) : void(result = readInput(address));
+  } else if (smc) {
+    write ? writeSmc(address, whole, wide) : void(result = readSmc(address, wide));
+  } else if (storage) {
+    write ? writeStorage(address, whole, wide) : void(result = readStorage(address, wide));
   } else {
     fail("an access to nothing, at", address);
   }
@@ -805,6 +859,9 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
       fail("no parameters at", kParametersAddress);
     }
     buildTables();
+    const auto &disk = parameters().disk;
+    setDisk(disk, kMemoryBase, disk.address - kMemoryBase);
+    initializeSmc();
   }
   loadTables();
   if (!number) {

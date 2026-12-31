@@ -96,15 +96,19 @@ class Volume:
             sys.stderr.write(result.stderr.decode(errors="replace"))
             raise SystemExit(1)
 
-    def format(self, sectors: int) -> None:
+    def format(self, sectors: int, sector: int = SECTOR_SIZE) -> None:
+        """Formats `sectors` sectors, of `sector` bytes: 512, or 4096 for a disk whose blocks are."""
         # -c 1 is one sector per cluster, the most clusters a volume this size can hold, and -H is the hidden sector
-        # count: the volume's starting offset on the disk, recorded in the BPB.
+        # count: the volume's starting offset on the disk, recorded in the BPB. -S is the sector's size, as how often
+        # 128 is doubled.
         settings = {
             "-c": "1",
             "-T": str(sectors),
             "-h": str(HEADS),
             "-s": str(SECTORS_PER_TRACK),
-            "-H": str(self.offset // SECTOR_SIZE),
+            "-H": str(self.offset // sector),
+            "-S": str((sector // 128).bit_length() - 1),
+            "-M": str(sector),
             "-N": self.serial,
             "-v": self.label,
         }

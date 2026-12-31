@@ -1302,13 +1302,18 @@ is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialize
 standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md), which tests the UEFI display handoff
 without relying on a QEMU-specific display driver. The virt board keeps virtio-gpu. The
-[Mac model](../tools/macmodel/README.md) has a panel the loader left lit, and a
-MacBook's own keyboard and touchpad in place of the USB keyboard.
+[Mac model](../tools/macmodel/README.md) has a panel the loader left lit, a
+MacBook's own keyboard and touchpad in place of the USB keyboard, and its SSD in place of the
+NVMe disk.
 
 ## NVMe
 
 [Nvme](nvme/nvme.cpp) handles `pci-class:01:08:02` and publishes Block directly: a
 controller's namespaces are not separate devices on a bus the way AHCI ports are.
+What follows is in [controller.cpp](nvme/controller.cpp), which `Nvme` shares with the driver
+of [an Apple processor's SSD](#an-apple-processors-ssd). How a controller's registers and interrupts
+are reached is an `Attachment` ([controller.h](nvme/controller.h)), which also says where the
+controller departs from the specification (`Traits`). `Nvme`'s is for PCI Express.
 One process drives every controller it is bound to. For each it resets the
 controller, identifies it, and takes the first active namespace, or namespace 1 on
 a controller older than 1.1. A namespace formatted with metadata, or with blocks
@@ -1398,4 +1403,47 @@ service asks again, which it does before each power action.
 
 Further namespaces, spreading one caller's commands across queues, interrupt
 coalescing and host-selected power states are unsupported.
+
+### An Apple processor's SSD
+
+[AppleNvme](applenvme/applenvme.cpp) handles `dt:apple,nvme-ans2`, the SSD inside an M1 Pro. Its
+controller is NVMe's as far as the registers, the commands and the completions go, and a
+[coprocessor](rtkit/README.md) carries them out. The driver is NVMe's with these differences:
+
+- **Only DesktopOS's partitions are written.** Before anyone can open the disk, the driver reads its
+  primary partition table, and takes what may be written from that: the partitions with DesktopOS's
+  [own types](../services/storage.md#partition-types), and the EFI system partition once there is a
+  system slot beside it. A disk with none of ours, whose table does not check, or on which any two
+  partitions overlap, is read only to every caller. A write has to be within one of those partitions
+  ([guard.cpp](applenvme/guard.cpp)), and the driver looks just before the controller would see it,
+  whoever asks. It sends nothing else that changes the disk: no discard, and no format, erase or
+  firmware command.
+- **The coprocessor starts first**, and has to be put to sleep and stopped after the controller is
+  shut down. A stopped one starts from a reset. So a disk asked for more after its shutdown takes the
+  coprocessor through all of that.
+- **One I/O queue**, of 16 commands at once, on the driver's first thread. It and the admin queue
+  share one interrupt, a line that stays raised while a completion is unread, and one set of command
+  identifiers.
+- **Each command goes to the entry of its identifier**, not to the queue's tail, and the doorbell is
+  given the identifier.
+- **A filter says what memory each command may reach.** Every command has an entry in it, which
+  repeats the command's addresses and length and the direction. The driver has the entry forgotten
+  before the memory is used again. The memory the coprocessor's logs go to is allowed by another
+  filter (`apple,sart`), which is given that one range.
+- **It is not asked** to list its namespaces, for a number of queues, or to save power by itself.
+
+Nothing translates the addresses this SSD uses, so those two filters are what confines it.
+
+## A Mac's SMC
+
+[AppleSmc](applesmc/applesmc.cpp) handles `dt:apple,smc`, the system management controller of an Apple
+silicon Mac: a [coprocessor](rtkit/README.md) that runs its power, battery and fans, whose values are
+*keys* of four letters. It presents the `firmware` class, as the [ACPI service](../services/acpi/acpi.md)
+does on a PC, and implements one thing of that interface: turning the machine off. It writes one key,
+`MBSE`, which says what the machine is about to do, and answers that there is no battery, no lid and
+no sleep.
+
+The Mac restarts instead of turning off unless its power chip has been told as well, which nothing
+here does: no driver can reach that chip
+([the devicetree](../services/devicetree/devicetree.md#enumeration)).
 

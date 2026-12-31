@@ -284,6 +284,7 @@ public:
 
     // Only reached on failure; a successful power-off does not return.
     desktop::base::logError("Power-off failed: %s", AcpiFormatException(work.status));
+    context.fail(desktop::SystemCallError::kUnexpected);
     co_return;
   }
 
@@ -299,6 +300,7 @@ public:
     co_await OnAcpiThread(executor_, runReset, &work);
 
     desktop::base::logError("Restart failed: %s", AcpiFormatException(work.status));
+    context.fail(desktop::SystemCallError::kUnexpected);
     co_return;
   }
 

@@ -14,6 +14,7 @@
 #include <bar/publisher.h>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/delivery.h>
 #include <base/error.h>
 #include <base/event.h>
 #include <base/executor.h>
@@ -629,7 +630,7 @@ private:
   base::Task follow() {
     auto *firmware = co_await reachFirmware();
     if (!firmware) {
-      // No ACPI, as on every aarch64 board, so nothing to suspend with either.
+      // As on the virt board, so nothing to suspend with either.
       base::logInfo("No firmware device; power button and battery events are unavailable.");
       co_return;
     }
@@ -839,8 +840,13 @@ private:
   // system.power's sleepOnBattery, sleepOnAC or idleWhileLocked minutes. Runs one check at a time,
   // each at the earliest moment the machine could be due, and a setting or the AC adapter changing
   // brings the next forward: see rethinkIdle. Started once the firmware is reached, since a machine
-  // without it cannot suspend.
+  // without it cannot suspend, and ends at once on one whose firmware says it cannot either.
   base::Task sleepWhenIdle(rpc::Acpi::Client &firmware) {
+    auto sleeps = co_await firmware.sleepStateRequest().send();
+    if (sleeps.ok() && !sleeps.results().getOffered()) {
+      co_return;
+    }
+
     try {
       idleTimer_ = base::Timer::create();
     } catch (const std::exception &thrown) {
@@ -1238,24 +1244,22 @@ private:
     co_return true;
   }
 
-  // Powers off or resets. Uses the Acpi service when present, since \_S5_ comes from the DSDT and
-  // needs the interpreter. Otherwise falls back to the kernel: PSCI on the virt board, or a reset
+  // Powers off or resets. Uses the firmware device when present: on a PC the Acpi service, since
+  // \_S5_ comes from the DSDT and needs the interpreter, and on a Mac its SMC, which only turns it
+  // off. Otherwise falls back to the kernel: PSCI on the virt board, a Mac's watchdog, or a reset
   // ladder on a PC without ACPI.
   base::Async<SystemCallError> stopMachine(desktop::SystemPowerAction action) {
     auto restarting = action == desktop::SystemPowerAction::kReset;
 
     if (auto *firmware = co_await reachFirmware()) {
       co_await prepareDevices(false);
-      if (restarting) {
-        firmware->resetRequest().send();
-      } else {
-        firmware->powerOffRequest().send();
-      }
 
-      // Neither request replies on success. Wait a bounded time, then fall back to the kernel.
-      auto timer = base::Timer::create();
-      timer.setAfter(std::chrono::microseconds(kStopMilliseconds * 1000));
-      co_await base::Awaitable(executor_, timer.handle());
+      // Neither request replies on success. Wait for a failure or a bounded time, then fall back to
+      // the kernel.
+      base::Delivery<bool> over(executor_);
+      executor_.spawn(askToStop(*firmware, restarting, over.sender()));
+      executor_.spawn(giveUpOnStop(over.sender()));
+      (void)co_await over;
     }
 
     auto system = base::systemHandle();
@@ -1268,6 +1272,21 @@ private:
     co_await prepareDevices(false);
     auto error = base::systemPower(system, action);
     co_return (error == SystemCallError::kSuccess) ? SystemCallError::kUnexpected : error;
+  }
+
+  base::Task askToStop(rpc::Acpi::Client &firmware, bool restarting,
+                       base::Delivery<bool>::Sender over) {
+    auto status = restarting ? (co_await firmware.resetRequest().send()).status()
+                             : (co_await firmware.powerOffRequest().send()).status();
+    base::logDebug("The firmware did not stop the machine: %ld.", static_cast<long>(status));
+    over(true);
+  }
+
+  base::Task giveUpOnStop(base::Delivery<bool>::Sender over) {
+    auto timer = base::Timer::create();
+    timer.setAfter(std::chrono::microseconds(kStopMilliseconds * 1000));
+    co_await base::Awaitable(executor_, timer.handle());
+    over(true);
   }
 
   // Whether Compositor.outputs says a display other than the built-in one is in use. No when the
@@ -1321,7 +1340,7 @@ private:
   }
 
   // Opens firmware/0 through the Device Manager; the Acpi service registers as a device, not a
-  // service. Returns null on machines without ACPI, such as every aarch64 board.
+  // service. Returns null on a machine without one, such as the virt board.
   base::Async<rpc::Acpi::Client *> reachFirmware() {
     if (firmwareReached_) {
       co_return firmwareClient_.get();

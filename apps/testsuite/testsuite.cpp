@@ -4748,6 +4748,8 @@ static int readBootArchive() {
 #ifdef __aarch64__
       // Its counterpart where the machine describes itself with a devicetree.
       "/Desktop/Services/Devicetree",
+      // A Mac's system disk is behind it.
+      "/Desktop/Services/AppleNvme",
 #endif
       "/Desktop/Manifests/logger.json",
       "/Desktop/Manifests/terminal.json",
@@ -4766,6 +4768,7 @@ static int readBootArchive() {
 #endif
 #ifdef __aarch64__
       "/Desktop/Manifests/devicetree.json",
+      "/Desktop/Manifests/applenvme.json",
 #endif
       "/Desktop/Manifests/ramdisk.json",
       "/Desktop/Manifests/xhci.json",
@@ -17728,6 +17731,19 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         ++failures;
       }
 
+      // One nothing may be written to refuses before it looks at what it is asked to write.
+      if (described.results().getReadOnly()) {
+        auto request = disk.writeRequest();
+        request.setBlock(blocks - 1);
+        request.setCount(1);
+        auto written = co_await request.send();
+        if (written.status() != desktop::SystemCallError::kAccessDenied) {
+          debugf("  %s is read only and answered a write with %ld.\n", name.cStr(),
+                 static_cast<long>(written.status()));
+          ++failures;
+        }
+      }
+
       // A window opens windows only within itself, numbered from its own start, at most four at
       // once, and they close with it.
       auto openWindow = [](desktop::rpc::Block::Client &on, uint64_t first, uint64_t count) {
@@ -24207,11 +24223,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   auto scratch = desktop::base::commandLineOption("formattest");
   auto replica = desktop::base::commandLineOption("replicatest");
   auto disks = co_await volumes.disksRequest().send();
-  std::string mac;
+  std::vector<std::string> macs;
   if (disks.ok()) {
     for (auto disk : disks.results().getDisks()) {
       if (disk.getApple()) {
-        mac = disk.getName().cStr();
+        macs.push_back(disk.getName().cStr());
       }
     }
   }
@@ -24223,7 +24239,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     auto place = co_await describeRequest.send();
     auto unique = place.ok() ? std::string(place.results().getDescription().getUniqueGuid().cStr())
                              : std::string();
-    if (place.ok() && !mac.empty() && (place.results().getDescription().getDisk() == mac)) {
+    if (place.ok() && std::ranges::contains(
+                          macs, std::string(place.results().getDescription().getDisk().cStr()))) {
       continue;
     }
     if (first.empty() && (!scratch || (unique != *scratch)) && (!replica || (unique != *replica)) &&
@@ -25003,6 +25020,10 @@ static std::string systemSeal() {
   }
 }
 
+// How many of the names volumes are given, volume/0 and on, are asked after to find one by what it
+// holds. Each partition of each disk takes one, and a partition formatted again takes another.
+constexpr unsigned kVolumesLookedAt = 64;
+
 // Walks the volume the build made and reads a file from it.
 //
 // Everything here is a capability rather than a path: mounting yields a directory and a directory
@@ -25014,7 +25035,6 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   // which follows the order this machine's transports report devices and differs between machines.
   // The seal the boot archive records is what the namespace chooses it by.
   auto wanted = systemSeal();
-  constexpr unsigned kVolumesLookedAt = 8;
 
   std::string source;
   for (unsigned index = 0; index < kVolumesLookedAt; ++index) {
@@ -28597,7 +28617,6 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           int &failures) {
   const auto &identifier = testDataIdentifier;
-  constexpr unsigned kVolumesLookedAt = 8;
   constexpr const char *kKept = "before-the-writing";
 
   std::string source;
@@ -30031,7 +30050,6 @@ static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
                                           const char *keep, int &failures) {
   const auto &identifier = testDataIdentifier;
-  constexpr unsigned kVolumesLookedAt = 8;
 
   std::string source;
   for (unsigned index = 0; index < kVolumesLookedAt; ++index) {
@@ -35872,6 +35890,165 @@ static int useMacDisk() {
   return failures;
 }
 
+// What the SSD of the stand-in for a Mac says it is (tools/macmodel/storage.cpp), and no Mac's
+// does.
+constexpr std::string_view kModeledMacSsd = "APPLE SSD MODEL";
+
+// Writes back what it reads at each end of each partition of the modeled SSD, and of its tables,
+// through the disk itself and so past the partition layer: its driver takes only what is
+// DesktopOS's. A Mac's own SSD is left alone. `present` is set if the machine has the modeled one.
+static desktop::base::Task macSsdCaller(desktop::base::Executor &executor,
+                                        desktop::rpc::VolumeRegistry::Client &volumes,
+                                        desktop::rpc::DeviceRegistry::Client &devices,
+                                        bool &present, int &failures) {
+  auto fail = [&](const char *what, desktop::SystemCallError status) {
+    desktop::base::logError("A Mac's SSD: %s: %ld.", what, static_cast<long>(status));
+    ++failures;
+    executor.stop();
+  };
+
+  std::string mac;
+  uint64_t last = 0;
+  auto disks = co_await volumes.disksRequest().send();
+  if (!disks.ok()) {
+    fail("listing disks failed", disks.status());
+    co_return;
+  }
+  for (auto disk : disks.results().getDisks()) {
+    if (std::string_view(disk.getModel().cStr()) == kModeledMacSsd) {
+      mac = disk.getName().cStr();
+      last = disk.getBlockCount() - 1;
+    }
+  }
+  if (mac.empty()) {
+    debugf("  no such disk, so nothing is checked.\n");
+    executor.stop();
+    co_return;
+  }
+  present = true;
+
+  // The first and last block of each partition, and whether they are to be written.
+  std::vector<std::pair<uint64_t, bool>> places{{0, false}, {1, false}, {last, false}};
+  size_t ours = 0;
+  auto listed = co_await volumes.listRequest().send();
+  for (auto name : listed.results().getVolumes()) {
+    auto request = volumes.describeRequest();
+    request.setName(name);
+    auto described = co_await request.send();
+    if (!described.ok() || (described.results().getDescription().getDisk() != mac)) {
+      continue;
+    }
+    auto place = described.results().getDescription();
+    std::string_view type = place.getTypeGuid().cStr();
+    auto written = (type == desktop::kSystemPartitionType) ||
+                   (type == desktop::kVolumePartitionType) || (type == desktop::kEfiPartitionType);
+    ours += written;
+    places.emplace_back(place.getFirstBlock(), written);
+    places.emplace_back(place.getFirstBlock() + place.getBlockCount() - 1, written);
+  }
+  if (!ours) {
+    fail("it has no partition of DesktopOS's", desktop::SystemCallError::kNotFound);
+    co_return;
+  }
+
+  auto open = devices.openRequest();
+  open.setName(mac.c_str());
+  auto opened = co_await open.send();
+  if (!opened.ok()) {
+    fail("opening it failed", opened.status());
+    co_return;
+  }
+  desktop::base::rpc::Client transport(executor, opened.handles.device.take(),
+                                       desktop::rpc::Block::kInterfaceId);
+  desktop::rpc::Block::Client disk(transport);
+  transport.start();
+  LentBuffer buffer;
+  if (!co_await borrowBuffer(disk, 0x1000, buffer)) {
+    fail("it lent no memory", desktop::SystemCallError::kUnexpected);
+    co_return;
+  }
+
+  for (auto [block, written] : places) {
+    if (!co_await readBlocks(disk, block, 1, buffer)) {
+      desktop::base::logError("A Mac's SSD: block %llu was not read.",
+                              static_cast<unsigned long long>(block));
+      ++failures;
+      continue;
+    }
+    auto write = disk.writeRequest();
+    write.setBuffer(buffer.id);
+    write.setBlock(block);
+    write.setCount(1);
+    auto status = (co_await write.send()).status();
+    if (status !=
+        (written ? desktop::SystemCallError::kSuccess : desktop::SystemCallError::kAccessDenied)) {
+      desktop::base::logError("A Mac's SSD: writing block %llu gave %ld.",
+                              static_cast<unsigned long long>(block), static_cast<long>(status));
+      ++failures;
+    }
+  }
+  if (auto flushed = co_await disk.flushRequest().send(); !flushed.ok()) {
+    fail("flushing it failed", flushed.status());
+  }
+  transport.stop();
+  executor.stop();
+}
+
+// The SSD of a Mac, which the stand-in for one has laid out as the laptop's is
+// (tools/macmodel/README.md): what its driver lets be written, and an install, into the system slot
+// that is not running, which only its type tells, and the EFI system partition the slots are
+// beside.
+static int useMacSsd() {
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel devicesChannel;
+  desktop::base::Executor executor;
+  if (!executor.valid() ||
+      (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess) ||
+      (openService("devices", devicesChannel) != desktop::SystemCallError::kSuccess)) {
+    return 1;
+  }
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
+                                              desktop::rpc::VolumeRegistry::kInterfaceId);
+  desktop::base::rpc::Client devicesTransport(executor, std::move(devicesChannel),
+                                              desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
+  desktop::rpc::DeviceRegistry::Client devices(devicesTransport);
+  volumesTransport.start();
+  devicesTransport.start();
+
+  int failures = 0;
+  bool present = false;
+  executor.spawn(macSsdCaller(executor, volumes, devices, present, failures));
+  executor.run();
+  volumesTransport.close();
+  devicesTransport.close();
+  if (!present || failures) {
+    return failures;
+  }
+
+  constexpr const char *kProgram = "/Desktop/Tools/sysinstall";
+  constexpr const char *kFirstStage = "/Volumes/EFI/m1n1/boot.bin";
+  auto contentsOf = [](const char *path) {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  auto before = contentsOf(kFirstStage);
+  long code = 0;
+  auto installed = runToybox({kProgram}, code, failures);
+  logOutput("sysinstall", installed);
+  std::error_code error;
+  if ((code != 0) || !std::filesystem::exists("/Volumes/EFI/EFI/BOOT/BOOTAA64.EFI", error) ||
+      !std::filesystem::exists("/Volumes/EFI/EFI/BOOT/Tries", error)) {
+    desktop::base::logError("A Mac's SSD: the running build was not installed on it.");
+    ++failures;
+  }
+  if (before.empty() || (contentsOf(kFirstStage) != before)) {
+    desktop::base::logError("A Mac's SSD: the install changed what the first stage starts.");
+    ++failures;
+  }
+  return failures;
+}
+
 // The partition command on the disk tools/run.py attaches beside Format.disk, known by its length,
 // which has an ext2 superblock's magic number and no partition table. It is given a table, which
 // that has to be forced for, and partitions, which are formatted, renamed, lengthened and deleted,
@@ -38677,6 +38854,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useMacDisk", useMacDisk)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMacSsd", useMacSsd)) {
     return result;
   }
 

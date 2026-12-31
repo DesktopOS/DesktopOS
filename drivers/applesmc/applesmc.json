@@ -1,0 +1,7 @@
+{
+  "program": "AppleSmc",
+  "services": ["driver.applesmc"],
+  "devices": ["dt:apple,smc"],
+  "class": "firmware",
+  "dma": 0
+}

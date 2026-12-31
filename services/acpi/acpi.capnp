@@ -8,7 +8,8 @@ using Gpio = import "/gpio.capnp";
 #
 # Reached like any bound device: the ACPI service registers under the class `firmware`, so callers
 # open `firmware/0` through the DeviceRegistry rather than opening the service by name, which
-# belongs to the Device Manager, where it implements DriverProvider.
+# belongs to the Device Manager, where it implements DriverProvider. A Mac has no ACPI, and its SMC's
+# driver has the class there, implementing what it can (drivers/README.md#a-macs-smc).
 #
 # Every call runs the interpreter, which executes firmware-written AML. That happens on a service
 # thread, not the executor, since a control method may sleep or wait on an Embedded Controller. See
@@ -23,15 +24,14 @@ interface Acpi {
   # yet.
   evaluate @0 (path :Text) -> (result :Value);
 
-  # Turns the machine off through \_S5. Never replies, since the caller is gone before a reply could
-  # be written.
+  # Turns the machine off through \_S5. Replies only if the machine is still on, with an error.
   #
   # This is the only way to power off: S5 requires \_S5_ from the DSDT, which needs the interpreter,
   # so the kernel cannot. The kernel keeps only reset.
-  powerOff @1 () -> () $Rpc.oneWay;
+  powerOff @1 () -> ();
 
-  # Restarts the machine through the FADT's reset register. Never replies, for the same reason.
-  reset @2 () -> () $Rpc.oneWay;
+  # Restarts the machine through the FADT's reset register. Replies as powerOff does.
+  reset @2 () -> ();
 
   # The next event after `seen`, the count the caller has already been told.
   #

@@ -133,12 +133,22 @@ if ps2_drivers
   )
 endif
 
-# The drivers of an Apple laptop's keyboard and touchpad: its pin controllers, its SPI controllers and
-# the device behind one of them. The Devicetree service publishes the first two. See
-# drivers/i2c.md#spi.
+# The drivers of an Apple laptop: its SSD and its SMC, which are coprocessors (drivers/README.md), and
+# its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
+# (drivers/i2c.md#spi).
 if arch == 'aarch64'
   program_sources += {
     'AppleGpio': files('applegpio/applegpio.cpp'),
+    'AppleNvme': files(
+      '../services/volumes/guidtable.cpp',
+      'applenvme/applenvme.cpp',
+      'applenvme/guard.cpp',
+      'block/buffers.cpp',
+      'nvme/controller.cpp',
+      'rtkit/coprocessor.cpp',
+      'rtkit/protocol.cpp',
+    ),
+    'AppleSmc': files('applesmc/applesmc.cpp', 'rtkit/coprocessor.cpp', 'rtkit/protocol.cpp'),
     'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp'),
     'AppleSpiHid': files(
       'applespihid/applespihid.cpp',
@@ -150,6 +160,8 @@ if arch == 'aarch64'
   }
   program_schemas += {
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
+    'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
+    'AppleSmc': ['device', 'devicetree', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleSpi': ['device', 'devicetree', 'spi', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleSpiHid': [
       'device',
@@ -164,9 +176,11 @@ if arch == 'aarch64'
       'logger',
     ],
   }
-  service_programs += ['AppleGpio', 'AppleSpi', 'AppleSpiHid']
+  service_programs += ['AppleGpio', 'AppleNvme', 'AppleSmc', 'AppleSpi', 'AppleSpiHid']
   package_manifests += files(
     'applegpio/applegpio.json',
+    'applenvme/applenvme.json',
+    'applesmc/applesmc.json',
     'applespi/applespi.json',
     'applespihid/applespihid.json',
   )
@@ -499,6 +513,28 @@ apple_spi_hid_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple HID over SPI', apple_spi_hid_test)
+
+# What Apple's coprocessors say over their mailboxes, and what they are answered.
+rtkit_test = executable(
+  'rtkit-test',
+  files('rtkit/protocol_test.cpp', 'rtkit/protocol.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple coprocessor protocol', rtkit_test)
+
+# Which blocks of a Mac's SSD its driver lets be written.
+write_guard_test = executable(
+  'write-guard-test',
+  files('applenvme/guard_test.cpp', 'applenvme/guard.cpp', '../services/volumes/guidtable.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('writes to a Mac disk', write_guard_test)
 
 # Configuration descriptors and which configuration Xhci selects, against descriptors devices sent.
 xhci_configuration_test = executable(
