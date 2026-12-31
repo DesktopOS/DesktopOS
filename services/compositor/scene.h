@@ -232,6 +232,12 @@ public:
   // either way.
   void setSmoothResampling(bool smooth);
 
+  // Shows what is beneath a translucent window through smoked glass (drawing::smokedGlass), or
+  // without effects, draws `plain`, an 0xAARRGGBB color, beneath it instead; or without `plain`,
+  // as at first, does neither. For a window without chrome whose buffer covers it evenly, as one of
+  // the desktop's own surfaces is.
+  void setBackdrop(uint32_t window, std::optional<uint32_t> plain);
+
   // Marks a screen rectangle for redraw. `damageWindow` takes a rectangle in a window's buffer
   // pixels, as a client's commit carries, and clips it to that window.
   void damage(const Rectangle &what);
@@ -445,6 +451,13 @@ private:
     // Surfaces embedded in it, drawn beneath its buffer in this order.
     std::vector<Embedded> embedded;
 
+    // See setBackdrop(). `glass` is what is seen beneath `glassArea`, the part of the window on the
+    // output, kept until something beneath it there changes, which empties it: its own frames show
+    // the same glass.
+    std::optional<uint32_t> backdrop;
+    sk_sp<SkImage> glass;
+    Rectangle glassArea;
+
     // Whether it hides everything beneath its frame: fully faded in and drawn from opaque pixels.
     bool opaque() const { return opacity.value == 1 && !buffer.translucent; }
 
@@ -476,6 +489,9 @@ private:
   };
 
   Window *find(uint32_t window);
+  size_t indexOf(const Window &window) const {
+    return static_cast<size_t>(&window - windows_.data());
+  }
   void appear(Window &window);
 
   // The live window `surface` is embedded in and the surface, or nulls, as for one gone.
@@ -502,17 +518,34 @@ private:
   // A missing stationary selector draws the whole stack. Workspace and global passes select
   // their respective surfaces; only the workspace pass fills the uncovered background. A still
   // selects the live windows it shows.
+  // Only the windows below the one at `end` are drawn.
+  static constexpr size_t kAll = SIZE_MAX;
   void drawWindows(SkCanvas &canvas, const Rectangle &what,
                    std::optional<bool> stationary = std::nullopt, bool background = true,
-                   const Still *still = nullptr);
-  void drawScene(SkCanvas &canvas, const Rectangle &what);
+                   const Still *still = nullptr, size_t end = kAll);
+  void drawScene(SkCanvas &canvas, const Rectangle &what, size_t end = kAll);
+  void drawBackdrop(SkCanvas &canvas, size_t index, const Rectangle &part);
+  void drawGlint(SkCanvas &canvas, const Window &window, const Rectangle &part);
+  // What is seen beneath a window with a backdrop, or null where none can be made.
+  sk_sp<SkImage> glassOf(size_t index, SkCanvas &canvas);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   // The wallpaper, and the desktop color where it does not reach.
   void drawBackground(SkCanvas &canvas, const SkRegion &where);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   // The window's buffer over its embedded surfaces, into `part` of its content.
   void drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part);
-  void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what, bool shadow);
+  void drawWindow(SkCanvas &canvas, size_t index, const Rectangle &what, bool shadow);
+
+  // Marks `what` for redraw where the change is to the window at `index` or to what is drawn with
+  // it, so that glass over it shows the change and glass beneath does not look again; or for
+  // mark(), where it is to what is drawn over every window.
+  void damageAt(size_t index, const Rectangle &what);
+  void mark(const Rectangle &what);
+  // Has the glass at `index`, if there is any over `what`, look at what is beneath it again.
+  void lookAgain(size_t index, const Rectangle &what);
+  void dropGlass();
+  // `what`, or with it all of a workspace out of its place that it lies in.
+  Rectangle expanded(const Rectangle &what) const;
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
   void drawHint(SkCanvas &canvas, const Rectangle &what);
   void advanceHint(uint64_t now);
@@ -602,8 +635,10 @@ private:
   bool cursorShown_ = false;
   bool cursorOnDisplay_ = false;
 
-  // While paintStill draws, which draws in ordinary range whatever the output's.
+  // While paintStill draws, which draws in ordinary range whatever the output's, and whether what
+  // it draws is over nothing.
   bool paintingStill_ = false;
+  bool paintingAlone_ = false;
   bool smoothResampling_ = false;
   bool effects_ = false;
   sk_sp<SkMaskFilter> contactShadow_;

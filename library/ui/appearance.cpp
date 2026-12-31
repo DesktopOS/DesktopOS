@@ -147,6 +147,7 @@ Colors schemeColors(const Value &scheme) {
   color(scheme, "hud.selectionText", c.hud.selectionText);
   percent(scheme, "hud.opacity", c.hud.opacity);
   percent(scheme, "hud.popupOpacity", c.hud.popupOpacity);
+  percent(scheme, "hud.glassOpacity", c.hud.glassOpacity);
   percent(scheme, "hud.panelOpacity", c.hud.panelOpacity);
   c = accented(c);
   color(scheme, "selection", c.selection);
@@ -192,7 +193,15 @@ Colors hudColors(const Colors &colors, HudSurface surface) {
                                           : surface == HudSurface::Popup ? hud.popupOpacity
                                                                          : hud.panelOpacity,
                                           100);
-  made.faceOpacity = static_cast<uint8_t>((opacity * 255 + 50) / 100);
+  auto face = opacity;
+  made.backdrop.reset();
+  if (surface != HudSurface::Panel && opacity < 100 && hud.glassOpacity < 100) {
+    face = std::min(opacity, hud.glassOpacity);
+    // What the face lets through, the plain color covers enough of to leave what `opacity` does.
+    auto plain = 255 - ((100 - opacity) * 255 + (100 - face) / 2) / (100 - face);
+    made.backdrop = plain << 24 | hud.background;
+  }
+  made.faceOpacity = static_cast<uint8_t>((face * 255 + 50) / 100);
   made.flat = true;
   made.fieldRule.reset();
   made.outline = surface != HudSurface::Bar;

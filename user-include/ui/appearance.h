@@ -60,6 +60,11 @@ struct Colors {
   // buffers.
   uint8_t faceOpacity = 0xff;
 
+  // What window::Window::setBackdrop is given for a window in this palette, whose face then lets
+  // more through than its opacity alone would: with the plain color beneath it, the face is as
+  // opaque as the scheme makes one with nothing blurred behind it.
+  std::optional<uint32_t> backdrop;
+
   // Whether controls are flat plates rather than bevels: true only in a palette hudColors() makes,
   // whose dark surface a bevel drawn in its colors would not show.
   bool flat = false;
@@ -76,6 +81,7 @@ struct Colors {
     uint32_t background = 0x00181e2a; // from the accent
     uint32_t opacity = 88;            // percent, the bar's
     uint32_t popupOpacity = 95;       // percent, the launcher's, menus' and notifications'
+    uint32_t glassOpacity = 75;       // percent, the bar's and those' over glass; 100 for none
     uint32_t panelOpacity = 75;       // percent, a HUD panel's within a window, as over a film
     uint32_t field = 0x00272e3b;      // from the accent
     uint32_t text = 0x00eef1f5;

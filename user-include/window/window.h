@@ -738,6 +738,11 @@ public:
   // opens beside it. Empty for none, as at first. Call it when that changes. False on refusal. See
   // services/windows.md, Inserted text.
   base::Async<bool> setCaret(const Rectangle &caret);
+  // Shows what is beneath a translucent window (setTranslucent) through smoked glass, blurred and
+  // darkened. `plain`, 0xAARRGGBB and not premultiplied, is drawn beneath the window instead where
+  // the compositor draws no effects. Null for neither, as at first. False on refusal. See
+  // services/windows.md, Translucent windows.
+  base::Async<bool> setBackdrop(std::optional<uint32_t> plain);
   // Sets the cursor over this window's content to a picture instead: `width` by `height`
   // premultiplied pixels (0xAARRGGBB), rows packed, the hotspot in its own pixels, and `scale` how
   // many of its pixels make a logical unit, in 120ths, as a frame's. The compositor resamples it to

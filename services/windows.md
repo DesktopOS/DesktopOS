@@ -286,6 +286,24 @@ current opacity before fading out. A window without a visible buffer leaves imme
 The retained image is removed when the fade completes, effects are disabled, or Scene is
 reattached. A live window's buffers are released by the usual rules.
 
+#### Smoked glass
+
+Beneath a window that asked for it ([translucent windows](#translucent-windows)), Scene draws what
+is below as [`drawing::smokedGlass`](../user-include/drawing/glass.h) makes it: blurred by a
+Gaussian of 10 logical units, a little more colorful, and darkened on a curve that keeps dark tones
+and brings white down to 52 percent, so light text on the window stays readable over anything. The
+panel's lies over the wallpaper; the launcher's, menus' and notifications' over windows. The top row
+of a surface other than the panel adds the light behind it to its outline, as an edge of glass
+catches it.
+
+The blur is drawn on copies halved until it needs only a few pixels, once: Scene keeps the result
+with the window and draws it again as it is while the window's own content, the cursor and hints
+change. Anything drawn below the window where it lies has it made again, and all of the window
+redrawn, since the blur spreads a change over it. It takes in only what is directly behind the
+window, as if that were mirrored past the window's edges, so nothing changing beside the window
+does either. A still of a window alone, such as a screenshot of one, has the plain color, since
+nothing is behind it.
+
 #### Workspace transitions
 
 Showing another workspace slides its content horizontally over 180 ms with cubic ease-out.
@@ -596,12 +614,18 @@ which a translucent window would show. Blending works on both backends: on the C
 image, on the GPU from a shared image whose stored alpha is sampled instead of forced to one. The
 scene's host tests check the blend and a change showing through. A buffer drawn on the GPU and
 attached as `argb8888` is blended the same way ([buffers drawn on a GPU](#buffers-drawn-on-a-gpu)).
-The client library's `Window::setTranslucent`
-chooses the format for later acquisitions, and a [window host](../library/ui/README.md#window-host)
-whose palette has a translucent face (`Colors::faceOpacity`) sets it. The desktop panel and HUD
-surfaces use it for their dark, see-through look; blurring what is behind them is not done. A
-window translucent only where it leaves holes for its [embedded surfaces](#embedded-surfaces)
-says so, and hides what is below it everywhere else.
+The client library's `Window::setTranslucent` chooses the format for later acquisitions, and a
+[window host](../library/ui/README.md#window-host) whose palette has a translucent face
+(`Colors::faceOpacity`) sets it. The desktop panel and HUD surfaces use it for their dark,
+see-through look. A window translucent only where it leaves holes for its [embedded
+surfaces](#embedded-surfaces) says so, and hides what is below it everywhere else.
+
+A translucent window can ask with `Window.setBackdrop` to show what is beneath it through
+[smoked glass](#smoked-glass) instead. It names a plain color that is drawn beneath it wherever the
+compositor draws no effects, so one face serves both: over glass it can be more transparent than
+text could be read on without. The window library's `Window::setBackdrop` makes the call, and a
+window host makes it for a palette with a `Colors::backdrop`, which `ui::hudColors` gives the
+desktop's own surfaces.
 
 ### Window colors
 
@@ -3012,20 +3036,20 @@ does next.
 
 The compositor's rules have host tests: `compositing` (the Scene), `window placement`, `floating
 windows`, `workspaces`, `window frames`, `input routing` (the Seat), `idle blanking`, `media key
-routing`, `touchpad gestures`, `workspace swipes`, `GPU pass pacing`, `display cursor`,
-`brightness`, `window shortcuts` and `screenshot selection`, run with `meson test -C build/aarch64
-<name> --print-errorlogs`. The Scene's tests compare scaled partial composition, with padded
-strides, against full redraws, and incremental effect damage against full redraws at scales 120, 180
-and 240: screen-edge shadows, window fades, closure during an entrance, interrupted hint and focus
-motion, pending and visible nested dialogs, attention pulses, drop confirmations, CPU fallback,
-workspace slides (fixed global surfaces and cursor, live destination commits, independent outgoing
-images, retargeting both ways, cleanup) and swipes, closing fades (retained buffer lifetime,
-identifier reuse, order around surviving windows) and layout motion (unstretched buffers,
-retargeting, landing without ease or effects, decorated tiles). These draw on raster canvases. The
-suite's [Graphite test](../apps/testsuite/graphite.cpp) compares the shadow filters, blended caption
-backgrounds, workspace snapshots and interrupted slides on Vulkan with CPU drawing wherever a Vulkan
-device is available, including image lifetime after the Scene, the caption cache and the capture
-surfaces are destroyed.
+routing`, `touchpad gestures`, `workspace swipes`, `GPU pass pacing`, `display cursor`, `smoked
+glass`, `brightness`, `window shortcuts` and `screenshot selection`, run with `meson test -C
+build/aarch64 <name> --print-errorlogs`. The Scene's tests compare scaled partial composition, with
+padded strides, against full redraws, and incremental effect damage against full redraws at scales
+120, 180 and 240: screen-edge shadows, window fades, closure during an entrance, interrupted hint
+and focus motion, pending and visible nested dialogs, attention pulses, drop confirmations, CPU
+fallback, workspace slides (fixed global surfaces and cursor, live destination commits, independent
+outgoing images, retargeting both ways, cleanup) and swipes, glass (over glass, moved, and over what
+changes), closing fades (retained buffer lifetime, identifier reuse, order around surviving windows)
+and layout motion (unstretched buffers, retargeting, landing without ease or effects, decorated
+tiles). These draw on raster canvases. The suite's [Graphite test](../apps/testsuite/graphite.cpp)
+compares the shadow filters, smoked glass, blended caption backgrounds, workspace snapshots and
+interrupted slides on Vulkan with CPU drawing wherever a Vulkan device is available, including image
+lifetime after the Scene, the caption cache and the capture surfaces are destroyed.
 
 On the target, the suite runs the window service against controlled presentation completion
 to check pending commits, protected releases, repeated configuration changes and shutdown,

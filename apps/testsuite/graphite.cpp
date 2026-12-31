@@ -229,6 +229,83 @@ int popupFade(drawing::VulkanContext &context, skgpu::graphite::Recorder &record
   return 0;
 }
 
+// Smoked glass over patterned content, made on the GPU and on the CPU: its blur and the filter that
+// darkens it, and its picture drawn again over another output image.
+int glassBeneath(drawing::VulkanContext &context, skgpu::graphite::Recorder &recorder) {
+  constexpr int kTolerance = 4;
+  auto info = SkImageInfo::Make(kSize, kSize, kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+  std::vector<uint32_t> cpu(kSize * kSize), gpu(kSize * kSize);
+  auto raster = SkSurfaces::WrapPixels(info, cpu.data(), kSize * sizeof(uint32_t));
+  auto prepare = [&](SkCanvas &canvas, compositor::Scene &scene) {
+    auto lower = canvas.makeSurface(info);
+    auto clear = canvas.makeSurface(info.makeWH(120, 90));
+    if (!lower || !clear) {
+      return false;
+    }
+    lower->getCanvas()->clear(SK_ColorWHITE);
+    SkPaint paint;
+    for (int y = 0; y < kSize; y += 8) {
+      paint.setColor(y < kSize / 2 ? SK_ColorBLACK : SK_ColorBLUE);
+      lower->getCanvas()->drawRect(SkRect::MakeXYWH(kSize / 3, y, kSize, 4), paint);
+    }
+    clear->getCanvas()->clear(SK_ColorTRANSPARENT);
+    scene.attach({kSize, kSize, 120});
+    scene.place(1, {0, 0, kSize, kSize}, {0, 0, kSize, kSize});
+    scene.show(1, {lower->makeImageSnapshot(), 120});
+    scene.setEffects(true);
+    scene.place(2, {30, 60, 120, 90}, {30, 60, 120, 90}, compositor::Scene::Surface::kPanel);
+    scene.setBackdrop(2, 0);
+    scene.show(2, {clear->makeImageSnapshot(), 120, {}, true});
+    scene.advance(1'000'000);
+    scene.advance(2'000'000);
+    return true;
+  };
+  sk_sp<SkSurface> outputs[2];
+  for (auto &output : outputs) {
+    output = SkSurfaces::RenderTarget(&recorder, info);
+    if (!output) {
+      return 1;
+    }
+  }
+  compositor::Scene reference, scene;
+  if (!prepare(*raster->getCanvas(), reference) || !prepare(*outputs[0]->getCanvas(), scene)) {
+    return 1;
+  }
+  (void)reference.composite(*raster->getCanvas());
+  auto pixels = SkPixmap(info, gpu.data(), kSize * sizeof(uint32_t));
+  for (auto &output : outputs) {
+    timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    scene.damage(compositor::Rectangle{160, 0, 10, 10});
+    if (&output != outputs) {
+      scene.damageWindow(2, {0, 0, kSize, kSize});
+      outputs[0]->draw(output->getCanvas(), 0, 0);
+    }
+    (void)scene.composite(*output->getCanvas());
+    if (!context.readPixels(recorder, *output, pixels)) {
+      base::logError("Graphite: reading smoked glass failed.");
+      return 1;
+    }
+    base::logInfo("Graphite: smoked glass was drawn and read back in %llu us.",
+                  static_cast<unsigned long long>(microsecondsSince(start)));
+    for (int y = 0; y < kSize; ++y) {
+      for (int x = 0; x < kSize; ++x) {
+        auto index = y * kSize + x;
+        for (int shift = 0; shift < 32; shift += 8) {
+          if (std::abs(static_cast<int>((cpu[index] >> shift) & 0xff) -
+                       static_cast<int>((gpu[index] >> shift) & 0xff)) > kTolerance) {
+            base::logError("Graphite: smoked glass at %d,%d is %08x; CPU is %08x.", x, y,
+                           gpu[index], cpu[index]);
+            return 1;
+          }
+        }
+      }
+    }
+  }
+  base::logInfo("Graphite: smoked glass matches CPU drawing.");
+  return 0;
+}
+
 // Pictures in PQ and HLG, drawn by the scene through their tone map as an HDR window's buffer is:
 // grays up the picture's height from black to the peak, less one component toward each side.
 int toneMapped(drawing::VulkanContext &context, skgpu::graphite::Recorder &recorder) {
@@ -516,6 +593,7 @@ int testGraphite(bool accelerated) {
     return failures + 1;
   }
   return failures + popupFade(*compositorContext, *compositorRecorder) +
+         glassBeneath(*compositorContext, *compositorRecorder) +
          toneMapped(*compositorContext, *compositorRecorder);
 }
 

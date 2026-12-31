@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <drawing/glass.h>
 #include <drawing/raster.h>
 #include <fcntl.h>
 #include <filesystem/name.h>
@@ -2257,6 +2258,33 @@ void appearance() {
       std::fprintf(stderr, "%s: ", name.c_str());
     }
     check(readable, "a shipped scheme's text contrasts with what it is drawn on");
+
+    // What the desktop's own surfaces draw over glass, with the brightest behind it there can be,
+    // and over a plain backdrop with white behind that.
+    for (auto surface : {ui::HudSurface::Bar, ui::HudSurface::Popup}) {
+      auto hud = ui::hudColors(c, surface);
+      auto over = [](uint32_t color, double alpha, uint32_t below) {
+        uint32_t made = 0;
+        for (int shift : {0, 8, 16}) {
+          made |= static_cast<uint32_t>(std::lround((color >> shift & 0xff) * alpha +
+                                                    (below >> shift & 0xff) * (1 - alpha)))
+                  << shift;
+        }
+        return made;
+      };
+      auto brightest = static_cast<uint32_t>(std::lround(255 * drawing::kGlassBrightest));
+      auto glass = over(hud.face, hud.faceOpacity / 255.0, brightest * 0x010101);
+      check(contrast(hud.text, glass) >= 7 && contrast(hud.secondaryText, glass) >= 4.5,
+            "a shipped scheme's text is readable over glass");
+      if (hud.backdrop) {
+        auto plain = over(hud.face, hud.faceOpacity / 255.0,
+                          over(*hud.backdrop, (*hud.backdrop >> 24) / 255.0, 0xffffff));
+        auto opacity = surface == ui::HudSurface::Bar ? c.hud.opacity : c.hud.popupOpacity;
+        auto wanted = over(hud.face, opacity / 100.0, 0xffffff);
+        check(std::abs(int(plain & 0xff) - int(wanted & 0xff)) <= 2,
+              "a plain backdrop leaves a surface as opaque as its scheme makes it");
+      }
+    }
     check(contrast(c.grayText, c.face) >= contrast(ui::Colors{}.grayText, ui::Colors{}.face) - 0.1,
           "a shipped scheme's disabled text is as legible as Standard's");
   }
@@ -2311,8 +2339,14 @@ void hudOutline() {
   ui::Colors scheme;
   auto bar = ui::hudColors(scheme, ui::HudSurface::Bar);
   auto popup = ui::hudColors(scheme, ui::HudSurface::Popup);
-  check(popup.faceOpacity > bar.faceOpacity && popup.latched == scheme.hud.rule,
+  check(popup.backdrop && bar.backdrop && *popup.backdrop > *bar.backdrop &&
+            popup.latched == scheme.hud.rule,
         "a popup's HUD face is denser than the bar's, and its rules are the HUD's");
+  scheme.hud.glassOpacity = 100;
+  auto opaque = ui::hudColors(scheme, ui::HudSurface::Popup);
+  check(!opaque.backdrop && opaque.faceOpacity == (scheme.hud.popupOpacity * 255 + 50) / 100,
+        "without glass a popup's face is as opaque as the scheme says");
+  scheme.hud.glassOpacity = ui::Colors{}.hud.glassOpacity;
   for (uint32_t scale : {120u, 240u}) {
     constexpr uint32_t width = 60, height = 40;
     auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);

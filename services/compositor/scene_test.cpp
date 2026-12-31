@@ -706,6 +706,103 @@ void translucentWindows() {
         ((shown >> 8) & 0xff) > 0x60 && ((shown >> 16) & 0xff) < 0x20);
 }
 
+// Surfaces that ask for smoked glass see what is beneath them blurred and darkened, and see it
+// again when it changes, over the whole of the surface and nowhere else.
+void glassBackdrops() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr Rectangle everything{0, 0, 160, 120}, lower{40, 40, 80, 40}, upper{100, 60, 40, 40};
+  Picture incremental(160, 120, kNothing), reference(160, 120, kNothing);
+  Picture below(160, 120, 0x00ffffff);
+  // Clear, so what is seen where they are is only what is beneath them.
+  Picture first(80, 40, 0), second(40, 40, 0);
+  TestScene partial, complete;
+  partial.attach(incremental.asOutput(kUnitScale));
+  complete.attach(reference.asOutput(kUnitScale));
+  auto both = [&](auto action) {
+    action(partial);
+    action(complete);
+  };
+  auto compare = [&](const char *what) {
+    complete.setEffects(false);
+    complete.setEffects(true);
+    auto drawn = partial.composite();
+    (void)complete.composite();
+    check(what, incremental.pixels == reference.pixels);
+    return drawn;
+  };
+  auto brightness = [&](uint32_t x, uint32_t y) { return incremental.at(x, y) & 0xff; };
+  both([&](TestScene &scene) {
+    scene.setEffects(true);
+    scene.place(1, everything, everything);
+    scene.show(1, below.asBuffer(kUnitScale));
+    scene.place(2, lower, lower, Surface::kPanel);
+    scene.setBackdrop(2, 0x80000000);
+    scene.show(2, first.asTranslucent(kUnitScale));
+    scene.place(3, upper, upper, Surface::kPanel);
+    scene.setBackdrop(3, 0x80000000);
+    scene.show(3, second.asTranslucent(kUnitScale));
+    scene.advance(1'000'000);
+    scene.advance(1'200'000);
+  });
+  compare("glass is drawn the same in parts");
+  check("what is behind glass is darker", brightness(60, 60) > 0x78 && brightness(60, 60) < 0x90);
+  check("glass over glass is darker still", brightness(110, 70) < brightness(60, 60) - 0x10);
+  check("beside it nothing changes", incremental.at(39, 60) == 0xffffff);
+
+  // The surface's own drawing, and what is over it, leave the glass as it is.
+  first.put(5, 5, 0xffff0000);
+  both([](TestScene &scene) { scene.damageWindow(2, {5, 5, 1, 1}); });
+  checkValue("a commit of its own redraws only what changed", compare("and draws the same").size(),
+             1);
+  check("where it changed", incremental.at(45, 45) == kRed);
+
+  // Something beneath one of them does not disturb the other, but for what is over both.
+  below.fill({44, 44, 8, 8}, 0xff000000);
+  both([](TestScene &scene) { scene.damageWindow(1, {44, 44, 8, 8}); });
+  auto before = brightness(60, 50);
+  compare("a change beneath glass spreads over it");
+  check("past where it changed", brightness(60, 50) < before);
+
+  below.fill({0, 0, 160, 20}, 0xff000000);
+  both([](TestScene &scene) { scene.damageWindow(1, {0, 0, 160, 20}); });
+  auto drawn = compare("a change beside it does not reach it");
+  check("nor redraw it", std::ranges::all_of(drawn, [&](const Rectangle &area) {
+          return area.meet(lower).empty() && area.meet(upper).empty();
+        }));
+
+  // Moved, it sees what is behind its new place.
+  both([](TestScene &scene) {
+    scene.place(3, {0, 0, 40, 40}, {0, 0, 40, 40}, Surface::kPanel);
+    scene.advance(2'000'000);
+    scene.advance(2'200'000);
+  });
+  compare("moved glass sees what is behind it there");
+  check("from the first", brightness(20, 5) < 0x60);
+
+  both([](TestScene &scene) { scene.setBackdrop(3, std::nullopt); });
+  compare("without glass");
+  check("a clear surface shows what is beneath as it is", incremental.at(20, 30) == 0xffffff);
+
+  // Without effects a plain color takes its place.
+  partial.setEffects(false);
+  (void)partial.composite();
+  check("a plain color stands in for glass",
+        brightness(80, 70) > 0x7c && brightness(80, 70) < 0x82);
+
+  // A still of the surface alone has nothing behind it to see.
+  partial.setEffects(true);
+  auto surface =
+      SkSurfaces::Raster(SkImageInfo::Make(80, 40, kBGRA_8888_SkColorType, kPremul_SkAlphaType));
+  surface->getCanvas()->translate(-40, -40);
+  partial.paintStill(*surface->getCanvas(), lower, {{2}, true});
+  SkBitmap still;
+  still.allocPixels(surface->imageInfo());
+  surface->readPixels(still, 0, 0);
+  check("as it does in a picture of the surface alone", still.getColor(40, 30) == 0x80000000);
+}
+
 // An overlay given another size stays as it is until its client draws that size, so nothing is
 // drawn where it grew meanwhile and it grows, shrinks and moves in one step, with and without a
 // shadow.
@@ -1887,6 +1984,7 @@ int main() {
   layoutMoves();
   workspaceSlides();
   workspaceSwipes();
+  glassBackdrops();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

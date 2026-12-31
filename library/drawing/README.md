@@ -135,11 +135,17 @@ Fitting cannot make a pattern even that has no even answer: teeth 1 unit wide an
 pixels each at 167%. [Drawing an icon](../../icons/README.md#drawing-for-every-scale) says what to
 draw instead.
 
-## Status marks
+## Motion and glass
 
 [`drawing::Transition`](../../user-include/drawing/transition.h) is a value that eases to its target,
 going on from where it is when the target changes. The compositor's effects and backlight and the
 toolkit's animations move by it.
+
+[`drawing::smokedGlass`](../../user-include/drawing/glass.h) is an image as it looks through smoked
+glass, made on the canvas it is given, so on the GPU where that is one's. The compositor draws it
+beneath [the desktop's own surfaces](../../services/windows.md#smoked-glass).
+
+## Status marks
 
 [`drawing::drawStatus`](../../user-include/drawing/status.h) draws the mark of a window's or a bar
 item's [status](../../services/status.md), for the compositor's tabs and the bar alike.

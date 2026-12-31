@@ -881,6 +881,7 @@ public:
   // with that output's.
   void moveTo(Scene &scene) {
     scene_ = &scene;
+    scene_->setBackdrop(identifier_, backdrop_);
     if (const auto *buffer = find(showing_)) {
       scene_->show(identifier_, sceneBuffer(buffer->memory));
       scene_->damageWindow(identifier_, {0, 0, buffer->width, buffer->height});
@@ -1899,6 +1900,19 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled setBackdrop(SetBackdropContext context) override {
+    if (embedded_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto parameters = context.params();
+    backdrop_ = parameters.getGlass() ? std::optional(parameters.getPlain()) : std::nullopt;
+    scene_->setBackdrop(identifier_, backdrop_);
+    wake_();
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setCursorImage(SetCursorImageContext context) override {
     auto parameters = context.params();
     auto width = parameters.getWidth();
@@ -2805,6 +2819,7 @@ private:
   ShowPopup showPopup_;
   Hud hud_;
   Rectangle caret_;
+  std::optional<uint32_t> backdrop_;
   Targets targets_;
   Menu menu_;
   Fullscreen fullscreenRequest_;

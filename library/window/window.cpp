@@ -1072,6 +1072,16 @@ base::Async<bool> Window::setCaret(const Rectangle &caret) {
   co_return (co_await request.send()).ok();
 }
 
+base::Async<bool> Window::setBackdrop(std::optional<uint32_t> plain) {
+  if (!state_) {
+    co_return false;
+  }
+  auto request = state_->window.setBackdropRequest();
+  request.setGlass(plain.has_value());
+  request.setPlain(plain.value_or(0));
+  co_return (co_await request.send()).ok();
+}
+
 base::Async<bool> Window::reconfigured() {
   co_return co_await configure(configuration_.generation);
 }

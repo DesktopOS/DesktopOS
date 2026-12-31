@@ -13,6 +13,7 @@
 #include "include/core/SkSurface.h"
 #include <algorithm>
 #include <cmath>
+#include <drawing/glass.h>
 #include <drawing/pixels.h>
 
 namespace desktop::compositor {
@@ -37,6 +38,12 @@ constexpr SkColor kTrustedShade = 0x80000000;
 // Over the wallpaper where a workspace is pulled away from an edge with none beyond it, so the
 // workspace's own wallpaper has an edge there.
 constexpr SkColor kEdgeShade = 0x60000000;
+
+// How far the smoked glass beneath the desktop's own surfaces blurs, in logical units.
+constexpr float kGlassSigma = 10;
+
+// How much of the light behind the glass its top edge adds to the outline there.
+constexpr float kGlint = 0.6f;
 
 // What is outside the selection while one is drawn for a screenshot: light enough to see what to
 // select.
@@ -143,8 +150,15 @@ void Scene::setEffects(bool enabled) {
   }
   effects_ = enabled;
   prepareShadows();
+  dropGlass();
   finishTransitions();
   damage({0, 0, output_.width, output_.height});
+}
+
+void Scene::dropGlass() {
+  for (auto &window : windows_) {
+    window.glass.reset();
+  }
 }
 
 bool Scene::animating() const {
@@ -170,36 +184,37 @@ void Scene::advance(uint64_t now) {
       settleWorkspace();
     }
   }
-  for (auto &window : windows_) {
+  for (size_t index = 0; index < windows_.size(); ++index) {
+    auto &window = windows_[index];
     if (!window.shown()) {
       continue;
     }
     if (window.opacity.value != window.opacity.target) {
       window.opacity.sample(now);
-      damage(footprint(window));
+      damageAt(index, footprint(window));
     }
     // A window closing while it moves goes on moving as it fades.
     if (window.motion.start) {
-      damage(footprint(window));
+      damageAt(index, footprint(window));
       window.motion.sample(now);
       window.follow();
-      damage(footprint(window));
+      damageAt(index, footprint(window));
     }
     if (window.closing) {
       continue;
     }
     if (window.focus.start) {
       window.focus.sample(now);
-      damage(frame_.captionOf(window.frame));
+      damageAt(index, frame_.captionOf(window.frame));
     }
     window.dim.to(dimmed(window) ? 1 : 0, now, kDimDuration);
     if (window.dim.start) {
       window.dim.sample(now);
-      damage(window.frame);
+      damageAt(index, window.frame);
     }
     if (window.attention.start) {
       window.attention.sample(now);
-      damage(window.frame);
+      damageAt(index, window.frame);
     }
   }
   std::erase_if(windows_,
@@ -207,7 +222,7 @@ void Scene::advance(uint64_t now) {
   advanceHint(now);
   if (dropFade_.start) {
     dropFade_.sample(now);
-    damage(drop_);
+    mark(drop_);
     if (!dropFade_.start) {
       drop_ = {};
     }
@@ -222,11 +237,11 @@ bool Scene::dimmed(const Window &window) const {
 
 void Scene::advanceHint(uint64_t now) {
   if (hintMoving_) {
-    damage(hintDrawn_);
+    mark(hintDrawn_);
     auto t = drawing::eased(now, hintStart_, kHintDuration);
     hintDrawn_ = interpolate(hintFrom_, hint_, t);
     hintAlpha_ = hintFromAlpha_ + (1 - hintFromAlpha_) * t;
-    damage(hintDrawn_);
+    mark(hintDrawn_);
     if (t == 1) {
       hintMoving_ = false;
       hintStart_.reset();
@@ -305,6 +320,7 @@ void Scene::attach(const Output &output, drawing::Text *title, const drawing::Ic
   cursorShadow_ = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, kCursorShadowSigma);
   // A mode, scale or appearance change redraws at the granted geometry, without replaying an
   // entrance or interpolating hint rectangles from another coordinate space.
+  dropGlass();
   finishTransitions();
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
@@ -604,10 +620,40 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
 }
 
 void Scene::damage(const Rectangle &what) {
+  // Beneath everything, so all glass over it looks again.
+  mark(what);
+  for (size_t index = 0; effects_ && index < windows_.size(); ++index) {
+    lookAgain(index, what);
+  }
+}
+
+void Scene::damageAt(size_t index, const Rectangle &what) {
+  mark(what);
+  for (auto over = index + 1; effects_ && over < windows_.size(); ++over) {
+    lookAgain(over, what);
+  }
+}
+
+void Scene::lookAgain(size_t index, const Rectangle &what) {
+  auto &window = windows_[index];
+  // The blur spreads a change over all of the glass, though not past it, since glass sees only what
+  // is straight behind it. Glass over that glass looks again in its turn.
+  if (!window.glass || expanded(what).meet(window.where).empty()) {
+    return;
+  }
+  window.glass.reset();
+  if (window.shown()) {
+    damageAt(index, window.where);
+  }
+}
+
+Rectangle Scene::expanded(const Rectangle &what) const {
   // A workspace out of its place, and what is beside it, are not where the damage says.
-  auto moved = sliding() && !what.meet(workspaceArea_).empty();
-  auto within = (moved ? what.join(workspaceArea_) : what)
-                    .meet(Rectangle{0, 0, output_.width, output_.height});
+  return sliding() && !what.meet(workspaceArea_).empty() ? what.join(workspaceArea_) : what;
+}
+
+void Scene::mark(const Rectangle &what) {
+  auto within = expanded(what).meet(Rectangle{0, 0, output_.width, output_.height});
   if (within.empty()) {
     return;
   }
@@ -663,7 +709,8 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     }
     auto target = embeddedOn(*owner, embedded->area);
     auto changed = smoothResampling_ ? widened(what, buffer.width(), buffer.height()) : what;
-    damage(scaledOut(changed, buffer.width(), buffer.height(), target).meet(owner->where));
+    damageAt(indexOf(*owner),
+             scaledOut(changed, buffer.width(), buffer.height(), target).meet(owner->where));
     return;
   }
 
@@ -681,7 +728,8 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   // are found as draw() finds them, by mapping the edges and rounding outward, so no screen pixel
   // is left stale.
   if (buffer.image == nullptr || !existing->resampled()) {
-    damage(Rectangle{origin.x + what.x, origin.y + what.y, what.width, what.height});
+    damageAt(indexOf(*existing),
+             Rectangle{origin.x + what.x, origin.y + what.y, what.width, what.height});
     return;
   }
 
@@ -693,9 +741,10 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   // direction, so a changed buffer pixel also changes the screen pixels sampled up to one buffer
   // pixel beyond it.
   auto changed = smoothResampling_ ? widened(what, buffer.width(), buffer.height()) : what;
-  damage(scaledOut(changed, buffer.width(), buffer.height(),
-                   {origin.x, origin.y, existing->fittedWidth, existing->fittedHeight})
-             .meet(origin));
+  damageAt(indexOf(*existing),
+           scaledOut(changed, buffer.width(), buffer.height(),
+                     {origin.x, origin.y, existing->fittedWidth, existing->fittedHeight})
+               .meet(origin));
 }
 
 void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
@@ -908,17 +957,17 @@ Scene::Cursor::Cursor(drawing::Icon icon) : icon(std::move(icon)), shadow(this->
 }
 
 void Scene::setCursor(std::optional<Cursor> cursor) {
-  damage(this->cursor());
+  mark(this->cursor());
   arrow_ = std::move(cursor);
   picture_.reset();
-  damage(this->cursor());
+  mark(this->cursor());
 }
 
 void Scene::setCursor(std::shared_ptr<const Picture> picture) {
-  damage(cursor());
+  mark(cursor());
   arrow_.reset();
   picture_ = picture && picture->image && picture->scale ? std::move(picture) : nullptr;
-  damage(cursor());
+  mark(cursor());
 }
 
 void Scene::hint(const Rectangle &area, uint64_t now) {
@@ -927,12 +976,12 @@ void Scene::hint(const Rectangle &area, uint64_t now) {
   }
 
   if (!area.empty()) {
-    damage(drop_);
+    mark(drop_);
     drop_ = {};
     dropFade_.set(0);
     advanceHint(now);
   }
-  damage(hintDrawn_);
+  mark(hintDrawn_);
   auto first = hint_.empty();
   hint_ = area;
   hintStart_ = now;
@@ -943,14 +992,14 @@ void Scene::hint(const Rectangle &area, uint64_t now) {
   }
   hintFrom_ = hintDrawn_;
   hintFromAlpha_ = hintAlpha_;
-  damage(hintDrawn_);
+  mark(hintDrawn_);
 }
 
 void Scene::confirmDrop(const Rectangle &area, uint64_t now) {
   if (!effects_ || area.empty()) {
     return;
   }
-  damage(drop_);
+  mark(drop_);
   drop_ = area.meet({0, 0, output_.width, output_.height});
   if (drop_.empty()) {
     dropFade_.set(0);
@@ -958,7 +1007,7 @@ void Scene::confirmDrop(const Rectangle &area, uint64_t now) {
   }
   dropFade_.set(1);
   dropFade_.to(0, now, kDropDuration);
-  damage(drop_);
+  mark(drop_);
 }
 
 void Scene::highlight(const Rectangle &area) {
@@ -969,9 +1018,9 @@ void Scene::highlight(const Rectangle &area) {
   if (clipped == highlight_) {
     return;
   }
-  damage(highlight_);
+  mark(highlight_);
   highlight_ = clipped;
-  damage(highlight_);
+  mark(highlight_);
 }
 
 void Scene::tip(std::string_view text, int32_t x, int32_t y) {
@@ -990,10 +1039,10 @@ void Scene::tip(std::string_view text, int32_t x, int32_t y) {
   if (shown == tip_ && area == tipArea_) {
     return;
   }
-  damage(tipArea_);
+  mark(tipArea_);
   tip_ = std::move(shown);
   tipArea_ = area;
-  damage(tipArea_);
+  mark(tipArea_);
 }
 
 void Scene::drawTip(SkCanvas &canvas, const Rectangle &what) {
@@ -1027,9 +1076,9 @@ void Scene::select(const Rectangle &area) {
     return;
   }
   if (selecting_) {
-    damage(ruled(*selecting_).join(ruled(clipped)));
+    mark(ruled(*selecting_).join(ruled(clipped)));
   } else {
-    damage(Rectangle{0, 0, output_.width, output_.height});
+    mark(Rectangle{0, 0, output_.width, output_.height});
   }
   selecting_ = clipped;
 }
@@ -1037,7 +1086,7 @@ void Scene::select(const Rectangle &area) {
 void Scene::stopSelecting() {
   if (selecting_) {
     selecting_.reset();
-    damage(Rectangle{0, 0, output_.width, output_.height});
+    mark(Rectangle{0, 0, output_.width, output_.height});
   }
 }
 
@@ -1060,8 +1109,9 @@ bool Scene::shows(const Still &still, const Window &window) {
 
 void Scene::paintStill(SkCanvas &canvas, const Rectangle &area, const Still &still) {
   paintingStill_ = true;
+  paintingAlone_ = still.only;
   drawWindows(canvas, area, std::nullopt, !still.only, &still);
-  paintingStill_ = false;
+  paintingStill_ = paintingAlone_ = false;
 
   // The alpha an opaque buffer's pixels hold means nothing, and on the CPU it is copied with them.
   // A picture keeps its alpha, as the screen does not, so it is set wherever something opaque is;
@@ -1149,11 +1199,11 @@ void Scene::placeCursor(int32_t x, int32_t y) {
   }
 
   // Both, since the pixels it vacated changed as much as those it now covers.
-  damage(cursor());
+  mark(cursor());
   cursorX_ = x;
   cursorY_ = y;
   cursorShown_ = true;
-  damage(cursor());
+  mark(cursor());
 }
 
 void Scene::hideCursor() {
@@ -1161,7 +1211,7 @@ void Scene::hideCursor() {
     return;
   }
 
-  damage(cursor());
+  mark(cursor());
   cursorShown_ = false;
 }
 
@@ -1171,9 +1221,9 @@ void Scene::setCursorOnDisplay(bool onDisplay) {
   }
 
   // What is drawn of it goes away, or is drawn again, as a change of its image would do.
-  damage(cursor());
+  mark(cursor());
   cursorOnDisplay_ = onDisplay;
-  damage(cursor());
+  mark(cursor());
 }
 
 std::optional<Scene::CursorImage> Scene::cursorImage(uint32_t maximumSide, size_t maximumBytes,
@@ -1317,7 +1367,7 @@ void Scene::slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool 
   }
   // Drop geometry belongs to the workspace being left, not to its replacement.
   hint({}, now);
-  damage(drop_);
+  mark(drop_);
   drop_ = {};
   dropFade_.set(0);
   damage(workspaceArea_);
@@ -1337,6 +1387,7 @@ void Scene::paintHidden(SkCanvas &canvas, const Rectangle &area, std::span<const
     copy.surface = each.surface;
     copy.stationary = false;
     copy.opacity.set(1);
+    copy.glass.reset();
     copy.land();
   }
   std::swap(windows_, placed);
@@ -1378,21 +1429,21 @@ void Scene::paintWorkspace(SkCanvas &canvas, const Rectangle &area, bool atRest)
   drawWindows(canvas, workspaceArea_, false);
 }
 
-void Scene::drawScene(SkCanvas &canvas, const Rectangle &what) {
+void Scene::drawScene(SkCanvas &canvas, const Rectangle &what, size_t end) {
   if (!sliding()) {
-    drawWindows(canvas, what);
+    drawWindows(canvas, what, std::nullopt, true, nullptr, end);
     return;
   }
   {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(drawing::rectangle(workspaceArea_), SkClipOp::kDifference);
-    drawWindows(canvas, what);
+    drawWindows(canvas, what, std::nullopt, true, nullptr, end);
   }
   paintWorkspace(canvas, what);
   {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(drawing::rectangle(workspaceArea_));
-    drawWindows(canvas, what, true, false);
+    drawWindows(canvas, what, true, false, nullptr, end);
   }
 }
 
@@ -1457,7 +1508,8 @@ SkRegion Scene::hiding(const Window &window) const {
 }
 
 void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<bool> stationary,
-                        bool paintBackground, const Still *still) {
+                        bool paintBackground, const Still *still, size_t end) {
+  end = std::min(end, windows_.size());
   auto selected = [stationary, still](const Window &window) {
     return (!still || shows(*still, window)) && (!stationary || window.stationary == *stationary);
   };
@@ -1467,7 +1519,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
   size_t from = 0;
   bool background = paintBackground;
 
-  for (size_t index = windows_.size(); index > 0; --index) {
+  for (size_t index = end; index > 0; --index) {
     const auto &window = windows_[index - 1];
     if (selected(window) && hides(window, what)) {
       from = index - 1;
@@ -1482,7 +1534,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
     SkRegion uncovered(SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
                                          static_cast<int32_t>(what.width),
                                          static_cast<int32_t>(what.height)));
-    for (const auto &window : windows_) {
+    for (const auto &window : std::span(windows_).first(end)) {
       if (selected(window)) {
         uncovered.op(hiding(window), SkRegion::kDifference_Op);
       }
@@ -1491,7 +1543,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
     drawBackground(canvas, uncovered);
   }
 
-  for (auto index = from; index < windows_.size(); ++index) {
+  for (auto index = from; index < end; ++index) {
     const auto &window = windows_[index];
     if (!selected(window) || !window.shown() || window.opacity.value == 0) {
       continue;
@@ -1516,7 +1568,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
         auto *layer = surface->getCanvas();
         layer->clear(SK_ColorTRANSPARENT);
         layer->translate(-static_cast<float>(covered.x), -static_cast<float>(covered.y));
-        drawWindow(*layer, window, covered, shadows);
+        drawWindow(*layer, index, covered, shadows);
         if (auto image = surface->makeImageSnapshot()) {
           SkPaint paint;
           paint.setAlphaf(window.opacity.value);
@@ -1529,11 +1581,12 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
       auto bounds = drawing::rectangle(covered);
       canvas.saveLayerAlphaf(&bounds, window.opacity.value);
     }
-    drawWindow(canvas, window, what, shadows);
+    drawWindow(canvas, index, what, shadows);
   }
 }
 
-void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what, bool cast) {
+void Scene::drawWindow(SkCanvas &canvas, size_t index, const Rectangle &what, bool cast) {
+  const auto &window = windows_[index];
   auto area = window.frame;
   if (window.surface == Surface::kTrusted) {
     SkPaint shade;
@@ -1548,11 +1601,100 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
   }
   auto part = area.meet(what);
   if (!part.empty()) {
+    if (window.backdrop) {
+      drawBackdrop(canvas, index, part);
+    }
     draw(canvas, window, part);
     if (effects_) {
+      drawGlint(canvas, window, part);
       drawEmphasis(canvas, window, part);
     }
   }
+}
+
+void Scene::setBackdrop(uint32_t window, std::optional<uint32_t> plain) {
+  auto *existing = find(window);
+  if (!existing || existing->backdrop == plain) {
+    return;
+  }
+  existing->backdrop = plain;
+  existing->glass.reset();
+  damage(existing->where);
+}
+
+void Scene::drawBackdrop(SkCanvas &canvas, size_t index, const Rectangle &part) {
+  // Over nothing there is nothing to see through the glass, and it would leave the picture emptier
+  // than the plain color does.
+  auto glass = effects_ && !paintingAlone_ ? glassOf(index, canvas) : nullptr;
+  const auto &window = windows_[index];
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(window.where.meet(part)));
+  if (!glass) {
+    SkPaint plain;
+    plain.setColor(*window.backdrop);
+    canvas.drawRect(drawing::rectangle(window.where), plain);
+    return;
+  }
+  SkPaint paint;
+  paint.setBlendMode(SkBlendMode::kSrc);
+  canvas.drawImageRect(glass, drawing::rectangle(window.glassArea),
+                       SkSamplingOptions(SkFilterMode::kLinear), &paint);
+}
+
+void Scene::drawGlint(SkCanvas &canvas, const Window &window, const Rectangle &part) {
+  // What is behind the glass catches its top edge, as a raise's highlight does an opaque one's. The
+  // bar's is the screen's edge.
+  if (!window.glass || window.surface == Surface::kPanel) {
+    return;
+  }
+  auto edge = window.where;
+  edge.height = std::min(edge.height, std::max(1u, pixelsFor(1, output_.scale)));
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(edge.meet(part)));
+  SkPaint paint;
+  paint.setBlendMode(SkBlendMode::kPlus);
+  paint.setAlphaf(kGlint);
+  canvas.drawImageRect(window.glass, drawing::rectangle(window.glassArea),
+                       SkSamplingOptions(SkFilterMode::kLinear), &paint);
+}
+
+sk_sp<SkImage> Scene::glassOf(size_t index, SkCanvas &canvas) {
+  auto area = windows_[index].where.meet({0, 0, output_.width, output_.height});
+  if (windows_[index].glass && windows_[index].glassArea == area) {
+    return windows_[index].glass;
+  }
+  windows_[index].glass.reset();
+  windows_[index].glassArea = area;
+  if (area.empty()) {
+    return nullptr;
+  }
+  auto behind =
+      canvas.makeSurface(canvas.imageInfo()
+                             .makeWH(static_cast<int>(area.width), static_cast<int>(area.height))
+                             .makeAlphaType(kOpaque_SkAlphaType));
+  if (!behind) {
+    return nullptr;
+  }
+  auto *under = behind->getCanvas();
+  under->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+  if (sliding() && !windows_[index].stationary) {
+    // It moves with its workspace, and so does all that is behind it.
+    drawWindows(*under, area, false, true, nullptr, index);
+  } else {
+    drawScene(*under, area, index);
+  }
+  if (windows_[index].surface == Surface::kTrusted) {
+    SkPaint shade;
+    shade.setColor(kTrustedShade);
+    under->drawRect(drawing::rectangle(area), shade);
+  }
+  auto glass = drawing::smokedGlass(canvas, behind->makeImageSnapshot(),
+                                    kGlassSigma * static_cast<float>(output_.scale) / kUnitScale);
+  // A still draws HDR windows otherwise than the screen does.
+  if (!paintingStill_) {
+    windows_[index].glass = glass;
+  }
+  return glass;
 }
 
 const Buffer *Scene::sole(uint32_t *identifier) const {

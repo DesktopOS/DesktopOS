@@ -1254,6 +1254,13 @@ base::Task WindowHost::render() {
     // An opaque face makes it opaque but for those holes, which the compositor need draw nothing
     // below.
     window_.setOpaqueAround(colors_.faceOpacity == 0xff);
+    if (colors_.backdrop != backdrop_) {
+      backdrop_ = colors_.backdrop;
+      (void)co_await window_.setBackdrop(backdrop_);
+      if (!running_) {
+        break;
+      }
+    }
     auto frame = co_await window_.acquire();
     if (!running_) {
       break;

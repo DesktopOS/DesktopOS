@@ -291,6 +291,7 @@ private:
   std::vector<std::coroutine_handle<>> presentWaiters_;
   std::string_view cursor_;
   window::Rectangle caret_;
+  std::optional<uint32_t> backdrop_;
   unsigned work_ = 0, frames_ = 0;
   bool running_ = true, started_ = false, dirty_ = true, held_ = false;
   bool repeatHeld_ = false, repeatWaiting_ = false, idled_ = false;

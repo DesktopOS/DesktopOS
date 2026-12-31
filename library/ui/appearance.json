@@ -110,9 +110,10 @@
           "scrollThumbPointed": "#FFFF00", "desktop": "#000000",
           "caption": {"activeEnd": "#1AEBFF", "activeText": "#000000", "inactiveStart": "#000000",
                       "inactiveEnd": "#000000", "inactiveText": "#FFFFFF"},
-          "hud": {"background": "#000000", "opacity": 100, "popupOpacity": 100, "panelOpacity": 100,
-                  "field": "#000000", "text": "#FFFFFF", "secondaryText": "#D0D0D0",
-                  "selection": "#1AEBFF", "selectionText": "#000000", "rule": "#606060"}
+          "hud": {"background": "#000000", "opacity": 100, "popupOpacity": 100, "glassOpacity": 100,
+                  "panelOpacity": 100, "field": "#000000", "text": "#FFFFFF",
+                  "secondaryText": "#D0D0D0", "selection": "#1AEBFF", "selectionText": "#000000",
+                  "rule": "#606060"}
         },
         "Ink": {
           "accent": "#111111", "face": "#EFEDE8", "text": "#111111", "secondaryText": "#5A5A5A",
@@ -273,6 +274,7 @@
               "background": {"type": "string", "format": "color", "title": "Background", "description": "Empty: derived from the accent."},
               "opacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 88, "title": "Bar opacity", "x-ui-unit": "%", "description": "Text and the selection stay opaque.", "x-ui-control": "slider"},
               "popupOpacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 95, "title": "Launcher and menu opacity", "x-ui-unit": "%", "x-ui-control": "slider"},
+              "glassOpacity": {"type": "integer", "minimum": 50, "maximum": 100, "default": 75, "title": "Glass opacity", "x-ui-unit": "%", "description": "The bar, launcher and menus over a blurred background, with GPU rendering. 100 turns the blur off.", "x-ui-control": "slider"},
               "panelOpacity": {"type": "integer", "minimum": 30, "maximum": 100, "default": 75, "title": "Panel opacity", "x-ui-unit": "%", "description": "Panels inside windows, such as video controls.", "x-ui-control": "slider"},
               "field": {"type": "string", "format": "color", "title": "Search field", "description": "Empty: derived from the accent."},
               "text": {"type": "string", "format": "color", "default": "#EEF1F5", "title": "Text"},

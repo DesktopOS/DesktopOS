@@ -915,6 +915,7 @@ drawing_host_library = static_library(
     'library/drawing/text.cpp',
     'library/drawing/icons.cpp',
     'library/drawing/fit.cpp',
+    'library/drawing/glass.cpp',
     'library/drawing/tone.cpp',
     'library/drawing/cube.cpp',
     'library/drawing/status.cpp',
@@ -943,6 +944,16 @@ drawing_tone_test = executable(
   native: true,
 )
 test('tone mapping', drawing_tone_test)
+
+# What is seen through the desktop's smoked glass: how bright, how colorful and how blurred.
+drawing_glass_test = executable(
+  'drawing-glass-test',
+  files('library/drawing/glass_test.cpp'),
+  link_with: [drawing_host_library, skia_native_library],
+  cpp_args: skia_flags + font_native_flags + first_party_warning_flags,
+  native: true,
+)
+test('smoked glass', drawing_glass_test)
 
 # The icon sets, compiled from SVG before anything that draws them: the Compositor and its tests
 # include the names generated beside each bundle.

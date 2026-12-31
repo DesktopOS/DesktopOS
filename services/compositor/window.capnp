@@ -2057,4 +2057,11 @@ interface Window {
   # farther from the content's corner, or larger, than a window can be. See services/windows.md,
   # Inserted text.
   setCaret @40 (x :Int32, y :Int32, width :UInt32, height :UInt32) -> ();
+
+  # Whether what is beneath this translucent window shows through it as through smoked glass, blurred
+  # and darkened. Where the compositor draws no effects, as on the CPU, `plain`, 0xAARRGGBB and not
+  # premultiplied, is drawn beneath the window instead, so the window can leave more to be seen
+  # through it than would be readable without the glass. A window starts without. kNoCall for an
+  # embedded surface. See services/windows.md, Translucent windows.
+  setBackdrop @41 (glass :Bool, plain :UInt32) -> ();
 }

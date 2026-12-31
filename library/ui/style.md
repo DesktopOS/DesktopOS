@@ -198,8 +198,8 @@ The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit ru
 `hud.rule`. It is drawn in the [HUD look](#hud-surfaces), as are the menus, sliders and
 tooltips it opens; its dialogs are framed and classic.
 
-With GPU composition, floating surfaces have soft shadows, popups and dialogs reveal from their
-top edge, and placement hints ease between targets and briefly confirm a drop. Caption focus
+With GPU composition, floating surfaces have soft shadows, windows, popups and dialogs fade in and
+out, and placement hints ease between targets and briefly confirm a drop. Caption focus
 colors ease between states, and a visible dialog dims its parent and highlights its own frame
 when the blocked parent is pressed. The frame and control metrics stay fixed.
 See [GPU desktop effects](../../services/windows.md#gpu-desktop-effects) for their timing,
@@ -219,13 +219,20 @@ palette for one of three kinds of surface:
 - **The bar** covers `hud.opacity` percent, 88 by default, and rules its own bottom edge. It
   sits over the wallpaper or a window's title bar, rarely over text.
 - **What opens over windows**, the launcher, the bar's menus and sliders, the key guide,
-  notifications, windows' menus and the lock screen, covers `hud.popupOpacity` percent, 95 by default, so the text
-  of a window beneath does not ghost through its rows, and has a one-unit `hud.rule` outline
-  (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws the outline around
-  the window's edge, over what its tree draws.
+  notifications, windows' menus and the lock screen, covers `hud.popupOpacity` percent, 95 by
+  default, so the text of a window beneath does not ghost through its rows, and has a one-unit
+  `hud.rule` outline (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws
+  the outline around the window's edge, over what its tree draws.
 - **A panel within a window** ([`ui::hud`](README.md#layers)), as a film's controls are over the
   film, covers `hud.panelOpacity` percent, 75 by default, so more of the picture beneath shows
   through, and draws its own face and one-unit rule.
+
+With GPU composition the first two are smoked glass: what is beneath them is blurred and darkened
+([smoked glass](../../services/windows.md#smoked-glass)), so nothing ghosts through however little
+they cover, and they cover `hud.glassOpacity` percent, 75 by default, or their own opacity where
+that is less. At 100 percent they are not glass, and neither is a surface whose own opacity is 100,
+as High Contrast's are. The palette names the glass as `Colors::backdrop`, with the plain color that
+makes up the difference between the two opacities where the compositor draws no glass.
 
 The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
@@ -238,8 +245,7 @@ one-unit rule in `hud.selection` rather than `pointedRule`: around the whole of 
 toolbar icon, and where the classic look puts it on anything else. A graph or meter is a
 plain field with no edge, and a graph's series is its line in the text color over a tint of the
 selection at about two thirds opacity, as the bar's meters draw it. Only the background
-is translucent; nothing behind it is blurred. Blurring the backdrop would be a GPU composition
-effect, and is not built.
+is translucent.
 
 A [launcher](launcher.md), which is what the Shell's launcher and windows' menus are, is a compact
 search field over rows 26 tall, 6 below it. A row has a 16-unit picture 10 in from its left, its
@@ -294,8 +300,8 @@ Colors a scheme sets are drawn as supplied, so a scheme that changes the face se
 and unfocused title bar to go with it. The `declarative controls` host test
 ([controls_test.cpp](../../apps/settings/controls_test.cpp)) checks that in each shipped scheme the
 text on the window, face and selection rows, secondary text, selected text, both title bars' text
-and the HUD's text reach WCAG 2's 4.5:1 contrast for text, and that disabled text contrasts with
-the face as much as Standard's does.
+and the HUD's text, over glass with white behind it as well, reach WCAG 2's 4.5:1 contrast for text,
+and that disabled text contrasts with the face as much as Standard's does.
 
 ## Icons
 
