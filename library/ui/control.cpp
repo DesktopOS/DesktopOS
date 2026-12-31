@@ -88,6 +88,7 @@ std::vector<description::Row> Control::rows(const Tree &, const Node &, size_t, 
 }
 
 bool Control::context(Tree &, Node &, float, float) const { return false; }
+bool Control::aside(Tree &, Node &, float, float) const { return false; }
 uint8_t Control::dragOver(Tree &, Node &, float, float, const DragOffer &, bool &) const {
   return window::kDragNone;
 }

@@ -277,10 +277,11 @@ Down, Page Up, Page Down, Home and End move the selection, starting at the first
 selected, and scroll it into view; so does a selection the application makes, and a change of
 sort. A selected row that only moves because the application showed or hid rows above it, as
 opening a folder in an outline does, is not a new selection, and the rows stay where they are; the
-table knows it is the same row by its `TableRow::identity`. Typing selects the
-next row whose first cell begins with what was typed, ignoring case: letters typed within a second
-of each other add up to one name, the same letter again moves on to the next row beginning with it,
-and a navigation key starts again. A header raises under the pointer (through `Control::moved`,
+table knows it is the same row by its `TableRow::identity`. Typing selects the next row whose first
+cell begins with what was typed, or if none does, the next that holds it, ignoring case: letters
+typed within a second of each other add up to one name, the same letter again moves on to the next
+row found by it, and a navigation key starts again. A middle press on a row runs `Table::aside`,
+where the table has one, and selects nothing. A header raises under the pointer (through `Control::moved`,
 which hears the pointer move within a control) and sinks while a press holds it; the release sorts
 by its column if the pointer is still on it: ascending, or descending for a `numeric` column, so
 the largest or latest comes first. Pressing the column the table is sorted by turns the order
@@ -331,6 +332,12 @@ press on a selected row takes it away only at its release; either way, a press t
 drag leaves the selection as it was. A table without the binding ignores Control and Shift with a
 press and selects one row. `selectionChanged` runs after either binding changes, and may rebuild the
 tree.
+
+A drag that starts beside a row's picture and text, between tiles or below the rows draws a box in
+such a table, which selects the rows it touches and lets go of those it leaves, with the keyboard on
+the one it reached last. With Control, or Shift, it adds to what was selected. Held past the top or
+bottom it scrolls the rows. `selectionChanged` runs once, as the box is let go. A row is dragged
+([drag and drop](#drag-and-drop)) by its picture or text, and a tile by any of it.
 
 A row can be a heading (`TableRow::heading`), a title over the rows after it, as over the favorites
 and the volumes in [Files' sidebar](../../apps/files/README.md#the-sidebar), in a table that selects
@@ -851,6 +858,9 @@ after `interrupted`). A press within the focused field does not finish it. A for
 is typed once it is complete, as [Settings](../../apps/settings/README.md#saving) does, sets the
 field's action, which Enter runs, to the same; a spin box's `SpinOptions::finished` and a color
 picker's hex field, which runs the picker's `changed`, follow the same rule.
+`FieldOptions::changed` runs as input changes the value, once the binding holds it, as a field that
+narrows a list needs. A field whose `FieldOptions::asked` is a new number takes the keyboard, with
+all of its value selected, as it is laid out.
 
 Left/Right collapse a selection toward that edge, or move one character. A character
 here is what a person sees, a grapheme cluster from [drawing::breaks](../../user-include/drawing/text.h):
@@ -955,9 +965,13 @@ with all of it selected. Enter runs the element's action, and focus stays, so th
 out not to be there can be corrected. Editing ends, with focus going to the control `Crumbs::after`
 names, at Escape and when a declaration has another `Crumbs::edition`, which the application changes
 once it shows the path typed. The builder's `finished` runs as focus leaves, as a field's does, for
-the application to put back the path it shows.
+the application to put back the path it shows. `Crumbs::changed` runs as input changes the path, for
+the application to say what completes it (`Crumbs::completion`): while the value is what it was made
+for and the caret is at its end, the rest is drawn after the caret in gray, and Tab, Right or End
+takes it.
 
-A press on a part gives focus to the control `after` names as well. To an accessibility provider the
+A press on a part gives focus to the control `after` names as well, and a middle press runs the
+part's `Crumb::aside`. To an accessibility provider the
 field is a text field whose value is the path.
 
 ## Accessibility

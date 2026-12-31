@@ -335,6 +335,10 @@ public:
   // anything, such as opening a context menu as its overlay.
   virtual bool context(Tree &tree, Node &node, float x, float y) const;
 
+  // A middle press on it, as opens a folder in another tab: whether it had a use for that. Unless
+  // overridden: none.
+  virtual bool aside(Tree &tree, Node &node, float x, float y) const;
+
   // A drag over it (Tree::dragOver): what a drop at the point would do with what is offered, one of
   // its actions or none, setting `changed` if it now looks different, as a table drawing the row a
   // drop would land on does. dragLeave is the drag going elsewhere, and drop its landing with the

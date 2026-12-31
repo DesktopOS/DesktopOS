@@ -55,6 +55,28 @@ constexpr bool sameName(std::string_view left, std::string_view right) {
   return compareNames(left, right) == 0;
 }
 
+// Whether `name` begins with `sought`, or holds it anywhere, by folded character: what finding a
+// name by typing part of it looks for.
+constexpr bool nameBegins(std::string_view name, std::string_view sought) {
+  size_t nameAt = 0;
+  size_t soughtAt = 0;
+  while (soughtAt < sought.size()) {
+    if (nameAt >= name.size() || nextFolded(name, nameAt) != nextFolded(sought, soughtAt)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+constexpr bool nameHolds(std::string_view name, std::string_view sought) {
+  for (size_t at = 0; at < name.size(); (void)nextFolded(name, at)) {
+    if (nameBegins(name.substr(at), sought)) {
+      return true;
+    }
+  }
+  return sought.empty();
+}
+
 // The longest symbolic link target in bytes: POSIX's PATH_MAX, less the terminator readlink() does
 // not write. Directory.createLink refuses a longer one, so a format storing links can store any
 // target a caller may make.

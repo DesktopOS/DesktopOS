@@ -4483,7 +4483,7 @@ void tableSelections() {
   tree.update(view());
   tree.layout(300, 200, 0);
   auto y = [&](size_t index) { return ui::TableGeometry::of(*tree.find("rows")).row(index).y + 9; };
-  float x = 40;
+  float x = 14; // on a row's picture
   auto toggle = [&](size_t index) {
     tree.press(x, y(index), false, 1, true);
     tree.release(x, y(index));
@@ -4550,6 +4550,33 @@ void tableSelections() {
   tree.release(x, y(1));
   check(selection.get() == (Rows{1, 2, 3, 4}),
         "a selection the application makes is where Shift selects from");
+
+  // A drag from beside a name or below the rows draws a box, which selects the rows it touches and
+  // tells the owner once it is let go.
+  const float past = 200;
+  dragged.clear();
+  click(tree, x, y(5));
+  changes = 0;
+  tree.press(past, y(1));
+  check(selection.get() == Rows{1} && changes == 1, "a press beside a name selects its row");
+  tree.hover(past + 20, y(3));
+  check(selection.get() == (Rows{1, 2, 3}) && selected.get() == 3 && changes == 1 &&
+            !tree.takeDrag(),
+        "a drag from there selects the rows it touches, dragging none");
+  tree.hover(past + 20, y(2));
+  check(selection.get() == (Rows{1, 2}), "and gives back those it leaves");
+  tree.release(past + 20, y(2));
+  check(selection.get() == (Rows{1, 2}) && changes == 2 && dragged.empty(),
+        "letting go keeps them and tells the owner");
+  tree.press(past, y(5) + 40, false, 1, true);
+  tree.hover(past, y(4));
+  tree.release(past, y(4));
+  check(selection.get() == (Rows{1, 2, 4, 5}) && changes == 3,
+        "with Control, a box from below the rows adds to those selected");
+  click(tree, past, y(5) + 40);
+  check(selection.get().empty() && !selected.get(), "a press there alone selects nothing");
+  click(tree, past, y(2));
+  check(selection.get() == Rows{2}, "as a press beside a name alone selects its row");
 
   // Without a selection binding, the modifiers select one row as a press does.
   ui::State<std::optional<size_t>> single(std::nullopt);

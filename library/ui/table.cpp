@@ -1,8 +1,8 @@
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <drawing/text.h>
+#include <filesystem/name.h>
 #include <functional>
 #include <icons/cursors.h>
 #include <set>
@@ -56,14 +56,6 @@ constexpr long kDivider = -3;
 
 Rect inset(Rect r, float by) {
   return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by), std::max(0.0f, r.height - 2 * by)};
-}
-
-std::string lowered(std::string_view text) {
-  std::string result(text);
-  for (auto &c : result) {
-    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  }
-  return result;
 }
 
 description::Picture pictureOf(Icon icon) {
@@ -185,6 +177,16 @@ struct TableState : ContextMenuState {
   std::optional<size_t> anchor;
   enum class Then : uint8_t { Nothing, Only, Drop, Open } then = Then::Nothing;
 
+  // In a table that selects more than one row: a press beside a row's name or on no row, which a
+  // drag makes a box selecting every row it touches. Where the press was, across and down the rows
+  // as they scroll; what was selected that stays so; and whether the box is drawn.
+  struct Box {
+    float x = 0, y = 0;
+    std::set<size_t> kept;
+    bool drawn = false;
+  };
+  std::optional<Box> box;
+
   // The row an open context menu is for, where the press that opened it did not select the row.
   std::optional<size_t> menuRow;
 
@@ -285,6 +287,10 @@ public:
     }
     state.selected = selected;
     state.identity = std::move(identity);
+    // The rows a box keeps selected are by index, so it ends where the rows change.
+    if (before.count != table_.count || before.contents != table_.contents) {
+      state.box.reset();
+    }
     if (state.header && *state.header >= table_.columns.size()) {
       state.header.reset();
     }
@@ -414,6 +420,9 @@ public:
     }
     paintRows(p, state, geometry, shown, heldRow(tree, node, state, geometry));
     paintField(p, tree, node, geometry);
+    if (tree.captured() == node.id && state.box && state.box->drawn) {
+      paintBox(p, tree, *state.box, geometry);
+    }
     p.scrollBar(geometry.bar, pointed == kBar, state.part, state.sunk);
     // The rule goes over what is inside it, which starts a unit in: at a fractional scale that
     // unit and the rule's whole device pixels round differently, and a selected row would cover
@@ -432,6 +441,8 @@ public:
     state.sunk = false;
     state.header.reset();
     state.divider.reset();
+    state.dragFrom.reset();
+    state.box.reset();
     const bool heard = std::exchange(state.heard, false);
     if (geometry.bar.shown && geometry.bar.bar.contains(press.x, press.y)) {
       state.part = geometry.bar.at(press.x, press.y);
@@ -493,11 +504,19 @@ public:
       state.dragged = false;
       return Grip::Capture;
     }
-    if (multiple() && (press.extend || press.toggle) && !index) {
-      return Grip::Taken;
+    // Beside and below the rows, a drag from the press makes a box, and the press alone selects
+    // nothing unless it adds to what is selected.
+    if (multiple() && !index) {
+      bool adds = press.extend || press.toggle;
+      auto kept = adds ? table_.selection.get() : std::set<size_t>();
+      if (!adds) {
+        select(tree, node, index);
+      }
+      state.box = boxAt(geometry, press, std::move(kept));
+      return Grip::Capture;
     }
     if (multiple() && index && !again) {
-      return pressMany(tree, node, press, *index);
+      return pressMany(tree, node, press, *index, !named(tree, geometry, *index, press.x));
     }
     // A row that can be dragged holds the pointer until the release, in case it moves far enough.
     if (index && !again && table_.drag) {
@@ -516,6 +535,9 @@ public:
   bool drag(Tree &tree, Node &node, float x, float y) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
+    if (state.box) {
+      return stretch(state, geometry, x, y);
+    }
     if (state.dragFrom) {
       if (!state.dragged && (std::abs(x - state.pressX) >= Tree::kDragThreshold ||
                              std::abs(y - state.pressY) >= Tree::kDragThreshold)) {
@@ -563,6 +585,13 @@ public:
     auto &state = *stateOf<TableState>(node);
     state.part = ScrollPart::None;
     state.sunk = false;
+    // What a box selected is told once it is let go.
+    if (auto box = std::exchange(state.box, std::nullopt); box && box->drawn) {
+      state.anchor = table_.selected.get();
+      auto changed = table_.selectionChanged;
+      changed.invoke();
+      return true;
+    }
     if (auto row = std::exchange(state.dragFrom, std::nullopt)) {
       auto then = std::exchange(state.then, TableState::Then::Nothing);
       bool dragged = std::exchange(state.dragged, false);
@@ -625,7 +654,7 @@ public:
       return true;
     }
     const auto &state = *stateOf<TableState>(node);
-    if (edge(state, geometryOf(node, state.offset)) != 0) {
+    if (edge(tree, node, state, geometryOf(node, state.offset)) != 0) {
       return true;
     }
     auto part = state.part;
@@ -637,8 +666,12 @@ public:
     }
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
-    if (auto direction = edge(state, geometry)) {
-      return by(tree, node, static_cast<float>(direction) * lineOf(geometry));
+    if (auto direction = edge(tree, node, state, geometry)) {
+      bool scrolled = by(tree, node, static_cast<float>(direction) * lineOf(geometry));
+      if (state.box) {
+        stretch(state, geometryOf(node, state.offset), tree.pointerX(), tree.pointerY());
+      }
+      return scrolled;
     }
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
       return onArrow(tree, state, geometry) && step(tree, node);
@@ -690,6 +723,17 @@ public:
     if (auto *now = tree.node(id); now && !items.empty()) {
       openMenu(tree, *now, x, y, std::move(items));
     }
+    return true;
+  }
+
+  // A middle press on a row asks to open it aside.
+  bool aside(Tree &, Node &node, float x, float y) const override {
+    auto row = geometryOf(node, stateOf<TableState>(node)->offset).rowAt(x, y);
+    if (!table_.aside || !row || heading(row)) {
+      return false;
+    }
+    auto aside = table_.aside;
+    aside(*row);
     return true;
   }
 
@@ -840,9 +884,9 @@ public:
     return true;
   }
 
-  // Typing selects the next row whose first cell begins with what was typed, ignoring case.
-  // Letters typed within a second of each other add up to one name; the same letter again moves to
-  // the next row beginning with it.
+  // Typing selects the next row whose first cell begins with what was typed, or if none does, the
+  // next that holds it, ignoring case. Letters typed within a second of each other add up to one
+  // name; the same letter again moves to the next row found by it.
   bool text(Tree &tree, Node &node, std::string_view value) const override {
     auto &state = *stateOf<TableState>(node);
     if (table_.count == 0) {
@@ -856,22 +900,32 @@ public:
     if (state.typed.empty() && value == " ") {
       return false;
     }
-    state.typed += lowered(value);
-    bool repeated = std::all_of(state.typed.begin(), state.typed.end(),
-                                [&](char c) { return c == state.typed.front(); });
-    auto sought = repeated ? state.typed.substr(0, 1) : state.typed;
+    state.typed += value;
+    bool repeated = state.typed.size() % value.size() == 0;
+    for (size_t at = 0; repeated && at < state.typed.size(); at += value.size()) {
+      repeated =
+          filesystem::sameName(std::string_view(state.typed).substr(at, value.size()), value);
+    }
+    auto sought = repeated ? std::string(value) : state.typed;
     auto current = table_.selected.get();
     bool none = !current || *current >= table_.count;
     // A new search may stay on the selected row; one letter, or the same one again, moves on.
-    size_t start = none ? 0 : (sought.size() == 1 ? *current + 1 : *current);
+    size_t start = none ? 0 : (repeated ? *current + 1 : *current);
+    std::optional<size_t> holding;
     for (size_t k = 0; k < table_.count; ++k) {
       auto index = (start + k) % table_.count;
       auto row = table_.row(index);
-      if (!row.heading && !row.cells.empty() && lowered(row.cells.front()).starts_with(sought)) {
+      if (row.heading || row.cells.empty()) {
+        continue;
+      }
+      if (filesystem::nameBegins(row.cells.front(), sought)) {
         return select(tree, node, index);
       }
+      if (!holding && filesystem::nameHolds(row.cells.front(), sought)) {
+        holding = index;
+      }
     }
-    return false;
+    return holding && select(tree, node, *holding);
   }
   void interrupted(Tree &, Node &node) const override { stateOf<TableState>(node)->typed.clear(); }
 
@@ -1092,14 +1146,23 @@ private:
   // A press on a row of a table that selects more than one: Shift selects from the anchor to it,
   // Control adds it, and on a row already selected, the release decides, so that what is selected
   // can be dragged. The anchor moves to a row pressed without Shift. A press is held until its
-  // release when the rows can be dragged or the release has something to do. selectionChanged may
-  // rebuild the tree, which keeps the state but replaces this control.
-  Grip pressMany(Tree &tree, Node &node, const PointerPress &press, size_t index) const {
+  // release when the rows can be dragged, or `beside` the row's name, where a drag makes a box, or
+  // the release has something to do. selectionChanged may rebuild the tree, which keeps the state
+  // but replaces this control.
+  Grip pressMany(Tree &tree, Node &node, const PointerPress &press, size_t index,
+                 bool beside) const {
     auto &state = *stateOf<TableState>(node);
     using Then = TableState::Then;
-    bool draggable = static_cast<bool>(table_.drag);
+    bool draggable = beside || table_.drag;
+    if (beside) {
+      state.box = boxAt(geometryOf(node, state.offset), press,
+                        press.toggle ? table_.selection.get() : std::set<size_t>());
+    }
     if (press.extend) {
       extend(tree, node, index, press.toggle);
+      if (beside) {
+        state.box->kept = table_.selection.get();
+      }
     } else if (isSelected(index) && (press.toggle || selectedCount() > 1)) {
       state.then = press.toggle ? Then::Drop : Then::Only;
       state.anchor = index;
@@ -1120,6 +1183,81 @@ private:
     state.pressY = press.y;
     state.dragged = false;
     return Grip::Capture;
+  }
+
+  // Whether a point across row `index` is on its picture or name, rather than beside them. A tile
+  // is pointed at only within itself.
+  bool named(const Tree &tree, const TableGeometry &geometry, size_t index, float x) const {
+    if (table_.tiles || geometry.columns.empty()) {
+      return true;
+    }
+    auto row = table_.row(index);
+    auto name = textLeft(geometry, index, 0, row);
+    auto width = row.cells.empty() ? 0 : tree.measureText(row.cells.front());
+    const auto &column = geometry.columns.front();
+    return x >= pictureLeft(geometry, index) &&
+           x < std::min(name + width + kInset, column.x + column.width);
+  }
+
+  // A box from a press, across and down the rows as they scroll.
+  static TableState::Box boxAt(const TableGeometry &geometry, const PointerPress &press,
+                               std::set<size_t> kept) {
+    return {.x = press.x - geometry.body.x,
+            .y = press.y - geometry.body.y + geometry.offset,
+            .kept = std::move(kept)};
+  }
+
+  // The rows a box drawn to a point touches, from its press.
+  std::set<size_t> touched(const TableState::Box &box, const TableGeometry &geometry, float x,
+                           float y) const {
+    const auto &body = geometry.body;
+    const float top = std::max(0.0f, std::min(box.y, y - body.y + geometry.offset));
+    const float bottom = std::max(box.y, y - body.y + geometry.offset);
+    const float left = std::min(box.x, x - body.x), right = std::max(box.x, x - body.x);
+    std::set<size_t> rows;
+    auto first = static_cast<size_t>(top / geometry.rowHeight) * geometry.across;
+    for (auto index = first; index < table_.count; ++index) {
+      auto r = geometry.row(index);
+      if (table_.tiles) {
+        r = inset(r, kTileMargin);
+      }
+      const float rowTop = r.y - body.y + geometry.offset, rowLeft = r.x - body.x;
+      if (rowTop > bottom) {
+        break;
+      }
+      if (rowTop + r.height > top && rowLeft <= right && rowLeft + r.width > left) {
+        rows.insert(rows.end(), index);
+      }
+    }
+    return rows;
+  }
+
+  // Draws a box to a point, once that is far enough from its press, selecting what it touches along
+  // with what it keeps, and with the keyboard on the row it touched last. The rows stay where they
+  // are, and the application is told once it is let go.
+  bool stretch(TableState &state, const TableGeometry &geometry, float x, float y) const {
+    auto &box = *state.box;
+    const float down = y - geometry.body.y + geometry.offset;
+    if (!box.drawn && std::abs(x - geometry.body.x - box.x) < Tree::kDragThreshold &&
+        std::abs(down - box.y) < Tree::kDragThreshold) {
+      return false;
+    }
+    box.drawn = true;
+    state.dragFrom.reset();
+    state.then = TableState::Then::Nothing;
+    auto rows = touched(box, geometry, x, y);
+    std::optional<size_t> current;
+    if (!rows.empty()) {
+      current = down < box.y ? *rows.begin() : *rows.rbegin();
+    } else if (!box.kept.empty()) {
+      current = *box.kept.begin();
+    }
+    rows.insert(box.kept.begin(), box.kept.end());
+    table_.selection.set(std::move(rows));
+    table_.selected.set(current);
+    state.selected = current;
+    state.identity = identityOf(current);
+    return true;
   }
 
   // Selects the rows from the anchor to `index`, alongside those selected when `keep`, with
@@ -1262,19 +1400,22 @@ private:
     return geometry.tileWidth > 0 ? geometry.rowHeight / 3 : geometry.rowHeight;
   }
 
-  // Which way a drag held within a line of the top or bottom of the rows scrolls them, -1 up, 1
-  // down, or 0 for neither, as when they are already there.
-  static int edge(const TableState &state, const TableGeometry &geometry) {
-    if (!state.dropping || state.part != ScrollPart::None) {
+  // Which way a drag held within a line of the top or bottom of the rows, or a box drawn past them,
+  // scrolls them, -1 up, 1 down, or 0 for neither, as when they are already there.
+  static int edge(const Tree &tree, const Node &node, const TableState &state,
+                  const TableGeometry &geometry) {
+    const bool boxed = state.box && state.box->drawn && tree.captured() == node.id;
+    if ((!state.dropping && !boxed) || state.part != ScrollPart::None) {
       return 0;
     }
     const auto &body = geometry.body;
-    const float line = lineOf(geometry);
+    const float line = boxed ? 0 : lineOf(geometry);
+    const float y = boxed ? tree.pointerY() : state.dragY;
     float scrollable = std::max(0.0f, geometry.content() - body.height);
-    if (state.dragY < body.y + line && geometry.offset > 0) {
+    if (y < body.y + line && geometry.offset > 0) {
       return -1;
     }
-    if (state.dragY >= body.y + body.height - line && geometry.offset < scrollable) {
+    if (y >= body.y + body.height - line && geometry.offset < scrollable) {
       return 1;
     }
     return 0;
@@ -1476,6 +1617,26 @@ private:
     p.ring(said, p.colors.shadow, p.colors.shadow);
     p.canvas.clipRect(SkRect::MakeXYWH(said.x, said.y, said.width, said.height));
     p.text(why, said.x + kInset, said.y, said.height, p.colors.text);
+  }
+
+  // A box being drawn, over the rows it is within: tinted as a selection, inside a rule.
+  static void paintBox(Painter &p, const Tree &tree, const TableState::Box &box,
+                       const TableGeometry &geometry) {
+    const auto &body = geometry.body;
+    SkAutoCanvasRestore clipped(&p.canvas, true);
+    p.canvas.clipRect(SkRect::MakeXYWH(body.x, body.y, body.width, body.height));
+    const float x = body.x + box.x, y = body.y + box.y - geometry.offset;
+    const Rect drawn{std::floor(std::min(x, tree.pointerX())),
+                     std::floor(std::min(y, tree.pointerY())),
+                     std::floor(std::abs(tree.pointerX() - x)) + 1,
+                     std::floor(std::abs(tree.pointerY() - y)) + 1};
+    {
+      auto area = SkRect::MakeXYWH(drawn.x, drawn.y, drawn.width, drawn.height);
+      SkAutoCanvasRestore tinted(&p.canvas, true);
+      p.canvas.saveLayerAlpha(&area, 0x30);
+      p.box(drawn, p.colors.selection);
+    }
+    p.ring(drawn, p.colors.selection, p.colors.selection);
   }
 
   // The part of `a` in `b`.

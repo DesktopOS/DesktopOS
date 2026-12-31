@@ -640,7 +640,9 @@ struct Table {
   // Every selected row, by index, which lets the table select more than one: Control with a press
   // adds a row or takes it away, Shift with a press or a navigation key selects the rows from the
   // last one pressed or moved to without it, and Super+A selects them all. A press on a row
-  // already selected keeps the others until its release, so they can be dragged together. Without
+  // already selected keeps the others until its release, so they can be dragged together. A drag
+  // from beside a row's name, between tiles or below the rows draws a box and selects the rows it
+  // touches, with Control or Shift along with those selected already. Without
   // a binding, one row is selected. See library/ui/README.md#tables.
   Binding<std::set<size_t>> selection;
 
@@ -710,8 +712,13 @@ struct Table {
   // menu.
   std::function<std::vector<Element>(std::optional<size_t> row)> menu;
 
+  // A middle press on the row at an index, which opens it aside from what is shown, as a folder is
+  // in another tab. The press leaves the selection alone.
+  std::function<void(size_t index)> aside;
+
   // Dragging rows out: asked what the row at an index carries once a press on it has moved
-  // Tree::kDragThreshold units, or nothing to leave the press a press. See
+  // Tree::kDragThreshold units, or nothing to leave the press a press; in a table that selects more
+  // than one row, a press on its picture or name. See
   // library/ui/README.md#drag-and-drop.
   std::function<std::optional<DragOut>(size_t index)> drag;
 
@@ -730,10 +737,10 @@ struct Table {
 // a row selects it, or with a selection binding, adds to it as Table::selection describes, and
 // pressing it twice in quick succession runs `opened`, as Enter does. Up,
 // Down, Page Up, Page Down, Home and End move the selection, and typing selects the next row whose
-// first cell begins with what was typed. Dragging the divider at a header's right edge resizes its
-// column, when the table has a widths binding. In an outline, Right and Left show and hide the rows
-// beneath the selected one, or move into them and back out. 240 units tall unless declared
-// otherwise.
+// first cell begins with what was typed, or else holds it. Dragging the divider at a header's right
+// edge resizes its column, when the table has a widths binding. In an outline, Right and Left show
+// and hide the rows beneath the selected one, or move into them and back out. 240 units tall unless
+// declared otherwise.
 Export Element table(std::string key, Table table, Action opened = {});
 
 // A list of rows to choose one from, such as a window's pages: a table of one column with no
@@ -783,6 +790,11 @@ struct FieldOptions {
     size_t first = 0, last = 0;
   };
   std::optional<Selected> selected;
+  // Runs after input changes its value, as a field that narrows a list as it is typed in needs.
+  Action changed;
+  // Each time this is another number than before, other than zero, the field takes the keyboard
+  // with all of its value selected: as it appears, or when it is asked for again.
+  uint64_t asked = 0;
   // Runs when an edit in it is finished: focus moves to another control or the window loses focus
   // (Control::left), as a form that saves each setting once it is typed needs. Enter runs
   // Element::action instead, which such a form sets to the same.
@@ -791,21 +803,33 @@ struct FieldOptions {
 Export Element field(std::string key, std::string name, Binding<std::string> value,
                      FieldOptions options = {});
 
-// A part of the path a pathField shows, and what pressing it does.
+// A part of the path a pathField shows, what pressing it does, and what a middle press on it does.
 struct Crumb {
   std::string name;
   Action action;
+  Action aside;
+};
+
+// What completes a path being typed: while it is `typed` and the caret is at its end, `rest` is
+// drawn after it in gray, and Tab, Right or End makes it `value`.
+struct Completion {
+  std::string typed;
+  std::string rest;
+  std::string value;
 };
 
 // What a pathField shows while it is not being edited: `parts`, each a button, with a triangle
 // between them. The first of those that do not fit give way to a button whose menu lists them.
 // Focus goes to the control `after` names, as Tree::find finds it, once a part is pressed, and when
 // editing ends: at Escape, and when a declaration has another `edition`, as once a path typed there
-// is shown.
+// is shown, where nothing else has the keyboard. `changed` runs after input changes the path, for
+// the owner to declare what completes it.
 struct Crumbs {
   std::vector<Crumb> parts;
   std::string after;
   uint64_t edition = 0;
+  Completion completion;
+  Action changed;
 };
 
 // A compact text field holding a path, as an address bar does, which shows it as its parts until it
@@ -1276,6 +1300,9 @@ public:
   // may open a context menu as its overlay, as a text field and a table with a menu do
   // (Control::context). Whether that changed anything.
   bool context(float x, float y);
+  // A middle press, which opens what is under it aside from what is shown where the control there
+  // has a use for it (Control::aside). It leaves focus alone. Whether anything did.
+  bool aside(float x, float y);
 
   // An edit a control asks of whatever reads the window's input, which has the clipboard: a text
   // field's context menu asks for Cut, Copy or Paste on the field it was opened for, and an editor

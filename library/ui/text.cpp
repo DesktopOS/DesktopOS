@@ -16,6 +16,7 @@ struct TextState : ContextMenuState {
   size_t caret = 0, anchor = 0;
   float offset = 0; // how far the value is scrolled left to keep the caret in view
   TextHistory editing;
+  uint64_t asked = 0; // FieldOptions::asked when it last took the keyboard
 
   // A selection drag: one, two or three clicks selecting by character, word or line, and the
   // range the press selected, which a word drag extends from.
@@ -180,7 +181,13 @@ public:
     return {0, options_.compact ? 22 + growth : 18 + growth + 4 + 22 + growth};
   }
   void arranged(Tree &tree, Node &node) const override {
-    sync(*stateOf<TextState>(node));
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    if (std::exchange(state.asked, options_.asked) != options_.asked && options_.asked) {
+      tree.focusOn(node.id);
+      state.anchor = 0;
+      state.caret = state.editing.value.size();
+    }
     reveal(tree, node);
   }
   // An edit is finished once focus is elsewhere. Copied first, since it may replace the tree.
@@ -565,7 +572,13 @@ public:
     state.caret = state.anchor = first + value.size();
     field.value_.set(editing.value);
     reveal(tree, node);
+    field.tell();
     return true;
+  }
+  // Runs FieldOptions::changed, copied first since it may replace the tree.
+  void tell() const {
+    auto changed = options_.changed;
+    changed.invoke();
   }
   // What a key does: a key of its own, by a word where `word`, or one of the chords: the keys
   // Control with a letter stands for (KeyPress::motion and deletion), Control+K to delete what
@@ -634,6 +647,7 @@ public:
       ++editing.revision;
       of(node).value_.set(editing.value);
       reveal(tree, node);
+      of(node).tell();
       return true;
     }
     // With a selection, only what is selected.
@@ -920,7 +934,9 @@ private:
 class PathControl final : public FieldControl {
 public:
   PathControl(Binding<std::string> value, Crumbs crumbs, Action finished)
-      : FieldControl(std::move(value), {.compact = true, .finished = std::move(finished)}),
+      : FieldControl(std::move(value), {.compact = true,
+                                        .changed = std::move(crumbs.changed),
+                                        .finished = std::move(finished)}),
         crumbs_(std::move(crumbs)) {}
 
   void updated(Tree &tree, Node &node, const Element &previous) const override {
@@ -933,7 +949,7 @@ public:
         tree.closeOverlay();
       }
     }
-    if (before.edition != crumbs_.edition && tree.focus() == node.id) {
+    if (before.edition != crumbs_.edition && (tree.focus() == node.id || tree.focus().empty())) {
       yield(tree);
     }
   }
@@ -953,6 +969,16 @@ public:
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     if (!parted(tree, node)) {
       FieldControl::paint(p, tree, node, shown);
+      if (completes(tree, node)) {
+        const auto field = box(tree, node);
+        SkAutoCanvasRestore clipped(&p.canvas, true);
+        p.canvas.clipRect(rect(inset(field, 2)));
+        const auto &state = *stateOf<TextState>(node);
+        // Past the caret, which is a pixel wide.
+        p.text(crumbs_.completion.rest,
+               field.x + 4 - state.offset + p.width(crumbs_.completion.typed) + 1, field.y,
+               field.height, p.colors.grayText);
+      }
       return;
     }
     const auto &colors = p.colors;
@@ -995,13 +1021,19 @@ public:
     }
   }
 
-  // Escape stops editing.
+  // Escape stops editing, and Tab, Right and End take what completes the path.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (press.key == Key::Escape && !press.control && !press.alt) {
       auto after = crumbs_.after;
       return tree.act(after, Act::Focus);
     }
+    if (takes(press) && completes(tree, node)) {
+      return set(tree, node, std::string(crumbs_.completion.value));
+    }
     return FieldControl::key(tree, node, press);
+  }
+  bool claims(const Tree &tree, const Node &node, const KeyPress &press) const override {
+    return (takes(press) && completes(tree, node)) || FieldControl::claims(tree, node, press);
   }
 
   // A press on a part gives focus back at once, since it does not edit the path, and holds the part
@@ -1062,6 +1094,15 @@ public:
     auto part = parted(tree, node) ? partAt(tree, node, x, y) : std::nullopt;
     return std::exchange(state.pointedPart, part) != part;
   }
+  bool aside(Tree &tree, Node &node, float x, float y) const override {
+    auto part = parted(tree, node) ? partAt(tree, node, x, y) : std::nullopt;
+    if (!part || *part == kEarlier || !crumbs_.parts[*part].aside.valid()) {
+      return false;
+    }
+    auto aside = crumbs_.parts[*part].aside;
+    aside.invoke();
+    return true;
+  }
   std::string_view cursor(const Tree &tree, const Node &node) const override {
     const auto &state = *stateOf<TextState>(node);
     bool over = state.part || (parted(tree, node) &&
@@ -1096,6 +1137,19 @@ private:
     size_t index = 0;
     Rect area;
   };
+
+  // Whether what is typed can be completed now, and whether a key does it.
+  bool completes(const Tree &tree, const Node &node) const {
+    const auto &state = *stateOf<TextState>(node);
+    const auto &completion = crumbs_.completion;
+    return tree.focus() == node.id && !completion.rest.empty() &&
+           state.editing.value == completion.typed && state.caret == state.anchor &&
+           state.caret == completion.typed.size();
+  }
+  static bool takes(const KeyPress &press) {
+    return !press.shift && !press.control && !press.alt &&
+           (press.key == Key::Tab || press.key == Key::Right || press.key == Key::End);
+  }
 
   // Gives focus to what the declaration says is after it, without an edit having ended.
   void yield(Tree &tree) const {

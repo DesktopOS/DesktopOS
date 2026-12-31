@@ -414,6 +414,12 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
            tree.context(static_cast<float>(event.x), static_cast<float>(event.y));
   }
   if (event.kind == window::Input::kButton &&
+      event.button == static_cast<uint16_t>(::Button::MIDDLE)) {
+    clicks_ = 0;
+    return event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS) &&
+           tree.aside(static_cast<float>(event.x), static_cast<float>(event.y));
+  }
+  if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT)) {
     if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
       if (event.dismissedPopup && !popupTrigger.empty()) {

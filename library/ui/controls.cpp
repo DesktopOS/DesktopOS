@@ -721,6 +721,15 @@ bool Tree::context(float x, float y) {
   }
   return node->element.control->context(*this, *node, x, y);
 }
+bool Tree::aside(float x, float y) {
+  if (!active_ || !overlay_.empty()) {
+    return false;
+  }
+  pointerX_ = x;
+  pointerY_ = y;
+  auto *node = hit(*this, root_, x, y);
+  return node && node->element.control->aside(*this, *node, x, y);
+}
 void Tree::openOverlay(const Id &id) {
   if (overlay_ != id) {
     closeOverlay();
