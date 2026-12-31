@@ -11,6 +11,7 @@
 #include "chipset.h"
 #include "panic_record.h"
 #include "runtime_services.h"
+#include "vt_d.h"
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
 #include <kernel/placement.h>
@@ -325,12 +326,14 @@ int initializationThread(void *context) {
   // Before the first user process, so no device a program drives reaches memory untranslated. See
   // kernel/iommu.md.
   amdvi::start();
+  vtd::start();
 
   buildDeviceTable();
 
 #ifdef DBG
   firmware::madtSelfTest();
   firmware::phatSelfTest();
+  firmware::dmarSelfTest();
   interruptSelfTest();
   randomSelfTest();
   wakeupPreemptionSelfTest();

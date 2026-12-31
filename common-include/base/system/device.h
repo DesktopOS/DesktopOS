@@ -78,8 +78,8 @@ namespace desktop::base {
 //
 // kInvalid for more than kMaxDevicePorts runs, or a run that is empty or extends past the 16-bit
 // I/O space. Ports are accepted on every architecture; only granting them needs an I/O space.
-// kAccessDenied for a requester the kernel keeps for itself: on AMD-Vi, the unit's own function
-// and the requesters IVRS says an I/O APIC or HPET presents, whose interrupts pass unremapped.
+// kAccessDenied for a requester the kernel keeps for itself: on the PC, those firmware says an I/O
+// APIC presents, and on AMD-Vi an HPET's and the unit's own function's as well.
 // kNoMemory if the requester's translation cannot be made.
 SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescription *description,
                                         DeviceHandle *device);

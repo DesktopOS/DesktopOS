@@ -14,8 +14,8 @@
 // What the kernel needs from ACPI before user space exists, read by walking fixed-format tables
 // with no namespace or AML interpreter: the MADT lists processors and interrupt controllers, the
 // FADT gives the line the firmware raises its events on and the registers a suspend writes, IVRS
-// describes the AMD-Vi units (kernel/iommu.md), MCFG says where each bus's configuration space is
-// mapped, and PHAT may say why the machine last reset
+// describes the AMD-Vi units and DMAR the VT-d ones (kernel/iommu.md), MCFG says where each bus's
+// configuration space is mapped, and PHAT may say why the machine last reset
 // (kernel/watchdog.md#why-the-machine-last-reset). Everything else ACPI describes, including
 // power-off and restart (which need the interpreter), belongs to the Acpi service, which runs
 // ACPICA in user space.
@@ -40,6 +40,9 @@ struct MadtProcessor {
 struct MadtIoApic {
   physaddr_t address;
   uint32_t irqBase;
+
+  // The ID DMAR and IVRS name it by.
+  uint8_t id;
 };
 
 // A legacy line the firmware wired somewhere other than its number suggests, and its idle polarity
@@ -110,11 +113,11 @@ private:
   uint32_t length_ = 0;
 };
 
-// A run of variable-length records, as the IVRS table and its blocks are, decoded one at a time by
-// `Decode`. Decode finds the first record at or after `offset` that it reports, sets `offset` to
-// its start and `next` to the offset after it, and fills `entry`. It returns false when no record
-// remains, or when a record contradicts the run's length: a table that contradicts itself cannot
-// be trusted further, so the walk stops there.
+// A run of variable-length records, as the IVRS and DMAR tables and their blocks are, decoded one
+// at a time by `Decode`. Decode finds the first record at or after `offset` that it reports, sets
+// `offset` to its start and `next` to the offset after it, and fills `entry`. It returns false when
+// no record remains, or when a record contradicts the run's length: a table that contradicts itself
+// cannot be trusted further, so the walk stops there.
 template <class Entry, bool (*Decode)(const uint8_t *records, uint32_t length, uint32_t &offset,
                                       uint32_t &next, Entry &entry)>
 class RecordIterator {
@@ -168,8 +171,8 @@ private:
   uint32_t length_ = 0;
 };
 
-// A PCI requester as AMD-Vi names it, its device ID: bus in the high byte, then five bits of
-// device and three of function. The segment is the unit's.
+// A PCI requester as an IOMMU names it (AMD-Vi's device ID, VT-d's source ID): bus in the high
+// byte, then five bits of device and three of function. The segment is the unit's.
 using Requester = uint16_t;
 
 // One device entry of an IVHD block: the requesters the unit sees and the interrupt settings
@@ -275,6 +278,72 @@ bool decodeIvrsBlock(const uint8_t *records, uint32_t length, uint32_t &offset, 
                      IvrsBlock &block);
 using IvrsRange = RecordRange<IvrsBlock, decodeIvrsBlock>;
 
+// One device a DMAR structure names: where it is, by the path from a bus firmware numbered, and for
+// some kinds an ID of its own.
+struct DmarScope {
+  enum class Kind {
+    // One PCI function.
+    kFunction,
+    // A PCI bridge, standing for every function below it.
+    kBridge,
+    // An I/O APIC or HPET, by `id`, whose messages the unit sees from the function the path names.
+    kIoApic,
+    kHpet,
+    // A device ACPI names rather than PCI, by `id`.
+    kAcpiDevice,
+  };
+
+  Kind kind;
+  uint8_t id;
+
+  // The bus the path starts on, then a device and function number for each hop, two bytes each:
+  // every one but the last is a bridge, whose secondary bus the next is on. In the table, which
+  // stays mapped. At least one hop.
+  uint8_t bus;
+  uint8_t hops;
+  const uint8_t *path;
+};
+
+bool decodeDmarScope(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     DmarScope &scope);
+using DmarScopeRange = RecordRange<DmarScope, decodeDmarScope>;
+
+// One of the DMAR structures the kernel uses. The others, about root ports and memory affinity, are
+// skipped.
+struct DmarBlock {
+  enum class Kind {
+    // A unit (DRHD), and the devices behind it.
+    kUnit,
+    // Memory the devices named must reach at its own address (RMRR), `start` to `last`.
+    kReserved,
+    // Integrated devices with address translation caches of their own (SATC), which
+    // `cacheRequired` says they do not work without.
+    kCaches,
+  };
+
+  Kind kind;
+  uint16_t segment;
+
+  // kUnit: where its registers are and how many bytes, and whether every function of the segment
+  // that no other unit names is behind it too.
+  physaddr_t registers;
+  uint64_t registersSize;
+  bool everythingElse;
+
+  // kReserved.
+  physaddr_t start;
+  physaddr_t last;
+
+  // kCaches.
+  bool cacheRequired;
+
+  DmarScopeRange scopes;
+};
+
+bool decodeDmarBlock(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     DmarBlock &block);
+using DmarRange = RecordRange<DmarBlock, decodeDmarBlock>;
+
 // Why the machine last reset, as firmware records it in the Platform Health Assessment Table's
 // reset reason health record (ACPI 6.5, 5.2.31.5).
 struct ResetReason {
@@ -321,6 +390,16 @@ struct Tables {
   bool hasIvrs = false;
   uint32_t ivrsInformation = 0;
 
+  // DMAR, with the width of the addresses the machine's devices can use and its flags: that the
+  // units can remap interrupts, that firmware asks for x2APIC mode not to be used, and that
+  // firmware keeps devices from memory until it hands over.
+  static constexpr uint8_t kDmarInterrupts = 1 << 0;
+  static constexpr uint8_t kDmarX2ApicOptOut = 1 << 1;
+  static constexpr uint8_t kDmarProtectedBoot = 1 << 2;
+  bool hasDmar = false;
+  unsigned dmarAddressBits = 0;
+  uint8_t dmarFlags = 0;
+
   // PHAT's reset reason record.
   bool hasResetReason = false;
   ResetReason resetReason = {};
@@ -337,12 +416,18 @@ MadtRange madtEntries();
 // IVRS's IVHD and IVMD blocks, empty if there is no IVRS. Stays mapped as the MADT does.
 IvrsRange ivrsBlocks();
 
+// DMAR's structures, empty if there is no DMAR. Stays mapped as the MADT does.
+DmarRange dmarBlocks();
+
 #ifdef DBG
 // Checks the MADT decoding against tables built in memory, panicking on a mismatch.
 void madtSelfTest();
 
 // The same for the PHAT's reset reason.
 void phatSelfTest();
+
+// The same for DMAR's structures.
+void dmarSelfTest();
 #endif
 
 // The physical address of a PCI function's configuration space, from MCFG. False if MCFG maps no

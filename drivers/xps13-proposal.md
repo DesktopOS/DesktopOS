@@ -299,9 +299,11 @@ standing in for the LPS0 device; only the laptop shows residency.
 - **TPM.** Built: [the TPM driver](tpm.md#the-interfaces) speaks the Command Response Buffer
   interface, and QEMU's `tpm-crb` tests it. Lock [seals the password](../services/lock.md#the-tpm) to
   PTT the first time it opens the volume.
-- **VT-d** is deferred: the system runs without an IOMMU, there is no external PCIe, and
-  the APIC IDs fit without interrupt remapping. QEMU's `intel-iommu` can test it later.
-  Size L.
+- **VT-d.** Built: the kernel drives all three units, so every PCI device, the GPU included,
+  reaches only its own memory and raises only its own interrupts
+  ([kernel/iommu.md](../kernel/iommu.md#what-the-xpss-firmware-describes)). QEMU's `intel-iommu`
+  tests it (`tools/run.py --iommu intel`). `iommugpu=0` on the boot command line leaves the
+  GPU's unit off, and `iommu=0` all of them.
 
 ## Touchpad
 

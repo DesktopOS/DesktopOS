@@ -17,7 +17,7 @@
 // The part of IOMMU support that does not depend on the kind of unit. Each PCI requester a unit
 // sees gets a translation of its own the first time a Device names it: page tables the unit walks,
 // kept by the unit's driver, an allocator for the device addresses entered there and, where the
-// unit remaps interrupts, a table of the message interrupts the device may raise. Translations
+// unit remaps interrupts, entries for the message interrupts the device may raise. Translations
 // last until the machine stops, shared by every Device made for their requester. See
 // kernel/iommu.md.
 namespace desktop::kernel::iommu {
@@ -40,15 +40,15 @@ public:
   // Entries that are absent are skipped. Does not throw.
   virtual void unmap(uint64_t address, size_t count) = 0;
 
-  // Whether the unit remaps the requester's message interrupts: takes each from a table of the
-  // requester's own, so the device raises only the interrupts entered there.
+  // Whether the unit remaps the requester's message interrupts: takes each from an entry only the
+  // requester may name, so the device raises only the interrupts entered for it.
   virtual bool remapsInterrupts() const { return false; }
 
-  // Enters in the requester's table the message interrupt the processors' interrupt controller
+  // Enters for the requester the message interrupt the processors' interrupt controller
   // takes as `address` and `data`, makes the entry visible to the unit, and replaces `address` and
   // `data` with what the device writes to raise it through the entry. Returns the entry, for
-  // removeInterrupt. Called only when remapsInterrupts(). Throws OutOfMemoryException if the table
-  // is full, and InvalidParameterException for a message the unit cannot remap.
+  // removeInterrupt. Called only when remapsInterrupts(). Throws OutOfMemoryException if no
+  // entry is free, and InvalidParameterException for a message the unit cannot remap.
   virtual unsigned enterInterrupt(uint64_t &, uint32_t &) { throw NotImplementedException(); }
 
   // Removes an entry enterInterrupt made, then waits for the unit to confirm it no longer uses it,
@@ -82,8 +82,8 @@ public:
   virtual uint32_t seenAs(uint32_t requester) const { return requester; }
 
   // Whether the kernel keeps `requester`, one the unit covers, for itself, so that no Device may
-  // be made for it: one whose interrupts the unit must pass as they are, such as an AMD-Vi unit's
-  // own function or the requester an I/O APIC presents.
+  // be made for it: one that raises the kernel's own interrupts, such as an AMD-Vi unit's own
+  // function or the requester an I/O APIC presents.
   virtual bool keeps(uint32_t) const { return false; }
 
   // Creates the tables for a requester seenAs returns, with nothing in them but what the unit

@@ -20,12 +20,13 @@ in [loader.md](library/loader.md#limitations).
   trusted is their input: every service and driver an untrusted program can reach is attack
   surface, and keeping that set small matters more than anything else here (see
   [Services acting for clients](#services-acting-for-clients)).
-- **DMA.** A device an AMD-Vi unit translates is in scope: it reaches only memory allocated for
-  it and raises only interrupts created for it, so a driver or device firmware an attacker takes
+- **DMA.** A device an AMD-Vi or VT-d unit translates is in scope: it reaches only memory allocated
+  for it and raises only interrupts created for it, so a driver or device firmware an attacker takes
   over through its input gains the driver's authority and no more. Out of scope are devices no
-  IOMMU translates, as on a machine booted with `iommu=0`, peers in one isolation group, what
-  firmware does before the kernel starts, and devices handing their own drivers malformed data,
-  until each driver is reviewed for that. [kernel/iommu.md](kernel/iommu.md) lists the
+  IOMMU translates, as on a machine booted with `iommu=0` or the GPU of one booted with
+  `iommugpu=0`, peers in one isolation group, what firmware does before the kernel starts, and
+  devices handing their own drivers malformed data, until each driver is reviewed for that.
+  [kernel/iommu.md](kernel/iommu.md) lists the
   [limits](kernel/iommu.md#what-a-translation-does-not-cover).
 - **Out of scope.** Physical access beyond the [lock screen](services/lock.md), side channels, and
   denial of service by an approved program. [Volume encryption](services/storage.md#encryption)

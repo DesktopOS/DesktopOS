@@ -91,6 +91,7 @@ What power removal takes, and what puts it back:
 | Control registers, descriptor tables, gs/fs bases | each processor's saved state |
 | PAT, system call MSRs, local APIC setup | the same code as boot (`boot::initializeLocalApic`, `boot::initializeSystemCallRegisters`) |
 | Memory types on processors firmware left different | a copy of the boot processor's, written with caches off |
+| The IOMMUs' registers | `iommu::resume`, before the I/O APICs, whose entries may name a VT-d unit's ([iommu.md](iommu.md#the-kernels-part)) |
 | I/O APIC redirection entries | `restoreIoApics`, from `saveIoApics` |
 | The PIT's periodic interrupt, which firmware starts again | `boot::stopLegacyTimer`, as at boot |
 | P-states | `resumePerformanceState`, the governor's choice |

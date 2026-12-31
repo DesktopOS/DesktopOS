@@ -155,63 +155,92 @@ void writeApicRegister(ApicRegister reg, uint32_t value) {
   *addPtr(ApicBase, static_cast<unsigned>(reg)) = value;
 }
 
-void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
-  // Lock IO APIC access and mask interrupts.
-  Spinlock::Region lock(IoApicLock);
+namespace {
+// A redirection entry: in its low half the vector, the line's polarity and trigger, the mask, and
+// for a remapped one the last bit of the index its high half holds the rest of, beside the bit that
+// says it is remapped. Otherwise the high half is the destination's APIC ID, in the top byte.
+constexpr uint32_t kActiveLow = 1u << 13;
+constexpr unsigned kTriggerShift = 15;
+constexpr uint32_t kMasked = 1u << 16;
+constexpr unsigned kIndexLastShift = 11;
+constexpr uint32_t kRemapped = 1u << 16;
+constexpr unsigned kIndexShift = 17;
 
-  for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
-    // The IO APIC vector is sorted from highest base IRQ to lowest.
-    if (itr->irqBase <= irq) {
-      // Program the high dword with the BSP as the destination.
-      *(itr->address) = 0x11 + irq * 2;
-      *(itr->address + 4) = 0;
+// One of an I/O APIC's registers, reached by writing its number and then using the data window, so
+// the lock is held.
+uint32_t readIoApic(const IoApic &ioApic, uint32_t number) {
+  *(ioApic.address) = number;
+  return *(ioApic.address + 4);
+}
 
-      // Program the low dword of the IRQ register.
-      uint32_t value = irq + kIrq0Vector + (static_cast<uint32_t>(ApicDeliveryMode::kFixed) << 8) +
-                       (static_cast<uint32_t>(mode) << 15);
+void writeIoApic(const IoApic &ioApic, uint32_t number, uint32_t value) {
+  *(ioApic.address) = number;
+  *(ioApic.address + 4) = value;
+}
 
-      if (!activeHigh) {
-        value |= 1 << 13;
-      }
+constexpr uint32_t redirectionLow(unsigned input) { return 0x10 + input * 2; }
+constexpr uint32_t redirectionHigh(unsigned input) { return 0x11 + input * 2; }
 
-      *(itr->address) = 0x10 + irq * 2;
-      *(itr->address + 4) = value;
+// The I/O APIC a line is an input of, and which.
+struct IoApicInput {
+  const IoApic &ioApic;
+  unsigned input;
+};
 
-      DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh),
-                static_cast<int>(mode));
-      return;
+IoApicInput ioApicInput(int irq) {
+  // Sorted from the highest first line to the lowest.
+  for (const auto &ioApic : IoApics) {
+    if (static_cast<int>(ioApic.irqBase) <= irq) {
+      return {ioApic, static_cast<unsigned>(irq) - static_cast<unsigned>(ioApic.irqBase)};
     }
   }
 
   throw InvalidOperationException();
 }
 
-// Masks or unmasks one line, leaving its vector, destination and trigger mode unchanged. Bit 16 of
-// the entry's low half is the mask.
+// Writes the entry of a masked line, which `flags`, the bits of its low half besides the vector,
+// may unmask. The remapper is asked outside the lock, whose level is above its own.
+void route(const IoApicInput &at, unsigned line, uint32_t flags) {
+  auto vector = static_cast<uint8_t>(kIrq0Vector + line);
+  uint32_t low = vector | (static_cast<uint32_t>(ApicDeliveryMode::kFixed) << 8) | flags;
+
+  // The boot processor, whose APIC ID is zero.
+  uint32_t high = 0;
+  if (at.ioApic.remapper) {
+    auto index = at.ioApic.remapper->route(line, vector, (flags & (1u << kTriggerShift)) != 0);
+    low |= ((index >> 15) & 1) << kIndexLastShift;
+    high = ((index & 0x7fff) << kIndexShift) | kRemapped;
+  }
+
+  Spinlock::Region lock(IoApicLock);
+  writeIoApic(at.ioApic, redirectionHigh(at.input), high);
+  writeIoApic(at.ioApic, redirectionLow(at.input), low);
+}
+} // namespace
+
+void writeIoApicIrq(int irq, bool activeHigh, IrqTriggerMode mode) {
+  auto at = ioApicInput(irq);
+  {
+    Spinlock::Region lock(IoApicLock);
+    writeIoApic(at.ioApic, redirectionLow(at.input),
+                readIoApic(at.ioApic, redirectionLow(at.input)) | kMasked);
+  }
+
+  route(at, static_cast<unsigned>(irq),
+        (activeHigh ? 0 : kActiveLow) | (static_cast<uint32_t>(mode) << kTriggerShift));
+  DbgPrintf("Programming IRQ %d, active %d, trigger %d", irq, static_cast<int>(activeHigh),
+            static_cast<int>(mode));
+}
+
+// Masks or unmasks one line, leaving its vector, destination and trigger mode unchanged.
 //
 // Read-modify-write under the same lock writeIoApicIrq takes, since the index register write and
 // data window access must not be interleaved with another processor's.
 void maskIoApicIrq(int irq, bool masked) {
+  auto at = ioApicInput(irq);
   Spinlock::Region lock(IoApicLock);
-
-  for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
-    if (itr->irqBase <= irq) {
-      *(itr->address) = 0x10 + irq * 2;
-      auto value = *(itr->address + 4);
-
-      if (masked) {
-        value |= 1u << 16;
-      } else {
-        value &= ~(1u << 16);
-      }
-
-      *(itr->address) = 0x10 + irq * 2;
-      *(itr->address + 4) = value;
-      return;
-    }
-  }
-
-  throw InvalidOperationException();
+  auto value = readIoApic(at.ioApic, redirectionLow(at.input));
+  writeIoApic(at.ioApic, redirectionLow(at.input), masked ? (value | kMasked) : (value & ~kMasked));
 }
 
 // Every wired line's redirection entry, for restoring after a suspend: power removal resets the
@@ -224,8 +253,38 @@ static bool SavedRedirectionValid[kWiredLineCount];
 // The number of redirection entries an I/O APIC has, from its version register's maximum entry
 // field (the count minus one).
 static unsigned redirectionCount(const IoApic &ioApic) {
-  *(ioApic.address) = 1;
-  return ((*(ioApic.address + 4) >> 16) & 0xff) + 1;
+  return ((readIoApic(ioApic, 1) >> 16) & 0xff) + 1;
+}
+
+void remapIoApic(uint8_t id, IoApicRemapper &remapper) {
+  for (auto &ioApic : IoApics) {
+    if (ioApic.id != id) {
+      continue;
+    }
+
+    unsigned count = 0;
+    {
+      Spinlock::Region lock(IoApicLock);
+      count = redirectionCount(ioApic);
+    }
+
+    ioApic.remapper = &remapper;
+    for (unsigned input = 0; input < count; ++input) {
+      uint32_t low = 0;
+      {
+        Spinlock::Region lock(IoApicLock);
+        low = readIoApic(ioApic, redirectionLow(input));
+        writeIoApic(ioApic, redirectionLow(input), low | kMasked);
+      }
+
+      // Only the lines this kernel set up, which name the vector it gives each. The unit refuses
+      // the format the others are in.
+      auto line = static_cast<unsigned>(ioApic.irqBase) + input;
+      if ((line < kWiredLineCount) && ((low & 0xff) == kIrq0Vector + line)) {
+        route({ioApic, input}, line, low & (kActiveLow | (1u << kTriggerShift) | kMasked));
+      }
+    }
+  }
 }
 
 void saveIoApics() {
@@ -243,10 +302,8 @@ void saveIoApics() {
         break;
       }
 
-      *(ioApic.address) = 0x10 + entry * 2;
-      uint64_t low = *(ioApic.address + 4);
-      *(ioApic.address) = 0x11 + entry * 2;
-      uint64_t high = *(ioApic.address + 4);
+      uint64_t low = readIoApic(ioApic, redirectionLow(entry));
+      uint64_t high = readIoApic(ioApic, redirectionHigh(entry));
       SavedRedirections[line] = (high << 32) | low;
       SavedRedirectionValid[line] = true;
     }
@@ -265,10 +322,9 @@ void restoreIoApics() {
       }
 
       // The destination first, then the low half, whose mask bit may enable the line.
-      *(ioApic.address) = 0x11 + entry * 2;
-      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line] >> 32);
-      *(ioApic.address) = 0x10 + entry * 2;
-      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line]);
+      writeIoApic(ioApic, redirectionHigh(entry),
+                  static_cast<uint32_t>(SavedRedirections[line] >> 32));
+      writeIoApic(ioApic, redirectionLow(entry), static_cast<uint32_t>(SavedRedirections[line]));
     }
   }
 }
@@ -285,23 +341,16 @@ void maskIoApicsExcept(const uint32_t *keep, size_t count) {
         continue;
       }
 
-      *(ioApic.address) = 0x10 + entry * 2;
-      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line]) | (1u << 16);
+      writeIoApic(ioApic, redirectionLow(entry),
+                  static_cast<uint32_t>(SavedRedirections[line]) | kMasked);
     }
   }
 }
 
 // The current redirection entry, for the self test, which has no other way to check the mask.
 uint32_t readIoApicIrq(int irq) {
+  auto at = ioApicInput(irq);
   Spinlock::Region lock(IoApicLock);
-
-  for (auto itr = IoApics.cbegin(); itr != IoApics.cend(); ++itr) {
-    if (itr->irqBase <= irq) {
-      *(itr->address) = 0x10 + irq * 2;
-      return *(itr->address + 4);
-    }
-  }
-
-  throw InvalidOperationException();
+  return readIoApic(at.ioApic, redirectionLow(at.input));
 }
 } // namespace desktop::kernel

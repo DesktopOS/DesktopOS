@@ -19,5 +19,6 @@ kernel_cpp_sources += files(
   'panic_variables.cpp',
   'power.cpp',
   'runtime_services.cpp',
+  'vt_d.cpp',
   'watchdog.cpp',
 )

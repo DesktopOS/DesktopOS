@@ -71,9 +71,28 @@ constexpr uint32_t kApicEnabled = 0x100;
 
 enum class IrqTriggerMode { kEdge = 0, kLevel = 1 };
 
+// What an IOMMU that remaps an I/O APIC's interrupts does for it: a redirection entry then names an
+// entry of the unit's table, which holds the vector and processor, rather than those themselves.
+class IoApicRemapper {
+public:
+  // Has the entry for `line` deliver `vector` to the boot processor, signalled as `level` says, and
+  // returns its index. The line is masked meanwhile. Throws OutOfMemoryException if the table is
+  // full.
+  virtual unsigned route(unsigned line, uint8_t vector, bool level) = 0;
+
+protected:
+  ~IoApicRemapper() = default;
+};
+
 struct IoApic {
   volatile uint32_t *address;
   uint_fast32_t irqBase;
+
+  // The ID firmware's tables name it by.
+  uint8_t id;
+
+  // Null while its interrupts go to the processors as its entries say.
+  IoApicRemapper *remapper = nullptr;
 };
 
 constexpr uint8_t kDpcVector = 0x20;
@@ -159,6 +178,11 @@ void stopApicTimer();
 // Writes a register other than kIcrLow and kIcrHigh, which only sendIpi and its relatives write.
 void writeApicRegister(ApicRegister reg, uint32_t value);
 void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTriggerMode::kEdge);
+
+// Has the I/O APIC firmware names `id` raise its interrupts through `remapper` from here on,
+// rewriting the entries of the lines already set up and masking the rest. For an IOMMU's driver,
+// once the unit remaps, at boot.
+void remapIoApic(uint8_t id, IoApicRemapper &remapper);
 
 // Masks or unmasks one line, leaving the rest of its redirection entry unchanged; and reads the
 // current entry.

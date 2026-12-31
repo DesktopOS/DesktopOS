@@ -177,6 +177,93 @@ void phatSelfTest() {
     panic("A PHAT without a reset reason gave one");
   }
 }
+
+// Checks DMAR's structures against the Dell XPS 13 DX13260's own: a unit for the graphics, one for
+// three other functions, one for everything else with the I/O APIC and HPET, the devices that need
+// address translation caches, and a structure of a kind the walk skips. Then that a reserved range
+// is found, and that a table cut short stops the walk.
+void dmarSelfTest() {
+  constexpr uint8_t kXps[] = {
+      // clang-format off
+      0, 0, 24, 0, 0, 4, 0, 0, 0x00, 0x00, 0x80, 0xfc, 0, 0, 0, 0,
+      1, 8, 0, 0, 0, 0, 0x02, 0,
+      0, 0, 40, 0, 0, 4, 0, 0, 0x00, 0x00, 0x81, 0xfc, 0, 0, 0, 0,
+      1, 8, 0, 0, 0, 0, 0x04, 0,
+      1, 8, 0, 0, 0, 0, 0x0a, 0,
+      1, 8, 0, 0, 0, 0, 0x0b, 0,
+      0, 0, 32, 0, 1, 4, 0, 0, 0x00, 0x00, 0x82, 0xfc, 0, 0, 0, 0,
+      3, 8, 0, 0, 2, 0, 0x1e, 7,
+      4, 8, 0, 0, 0, 0, 0x1e, 6,
+      5, 0, 24, 0, 1, 0, 0, 0,
+      1, 8, 0, 0, 0, 0, 0x02, 0,
+      1, 8, 0, 0, 0, 0, 0x0b, 0,
+      6, 0, 24, 0, 0, 0, 0, 0,
+      1, 8, 0x1f, 0, 0, 0, 0x02, 0,
+      1, 8, 0x1c, 0, 0, 0, 0x0b, 0,
+      // clang-format on
+  };
+  static_assert(sizeof(kXps) == 192 - 48);
+
+  unsigned units = 0;
+  unsigned functions = 0;
+  unsigned caches = 0;
+  auto ioApic = false;
+  auto hpet = false;
+  for (const auto &block : DmarRange(kXps, sizeof(kXps))) {
+    if (block.kind == DmarBlock::Kind::kCaches) {
+      caches += block.cacheRequired ? 1 : 0;
+      continue;
+    }
+    if ((block.kind != DmarBlock::Kind::kUnit) ||
+        (block.registers != 0xfc800000 + units * 0x10000) || (block.registersSize != 0x10000) ||
+        (block.everythingElse != (units == 2))) {
+      panic("A DMAR unit decoded wrongly");
+    }
+
+    ++units;
+    for (const auto &scope : block.scopes) {
+      if (scope.bus || (scope.hops != 1)) {
+        panic("A DMAR device scope's path decoded wrongly");
+      }
+      functions += (scope.kind == DmarScope::Kind::kFunction) ? 1 : 0;
+      ioApic |= (scope.kind == DmarScope::Kind::kIoApic) && (scope.id == 2) &&
+                (scope.path[0] == 0x1e) && (scope.path[1] == 7);
+      hpet |= (scope.kind == DmarScope::Kind::kHpet) && (scope.path[1] == 6);
+    }
+  }
+  if ((units != 3) || (functions != 4) || (caches != 1) || !ioApic || !hpet) {
+    panic("A DMAR's units or the devices they name were missed");
+  }
+
+  // A range two hops from its bus, then the same table a byte short.
+  constexpr uint8_t kRange[] = {
+      // clang-format off
+      1, 0, 34, 0, 0, 0, 1, 0,
+      0x00, 0x00, 0x00, 0x7c, 0, 0, 0, 0,
+      0xff, 0xff, 0xff, 0x7f, 0, 0, 0, 0,
+      1, 10, 0, 0, 0, 3, 0x1c, 0, 0, 1,
+      // clang-format on
+  };
+  constexpr uint32_t kRangeLength = sizeof(kRange);
+  auto found = 0;
+  for (const auto &block : DmarRange(kRange, kRangeLength)) {
+    for (const auto &scope : block.scopes) {
+      found += ((block.kind == DmarBlock::Kind::kReserved) && (block.segment == 1) &&
+                (block.start == 0x7c000000) && (block.last == 0x7fffffff) && (scope.bus == 3) &&
+                (scope.hops == 2))
+                   ? 1
+                   : 0;
+    }
+  }
+  if (found != 1) {
+    panic("A DMAR reserved range decoded wrongly");
+  }
+
+  for (const auto &block : DmarRange(kRange, kRangeLength - 1)) {
+    (void)block;
+    panic("A DMAR structure past its table was read");
+  }
+}
 } // namespace desktop::kernel::boot::firmware
 
 #endif

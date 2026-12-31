@@ -2302,10 +2302,13 @@ def main() -> int:
     )
     parser.add_argument(
         "--iommu",
-        action="store_true",
+        nargs="?",
+        const="default",
+        choices=("amd", "intel"),
         help="give the machine an IOMMU, which the kernel drives: on the virt board an SMMUv3 in front of PCIe,"
-        " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit in front of every"
-        " PCI device. A test run also gets QEMU's iommu-testdev. See kernel/iommu.md",
+        " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit (amd, the default)"
+        " or a VT-d one (intel) in front of every PCI device. A test run also gets QEMU's iommu-testdev. See"
+        " kernel/iommu.md",
     )
     parser.add_argument(
         "--usb",
@@ -2470,6 +2473,9 @@ def main() -> int:
             raise SystemExit("--mac is a machine for the aarch64 build.")
         if arguments.tpm or arguments.disk or arguments.graphics == "vulkan":
             raise SystemExit("--tpm, --disk and --graphics vulkan need the virt board, which --mac replaces.")
+
+    if arguments.iommu in ("amd", "intel") and arguments.architecture != "x86_64":
+        raise SystemExit("--iommu amd and --iommu intel are the PC's units; the virt board has one kind.")
 
     if arguments.iommu and arguments.graphics == "vulkan":
         raise SystemExit("--iommu needs the ordinary virtio GPU, which --graphics vulkan replaces.")
@@ -2696,7 +2702,7 @@ def main() -> int:
     # QEMU's iommu-testdev, which drivers/iommutest makes write where translation should let it and where it should
     # not.
     if arguments.iommu:
-        command = add_iommu(command, arguments.architecture)
+        command = add_iommu(command, arguments.architecture, arguments.iommu)
         if arguments.mode == "test":
             memory = command.index("-m")
             command = [*command[:memory], "-device", "iommu-testdev", *command[memory:]]
@@ -2838,13 +2844,13 @@ def main() -> int:
     return result
 
 
-def add_iommu(command: list[str], architecture: str) -> list[str]:
+def add_iommu(command: list[str], architecture: str, kind: str) -> list[str]:
     """The machine with its IOMMU, and its virtio devices told to require translation (iommu_platform), without
     which QEMU's virtio devices reach memory at physical addresses whatever the IOMMU says. Such a device is
     modern-only.
 
-    The PC's AMD-Vi unit is a device, placed right after the machine so that it exists before any PCI device QEMU
-    creates and covers them all. Its model translates for QEMU's own devices only with dma-remap, and under KVM remaps
+    The PC's unit is a device, placed right after the machine so that it exists before any PCI device QEMU creates and
+    covers them all. AMD-Vi's model translates for QEMU's own devices only with dma-remap, and under KVM either remaps
     interrupts only where QEMU emulates the I/O APIC, which is kernel-irqchip=split.
 
     The virt board builds an SMMUv3 into itself when asked, in front of its PCIe root complex only, so its virtio
@@ -2852,7 +2858,7 @@ def add_iommu(command: list[str], architecture: str) -> list[str]:
     virtio-mmio, untranslated, keeping that transport and a device no IOMMU translates covered."""
     machine = command.index("-M") + 1
     if architecture != "aarch64":
-        unit = ["-device", "amd-iommu,intremap=on,dma-remap=on"]
+        unit = ["-device", "intel-iommu,intremap=on" if kind == "intel" else "amd-iommu,intremap=on,dma-remap=on"]
         split = ",kernel-irqchip=split" if "accel=kvm" in command[machine] else ""
         moved = [*command[:machine], command[machine] + split, *unit, *command[machine + 1 :]]
         for index in range(1, len(moved)):

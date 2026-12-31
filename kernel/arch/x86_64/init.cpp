@@ -661,7 +661,8 @@ void initializeProcessors() {
                            entry.ioApic.address, kPageSize, MemoryPermissions::kReadWrite,
                            MemoryCache::kStrongUncacheable)),
 
-                       .irqBase = entry.ioApic.irqBase};
+                       .irqBase = entry.ioApic.irqBase,
+                       .id = entry.ioApic.id};
 
       IoApics.insert(itr, ioapic);
       break;

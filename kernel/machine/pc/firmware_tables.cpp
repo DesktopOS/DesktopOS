@@ -211,6 +211,46 @@ constexpr uint32_t kEntryUid = 22;
 constexpr uint8_t kUidInteger = 1;
 constexpr uint8_t kUidString = 2;
 
+// DMAR: the header, the address width less one, flags and ten reserved bytes, then the structures,
+// each starting with a 16-bit type and a 16-bit length that covers the whole structure.
+constexpr uint32_t kDmarAddressWidth = sizeof(TableHeader);
+constexpr uint32_t kDmarFlags = sizeof(TableHeader) + 1;
+constexpr uint32_t kDmarBlocks = sizeof(TableHeader) + 12;
+constexpr uint32_t kDmarBlockHeader = 4;
+
+enum DmarBlockType : uint16_t {
+  kDmarUnit = 0,
+  kDmarReserved = 1,
+  kDmarCaches = 5,
+};
+
+// The structures' fields, by offset. All have flags at the same place and the segment at the same
+// place; a unit's register window is a power of two of 4 KB pages.
+constexpr uint32_t kDmarBlockFlags = 4;
+constexpr uint32_t kDmarSegment = 6;
+constexpr uint32_t kDmarUnitSize = 5;
+constexpr uint32_t kDmarUnitRegisters = 8;
+constexpr uint32_t kDmarUnitScopes = 16;
+constexpr uint32_t kDmarReservedStart = 8;
+constexpr uint32_t kDmarReservedLast = 16;
+constexpr uint32_t kDmarReservedScopes = 24;
+constexpr uint32_t kDmarCachesScopes = 8;
+constexpr uint8_t kDmarEverythingElse = 1 << 0;
+constexpr uint8_t kDmarCacheRequired = 1 << 0;
+
+// A device scope: its type, its length, flags, an ID, the bus its path starts on, and the path.
+constexpr uint32_t kDmarScopeId = 4;
+constexpr uint32_t kDmarScopeBus = 5;
+constexpr uint32_t kDmarScopePath = 6;
+
+enum DmarScopeType : uint8_t {
+  kDmarScopeFunction = 1,
+  kDmarScopeBridge = 2,
+  kDmarScopeIoApic = 3,
+  kDmarScopeHpet = 4,
+  kDmarScopeAcpiDevice = 5,
+};
+
 // PHAT: the header, then records, each starting with a type and a length that covers the whole
 // record. A firmware health record names what it is about by a GUID, and where what follows is its
 // own starts, from the record's start.
@@ -373,10 +413,11 @@ void readFadt(const TableHeader *fadt, Tables &tables) {
   }
 }
 
-// The MADT and IVRS stay mapped for the life of the machine: madtEntries() and ivrsBlocks() return
-// ranges over them, and re-reading firmware memory for each query gains nothing.
+// These stay mapped for the life of the machine: madtEntries(), ivrsBlocks() and dmarBlocks()
+// return ranges over them, and re-reading firmware memory for each query gains nothing.
 const MadtHeader *Madt;
 const TableHeader *Ivrs;
+const TableHeader *Dmar;
 Tables Read;
 bool HasRead;
 
@@ -434,6 +475,21 @@ void readRootTable(const TableHeader *root, size_t stride, Tables &tables) {
       tables.hasIvrs = true;
       memcpy(&tables.ivrsInformation, addPtr(table, kIvrsInformation),
              sizeof(tables.ivrsInformation));
+      continue;
+    }
+
+    if (signatureIs(table->signature, "DMAR") && !Dmar) {
+      if (table->length < kDmarBlocks) {
+        DbgPrintf("DMAR is shorter than its header");
+        unmapTable(table);
+        continue;
+      }
+
+      Dmar = table;
+      auto bytes = reinterpret_cast<const uint8_t *>(table);
+      tables.hasDmar = true;
+      tables.dmarAddressBits = bytes[kDmarAddressWidth] + 1u;
+      tables.dmarFlags = bytes[kDmarFlags];
       continue;
     }
 
@@ -659,6 +715,115 @@ IvrsRange ivrsBlocks() {
                    Ivrs->length - kIvrsBlocks);
 }
 
+bool decodeDmarScope(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     DmarScope &scope) {
+  while ((offset < length) && (length - offset >= kDmarScopePath)) {
+    auto record = records + offset;
+    uint32_t size = record[1];
+    if ((size < kDmarScopePath) || (size > length - offset)) {
+      return false;
+    }
+
+    next = offset + size;
+    scope = {};
+    scope.id = record[kDmarScopeId];
+    scope.bus = record[kDmarScopeBus];
+    scope.hops = static_cast<uint8_t>((size - kDmarScopePath) / 2);
+    scope.path = record + kDmarScopePath;
+
+    auto known = scope.hops != 0;
+    switch (record[0]) {
+    case kDmarScopeFunction:
+      scope.kind = DmarScope::Kind::kFunction;
+      break;
+    case kDmarScopeBridge:
+      scope.kind = DmarScope::Kind::kBridge;
+      break;
+    case kDmarScopeIoApic:
+      scope.kind = DmarScope::Kind::kIoApic;
+      break;
+    case kDmarScopeHpet:
+      scope.kind = DmarScope::Kind::kHpet;
+      break;
+    case kDmarScopeAcpiDevice:
+      scope.kind = DmarScope::Kind::kAcpiDevice;
+      break;
+    default:
+      known = false;
+      break;
+    }
+
+    if (known) {
+      return true;
+    }
+    offset = next;
+  }
+
+  return false;
+}
+
+bool decodeDmarBlock(const uint8_t *records, uint32_t length, uint32_t &offset, uint32_t &next,
+                     DmarBlock &block) {
+  while ((offset < length) && (length - offset >= kDmarBlockHeader)) {
+    auto record = records + offset;
+    uint32_t size = readField<uint16_t>(record, 2);
+    if ((size < kDmarBlockHeader) || (size > length - offset)) {
+      return false;
+    }
+
+    next = offset + size;
+    block = {};
+
+    uint32_t scopes = 0;
+    switch (readField<uint16_t>(record, 0)) {
+    case kDmarUnit:
+      block.kind = DmarBlock::Kind::kUnit;
+      scopes = kDmarUnitScopes;
+      break;
+    case kDmarReserved:
+      block.kind = DmarBlock::Kind::kReserved;
+      scopes = kDmarReservedScopes;
+      break;
+    case kDmarCaches:
+      block.kind = DmarBlock::Kind::kCaches;
+      scopes = kDmarCachesScopes;
+      break;
+    default:
+      offset = next;
+      continue;
+    }
+
+    if (size < scopes) {
+      return false;
+    }
+
+    block.segment = readField<uint16_t>(record, kDmarSegment);
+    block.scopes = DmarScopeRange(record + scopes, size - scopes);
+    if (block.kind == DmarBlock::Kind::kUnit) {
+      block.registers = readField<uint64_t>(record, kDmarUnitRegisters);
+      block.registersSize = uint64_t{0x1000} << (record[kDmarUnitSize] & 0xf);
+      block.everythingElse = (record[kDmarBlockFlags] & kDmarEverythingElse) != 0;
+    } else if (block.kind == DmarBlock::Kind::kReserved) {
+      block.start = readField<uint64_t>(record, kDmarReservedStart);
+      block.last = readField<uint64_t>(record, kDmarReservedLast);
+    } else {
+      block.cacheRequired = (record[kDmarBlockFlags] & kDmarCacheRequired) != 0;
+    }
+    return true;
+  }
+
+  return false;
+}
+
+DmarRange dmarBlocks() {
+  if (!Dmar) {
+    return DmarRange();
+  }
+
+  return DmarRange(reinterpret_cast<const uint8_t *>(Dmar) + kDmarBlocks,
+                   Dmar->length - kDmarBlocks);
+}
+
 bool configurationAddress(uint16_t segment, uint8_t bus, uint8_t device, uint8_t function,
                           physaddr_t &address) {
   for (size_t i = 0; i < ConfigurationWindowCount; ++i) {
@@ -736,7 +901,8 @@ void MadtIterator::decode() {
 
       auto ioapic = reinterpret_cast<const MadtIoApicEntry *>(subheader);
       entry_.kind = MadtEntry::Kind::kIoApic;
-      entry_.ioApic = {.address = ioapic->address, .irqBase = ioapic->globalIrqBase};
+      entry_.ioApic = {
+          .address = ioapic->address, .irqBase = ioapic->globalIrqBase, .id = ioapic->id};
 
       return;
     }
