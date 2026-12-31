@@ -1,8 +1,8 @@
 #include "filetypes.h"
 #include "textsearch.h"
+#include "walk.h"
 #include <algorithm>
 #include <base/log.h>
-#include <base/rpc/client.h>
 #include <base/vfs.h>
 #include <cerrno>
 #include <chrono>
@@ -30,16 +30,10 @@ constexpr size_t kMost = 10000;
 constexpr auto kSettle = std::chrono::milliseconds(150), kPause = std::chrono::milliseconds(10);
 constexpr auto kToldEvery = std::chrono::milliseconds(100);
 
-std::string below(const std::string &folder, std::string_view name) {
-  auto path = folder == "/" ? std::string() : folder;
-  return path.append("/").append(name);
-}
-
-// One search, on the thread doing it. Folders are read through their own channels rather than the
-// C library, which gives no sizes or times with the names and walks each path from the root.
-class Walk {
+// One search, on the thread doing it.
+class Seeking {
 public:
-  Walk(const Query &query, const Operations::Job &job, std::function<void(Found)> tell)
+  Seeking(const Query &query, const Operations::Job &job, std::function<void(Found)> tell)
       : query_(query), job_(job), tell_(std::move(tell)), text_(query.text) {}
 
   void run() {
@@ -51,19 +45,13 @@ public:
       std::this_thread::sleep_for(kPause);
     }
     auto start = told_ = Clock::now();
-    base::Channel channel;
-    uint64_t device = 0;
-    if (vfs::openRoot(channel, device) != SystemCallError::kSuccess) {
+    if (!walk_.open()) {
       ++unread_;
       tell(true);
       return;
     }
-    base::rpc::Client transport(std::move(channel), rpc::Directory::kInterfaceId);
-    rpc::Directory::Client root(transport);
-    root_ = &root;
-    device_ = device;
     if (query_.paths.empty()) {
-      walk(query_.folder);
+      walk_.over(query_.folder);
     }
     for (const auto &path : query_.paths) {
       if (!over()) {
@@ -78,98 +66,21 @@ public:
   }
 
 private:
-  // A folder on the way to the one being read: its channel, which the folders in it are opened
-  // from, and those still to go into.
-  struct Level {
-    std::string path;
-    uint64_t device = 0;
-    std::unique_ptr<base::rpc::Client> transport; // null for the root
-    std::unique_ptr<rpc::Directory::Client> opened;
-    rpc::Directory::Client *directory = nullptr;
-    std::vector<std::string> folders;
-    size_t next = 0;
-  };
-
   bool over() const { return job_.canceled() || found_ == kMost; }
 
-  // Reads a folder and everything below it. Each folder's own entries come before what is in the
-  // folders among them.
-  void walk(const std::string &path) {
-    std::vector<Level> levels;
-    if (path == "/") {
-      levels.push_back({.path = path, .device = device_, .directory = root_});
-    } else {
-      auto opened = vfs::openPath(*root_, path, device_);
-      if (!opened.directory.valid()) {
-        ++unread_;
-        return;
-      }
-      levels.push_back(level(path, opened.device, std::move(opened.directory)));
-    }
-    read(levels.back());
-    while (!levels.empty() && !over()) {
-      auto &at = levels.back();
-      if (at.next == at.folders.size()) {
-        levels.pop_back();
-        continue;
-      }
-      const auto &name = at.folders[at.next++];
-      auto request = at.directory->openDirectoryRequest();
-      request.setName(name.c_str());
-      auto answer = request.send().wait();
-      if (!answer.ok()) {
-        // One that has gone since it was listed holds nothing.
-        unread_ += answer.status() != SystemCallError::kNotFound;
-        continue;
-      }
-      // A search stays on the volume it began on, but one of the namespace's own top folder takes
-      // in the volumes mounted there.
-      auto device = answer.results().getDevice() ? answer.results().getDevice() : at.device;
-      if (device != at.device && at.path != "/") {
-        continue;
-      }
-      auto within = level(below(at.path, name), device, answer.handles.directory.take());
-      read(within);
-      levels.push_back(std::move(within));
-    }
+  // An entry of a folder walked over, and then the contents of the files among them.
+  bool found(const std::string &folder, const ::DirectoryEntry::Reader &entry) {
+    Item item;
+    item.name = entry.getName().cStr();
+    item.folder = entry.getKind() == ::Kind::DIRECTORY;
+    item.size = entry.getSize();
+    item.modified = entry.getModified();
+    item.allocated = entry.getAllocated();
+    item.path = below(folder, item.name);
+    return consider(std::move(item), entry.getKind());
   }
-
-  static Level level(std::string path, uint64_t device, base::Channel channel) {
-    Level level{.path = std::move(path), .device = device};
-    level.transport =
-        std::make_unique<base::rpc::Client>(std::move(channel), rpc::Directory::kInterfaceId);
-    level.opened = std::make_unique<rpc::Directory::Client>(*level.transport);
-    level.directory = level.opened.get();
-    return level;
-  }
-
-  // Goes over the names in a folder, and then the contents of the files among them.
-  void read(Level &level) {
-    std::vector<Item> files;
-    for (uint32_t cursor = 0; !over();) {
-      auto request = level.directory->listRequest();
-      request.setCursor(cursor);
-      auto answer = request.send().wait();
-      if (!answer.ok()) {
-        ++unread_;
-        break;
-      }
-      for (auto entry : answer.results().getEntries()) {
-        Item item;
-        item.name = entry.getName().cStr();
-        item.folder = entry.getKind() == ::Kind::DIRECTORY;
-        item.size = entry.getSize();
-        item.modified = entry.getModified();
-        item.allocated = entry.getAllocated();
-        item.path = below(level.path, item.name);
-        consider(std::move(item), entry.getKind(), level.folders, files);
-      }
-      cursor = answer.results().getNext();
-      if (!answer.results().getMore()) {
-        break;
-      }
-    }
-    for (auto &file : files) {
+  void lookInFiles() {
+    for (auto &file : std::exchange(within_, {})) {
       if (over()) {
         return;
       }
@@ -182,35 +93,34 @@ private:
   }
 
   // Adds an entry whose name holds what is sought, and otherwise puts it among the files to look
-  // in; and puts a folder among those to go into.
-  void consider(Item item, ::Kind kind, std::vector<std::string> &folders,
-                std::vector<Item> &files) {
+  // in; and answers whether it is a folder to go into.
+  bool consider(Item item, ::Kind kind) {
     ++names_;
     if (over() || (!query_.hidden && item.hidden())) {
-      return;
+      return false;
     }
-    if (item.folder && std::ranges::find(query_.without, item.path) == query_.without.end()) {
-      folders.push_back(item.name);
-    }
+    bool within =
+        item.folder && std::ranges::find(query_.without, item.path) == query_.without.end();
     if (!filesystem::nameHolds(item.name, query_.text)) {
       if (query_.contents && kind == ::Kind::FILE && item.size &&
           query_.filter.matches(item.name)) {
-        files.push_back(std::move(item));
+        within_.push_back(std::move(item));
       }
-      return;
+      return within;
     }
     // The browser has the names in the folder it shows.
     if (parent(item.path) == query_.folder) {
-      return;
+      return within;
     }
     if (kind == ::Kind::SYMLINK) {
       // Shown as what it leads to, and not gone into, since that is elsewhere or was seen already.
-      auto target = vfs::openPath(*root_, item.path, device_);
+      auto target = vfs::openPath(walk_.root(), item.path, walk_.device());
       item.folder = target.ok() && target.directory.valid();
     }
     if (item.folder || query_.filter.matches(item.name)) {
       add(std::move(item));
     }
+    return within;
   }
 
   // Looks at one path, with everything in it, where a walk of the folder would come to it.
@@ -233,18 +143,14 @@ private:
     item.modified = static_cast<uint64_t>(std::max<time_t>(about.st_mtime, 0));
     item.allocated = static_cast<uint64_t>(about.st_blocks) * 512;
     item.path = path;
-    std::vector<std::string> folders;
-    std::vector<Item> files;
     auto kind = item.folder              ? ::Kind::DIRECTORY
                 : S_ISLNK(about.st_mode) ? ::Kind::SYMLINK
                 : S_ISREG(about.st_mode) ? ::Kind::FILE
                                          : ::Kind::STREAM;
-    consider(std::move(item), kind, folders, files);
-    if (!files.empty() && holds(files.front().path)) {
-      add(std::move(files.front()));
-    }
-    if (!folders.empty()) {
-      walk(path);
+    bool within = consider(std::move(item), kind);
+    lookInFiles();
+    if (within) {
+      walk_.over(path);
     }
   }
 
@@ -293,9 +199,14 @@ private:
   const Operations::Job &job_;
   std::function<void(Found)> tell_;
   TextSearch text_;
-  rpc::Directory::Client *root_ = nullptr;
-  uint64_t device_ = 0;
-  std::vector<Item> items_; // not told of yet
+  FolderWalk walk_{
+      {.over = [this] { return over(); },
+       .entry = [this](const std::string &folder,
+                       const ::DirectoryEntry::Reader &entry) { return found(folder, entry); },
+       .read = [this] { lookInFiles(); },
+       .unread = [this] { ++unread_; }}};
+  std::vector<Item> within_; // the files to look in of the folder being gone over
+  std::vector<Item> items_;  // not told of yet
   size_t found_ = 0, unread_ = 0;
   size_t names_ = 0, files_ = 0; // gone over, for the log
   Clock::time_point told_;
@@ -303,20 +214,9 @@ private:
 } // namespace
 
 std::shared_ptr<Operations::Job> Operations::search(Query query, std::function<void(Found)> found) {
-  auto told = std::make_shared<std::function<void(Found)>>(std::move(found));
-  return queue(
-      [this, query = std::move(query), told, alive = std::weak_ptr<bool>(alive_)](Job &job,
-                                                                                  Result &) {
-        Walk walk(query, job, [&](Found some) {
-          executor_.post([told, alive, some = std::move(some)]() mutable {
-            if (auto living = alive.lock(); living && *living) {
-              (*told)(std::move(some));
-            }
-          });
-        });
-        walk.run();
-      },
-      {});
+  return queue([query = std::move(query), tell = telling(std::move(found))](
+                   Job &job, Result &) { Seeking(query, job, tell).run(); },
+               {});
 }
 
 void Search::look(std::optional<Query> query, uint64_t request) {

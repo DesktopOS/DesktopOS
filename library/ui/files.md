@@ -17,6 +17,8 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
 | PreviewWindow | [preview_window.h](../../user-include/ui/files/preview_window.h) | A modeless dialog showing the browser's selection in a pane, which Space opens and closes and which follows the selection. |
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
+| InfoWindow | [info_window.h](../../user-include/ui/files/info_window.h) | A modeless dialog saying [what is known](#info) of the browser's selection, or of the folder it shows. |
+| Examiner | [examine.h](../../user-include/ui/files/examine.h) | Finds that out, with Operations of its own. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
 (`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`), and so with
@@ -580,6 +582,39 @@ well as read, and the program then sees it every time it starts
 
 A program that saves by writing a temporary file beside the one chosen and renaming it over it
 cannot do so where it was given only that file; it writes the file itself.
+
+## Info
+
+Super+I opens an `InfoWindow` saying what is known of what is selected, or with nothing selected of
+the folder shown, and closes it again, as does Escape or the window's close button. It is the `info`
+[command](commands.md), Info, which the Files application's menu and its table's context menu have.
+Like the [preview window](#previews) it is a [modeless
+dialog](../../services/windows.md#dialogs) that follows the selection and never takes the keyboard,
+and both can be open. While text is being edited, Escape is the text's.
+
+| Row | |
+|---|---|
+| Where | The folder it is in; for several, only where that is the same for all |
+| Links to | A link's target, as the link has it. The rows below are then about what it leads to |
+| Size | In units and to the byte, with what it takes on disk where that is less ([allocated size](../../services/files.md#allocated-size)); for a folder, or several entries, the size of everything in them |
+| Contains | For a folder, or several entries, how many files and folders there are, however deep. The folders selected among several count too |
+| Modified | When it was last written |
+| Permissions | Whether it can be read, written and run, taking account of a volume that cannot be written, and its mode as `ls` shows it ([permissions](../../services/files.md#permissions)) |
+| SHA-256 | A file's checksum, once **Calculate** is pressed, with a button that copies it |
+
+Folders are measured on a thread of the `Examiner`'s (`Operations::contents`), and the size and the
+counts go up as it goes, the size ending in "…" until it is done. Selecting something else, or
+closing the window, ends it. It reads folders as a [search](#searching) does ([walk.h](walk.h)): it
+stays on the volume the folder is on, except that `/` takes in the volumes mounted in it, and it
+counts links without following them. The size of a link to a folder is
+not given. How many folders could not be read is said below the rows.
+
+A checksum is calculated by [OpenSSL](../../ports/openssl/README.md) on the same thread, over a bar
+showing how far it has come and **Cancel** (`Operations::digest`). `libcrypto.so` is loaded the first
+time one is asked for, so a window that calculates none never maps it.
+
+Selecting the entry again, or its folder being listed again with another size or time for it, finds
+everything out again. What changes deeper in a folder does not.
 
 ## Previews
 

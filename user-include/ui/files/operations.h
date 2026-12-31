@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 #include <ui/files/browser.h>
+#include <ui/files/info_window.h>
 #include <ui/files/notice.h>
 #include <ui/files/trash.h>
 #include <vector>
@@ -150,6 +151,17 @@ public:
   // All there is in the Trash (files::trashed).
   void trashed(TrashPlaces places, std::function<void(std::vector<Trashed>)> done);
 
+  // What is at a path (InfoWindow).
+  std::shared_ptr<Job> describe(std::string path, std::function<void(Facts)> done);
+
+  // How much is in `paths`, their files and what is in their folders, giving `told` how much there
+  // is so far now and then and all of it once it is done. A folder's volume alone is gone over, as
+  // search() goes over it. See library/ui/files.md#info.
+  std::shared_ptr<Job> contents(std::vector<std::string> paths, std::function<void(Contents)> told);
+
+  // A file's SHA-256, giving `told` how far it has come likewise.
+  std::shared_ptr<Job> digest(std::string path, std::function<void(Digest)> told);
+
   // How many bytes the files in each of `folders` have, by its path.
   void measure(std::vector<std::string> folders,
                std::function<void(std::map<std::string, uint64_t>)> done);
@@ -201,6 +213,18 @@ private:
   };
   std::shared_ptr<Job> queue(Work work, Done done);
   void run();
+  // `told`, for the thread to call while it works: it runs on the executor's thread, unless this
+  // has been stopped by then.
+  template <typename Said> std::function<void(Said)> telling(std::function<void(Said)> told) {
+    auto held = std::make_shared<std::function<void(Said)>>(std::move(told));
+    return [this, held, alive = std::weak_ptr<bool>(alive_)](Said said) {
+      executor_.post([held, alive, said = std::move(said)]() mutable {
+        if (auto living = alive.lock(); living && *living) {
+          (*held)(std::move(said));
+        }
+      });
+    };
+  }
   // Has the thread end, canceling what it is doing.
   void end();
 

@@ -26,6 +26,8 @@
 #include <string>
 #include <ui/appearance.h>
 #include <ui/files/browser.h>
+#include <ui/files/examine.h>
+#include <ui/files/info_window.h>
 #include <ui/files/listing.h>
 #include <ui/files/organizer.h>
 #include <ui/files/preview.h>
@@ -73,6 +75,7 @@ public:
                  [this] {
                    titled();
                    preview_.follow(browser_.selection());
+                   info_.follow(browser_);
                  },
              .shown = [this](const std::string &folder) { folders_.follow(browser_, folder); },
              .outline = true,
@@ -149,12 +152,14 @@ public:
       if (running_) {
         browser_.conventions(region_->locale());
         preview_.conventions(region_->locale());
+        info_.conventions(region_->locale());
         trash_.conventions(region_->locale());
         placeVolumes();
       }
     });
     browser_.conventions(region_->locale());
     preview_.conventions(region_->locale());
+    info_.conventions(region_->locale());
     trash_.conventions(region_->locale());
     loadLayout();
     if (!host.start()) {
@@ -179,6 +184,7 @@ public:
     trashWatches_.clear();
     previewer_.stop();
     thumbnails_.stop();
+    examiner_.stop();
     media_.stop();
     folders_.stop();
     volumesWatch_.reset();
@@ -192,7 +198,7 @@ public:
   void close() { host.close(); }
   bool drained() const {
     return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy() && !trashing_.busy() &&
-           !search_.busy() && !thumbnails_.busy();
+           !search_.busy() && !thumbnails_.busy() && !examiner_.busy();
   }
 
 private:
@@ -219,7 +225,8 @@ private:
         host.invalidate();
         return true;
       }
-      if (preview_.accept(event)) {
+      // A name or a path being edited takes Escape before the info window does.
+      if (preview_.accept(event) || (!host.tree().textTarget() && info_.accept(event))) {
         host.invalidate();
         return true;
       }
@@ -260,10 +267,21 @@ private:
         stop();
         return;
       }
-      thumbnails_.want(trash_.shown() ? std::vector<const ui::files::Item *>()
-                                      : browser_.inView(host.tree()));
+      wantThumbnails();
     };
     return options;
+  }
+
+  // The thumbnails of what the icons view shows, and of what the info window is about.
+  void wantThumbnails() {
+    std::vector<const ui::files::Item *> wanted;
+    if (!trash_.shown()) {
+      wanted = browser_.inView(host.tree());
+    }
+    if (info_.items().size() == 1) {
+      wanted.push_back(&info_.items().front());
+    }
+    thumbnails_.want(wanted);
   }
 
   // Whether the folder shows as icons, whose size can change.
@@ -329,11 +347,12 @@ private:
   }
 
   // The window's commands: the browser's going back, forward and up and listing again; the view the
-  // folder is shown in; previewing the selected entry, and cutting, copying, pasting, renaming and
-  // deleting the selected entries while the table has focus, and making a folder, as its context
-  // menu does; connecting to and disconnecting from shares, and ejecting disks; and whether hidden
-  // files show. While the Trash is shown, putting back and deleting what is selected in it take the
-  // place of the folder's. See apps/files/README.md#commands.
+  // folder is shown in; previewing the selected entry, saying what is known of it, and cutting,
+  // copying, pasting, renaming and deleting the selected entries while the table has focus, and
+  // making a folder, as its context menu does; connecting to and disconnecting from shares, and
+  // ejecting disks; and whether hidden files show. While the Trash is shown, putting back and
+  // deleting what is selected in it take the place of the folder's. See
+  // apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
     bool table = ui::names(host.tree().focus(), contents());
@@ -412,6 +431,7 @@ private:
                           .enabled = free,
                           .run = [this] { openFile(folderMeant(), "Terminal"); }});
       commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
+      commands.push_back(info_.command(browser_, free));
       std::ranges::move(organizer_.history(!host.tree().textTarget(), asked),
                         std::back_inserter(commands));
       std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
@@ -525,6 +545,9 @@ private:
     auto root = trash_.shown() ? trashed("browser") : browser_.view("browser", lifetime_);
     if (preview_.ready()) {
       root.popups.push_back(preview_.popup(lifetime_));
+    }
+    if (info_.shown()) {
+      root.popups.push_back(info_.popup(lifetime_));
     }
     if (choosing_) {
       root.popups.push_back(openWithDialog());
@@ -656,6 +679,7 @@ private:
     if (path == files::Sidebar::kTrash) {
       trash_.show(true);
       preview_.close();
+      info_.close();
       titled();
       readTrash();
     } else {
@@ -702,9 +726,9 @@ private:
   // The table's context menu: opening the selected entry, with the application chosen for it or
   // another, or a folder in another tab or a Terminal, previewing it, then cutting, copying and
   // deleting it and pasting beside it, or into it when it is a folder, as the organizer offers,
-  // copying its path, and keeping the folders selected as favorites. With several selected, it
-  // offers previewing the one pressed, and the rest that acts on them all. With nothing selected,
-  // it is about the folder shown, and offers what to sort by.
+  // copying its path, keeping the folders selected as favorites, and saying what is known of it.
+  // With several selected, it offers previewing the one pressed, and the rest that acts on them
+  // all. With nothing selected, it is about the folder shown, and offers what to sort by.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
     bool many = browser_.selectedItems().size() > 1;
@@ -795,6 +819,11 @@ private:
         items.push_back(ui::separator("volume"));
         std::ranges::move(leaving, std::back_inserter(items));
       }
+    }
+    if (!browser_.folder().empty()) {
+      items.push_back(ui::separator("about"));
+      items.push_back(ui::menuItem("info", "Info", act([this] { info_.show(browser_); }), true,
+                                   ui::MenuMark::None, keys("info")));
     }
     return items;
   }
@@ -909,9 +938,13 @@ private:
     if (text.empty()) {
       text = browser_.folder();
     }
-    host.perform([this, text = std::move(text)] { return writePath(text); });
+    copy(std::move(text), "the path");
   }
-  base::Async<bool> writePath(std::string text) {
+  // Puts text on the clipboard, or says that `what` could not be.
+  void copy(std::string text, const char *what) {
+    host.perform([this, text = std::move(text), what] { return writeText(text, what); });
+  }
+  base::Async<bool> writeText(std::string text, const char *what) {
     bool written = co_await host.window().writeClipboard(text);
     if (!running_) {
       co_return false;
@@ -920,7 +953,7 @@ private:
       // Files cut before are no longer there to paste.
       organizer_.readClipboard();
     } else {
-      browser_.report("Could not copy the path.");
+      browser_.report("Could not copy " + std::string(what) + ".");
     }
     co_return written;
   }
@@ -1321,6 +1354,16 @@ private:
                                   [this](const std::string &path) { thumbnails_.forget(path); }};
   // Finds what is sought below the folder shown.
   ui::files::Search search_{executor_, host, browser_};
+  // Says what is known of what is selected, which the examiner finds out.
+  ui::files::InfoWindow info_{
+      {.look = [this](std::vector<std::string> paths,
+                      uint64_t request) { examiner_.look(std::move(paths), request); },
+       .digest = [this](std::string path,
+                        uint64_t request) { examiner_.digest(std::move(path), request); },
+       .stop = [this] { examiner_.cancel(); },
+       .copy = [this](std::string text) { copy(std::move(text), "the checksum"); },
+       .thumbnail = [this](const ui::files::Item &item) { return thumbnails_.of(item); }}};
+  ui::files::Examiner examiner_{executor_, host, info_};
   files::Volumes volumes_{executor_,
                           host,
                           lifetime_,

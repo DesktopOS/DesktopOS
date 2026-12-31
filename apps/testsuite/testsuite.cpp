@@ -26097,7 +26097,8 @@ static int useFileOperations() {
 // What a file manager's search finds below a folder, on the thread ui::files::Operations keeps:
 // names in any case, and with contents asked for, text files that hold it; not what is hidden when
 // that is not asked for, what is in folders left out, what links lead to, or other volumes, but the
-// volumes at the top when it starts there; what is at single paths; and nothing once canceled.
+// volumes at the top when it starts there; what is at single paths; and nothing once canceled. And
+// what its info window says of the same folders and files.
 static int useFileSearch() {
   namespace fs = std::filesystem;
   namespace files = desktop::ui::files;
@@ -26231,6 +26232,61 @@ static int useFileSearch() {
         "a canceled search found something");
   search({.folder = root + "/gone", .text = "needle"});
   check(items.empty() && unread == 1, "a folder that is not there was not said to be unread");
+
+  // What an info window says: how much there is, without what links lead to; what is at a path; and
+  // a file's checksum.
+  auto measure = [&](std::vector<std::string> paths) {
+    files::Contents contents;
+    operations.contents(std::move(paths), [&](files::Contents so) {
+      contents = so;
+      if (so.done) {
+        executor.stop();
+      }
+    });
+    executor.run();
+    return contents;
+  };
+  auto measured = measure({root + "/one", root + "/top.txt", root + "/needle link"});
+  check(measured.files == 8 && measured.folders == 2 && measured.bytes == 362203 &&
+            measured.allocated != 0 && measured.unread == 0,
+        "what is in folders was not measured");
+  check(measure({root + "/gone"}).files == 0, "what is not there was measured");
+  auto describe = [&](const std::string &path) {
+    files::Facts facts;
+    operations.describe(path, [&](files::Facts found) {
+      facts = std::move(found);
+      executor.stop();
+    });
+    executor.run();
+    return facts;
+  };
+  auto top = describe(root + "/top.txt");
+  fs::permissions(root + "/top.txt", fs::perms::owner_read, error);
+  auto locked = describe(root + "/top.txt");
+  check(top.there && !top.folder && top.size == 17 && top.modified && top.writable &&
+            top.target.empty() && locked.mode == 0400 && !locked.writable,
+        "a file was not described");
+  auto linked = describe(root + "/needle link");
+  check(linked.there && linked.folder && linked.target == root + "/one" &&
+            !describe(root + "/gone").there,
+        "a link, or what is not there, was not described");
+  auto digest = [&](const std::string &path) {
+    files::Digest digest;
+    operations.digest(path, [&](files::Digest so) {
+      digest = std::move(so);
+      if (digest.done) {
+        executor.stop();
+      }
+    });
+    executor.run();
+    return digest;
+  };
+  check(digest(root + "/one/NEEDLE.txt").sha256 ==
+                "b72872bd2a6746063ebc454337bd6222a29cc9acc42b6e31f71f9f855b928c57" &&
+            digest(root + "/one/large.log").sha256 ==
+                "b393c7fcdf85b9c25993635e4079d842f9aefd2d0d2e25e58df7efdb6c11e48d" &&
+            digest(root + "/gone").sha256.empty(),
+        "a file's checksum was wrong");
   operations.stop();
   fs::remove_all(root, error);
   fs::remove_all(other, error);

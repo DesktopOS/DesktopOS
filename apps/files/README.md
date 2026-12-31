@@ -13,7 +13,7 @@ folder's contents, and a status line counting them. The contents are shown as ic
 details with a triangle on each folder that shows its contents beneath it, or as columns, one for
 each folder from the root to the one shown. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
-the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),
+the selected entry, [what is known of it](../../library/ui/files.md#info), selecting several entries ([selecting](../../library/ui/files.md#selecting)),
 [searching](../../library/ui/files.md#searching) the folders below the one shown,
 and cutting, copying, pasting, deleting and renaming files and making folders, which
 [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete) and
@@ -146,6 +146,7 @@ Super+M, lists in this order and its keys run:
 | Open in New Tab | `open-tab` | Super+T | Open the folder selected, or the one shown, in [another tab](#opening-files) |
 | Open Terminal Here | `terminal` | Super+Shift+T | Open a [Terminal](../../services/terminal.md#opening-files) in the folder selected, or the one shown |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
+| Info | `info` | Super+I | Open a window saying the size, modified time, permissions and checksum of what is selected, or of the folder shown, or close it; see [info](../../library/ui/files.md#info) |
 | Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, unless text is being edited; see [undo](../../library/ui/files.md#undo) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
 | Duplicate | `duplicate` | Super+D | Copy every entry selected beside itself, under a copy name, while the table has focus |
@@ -173,7 +174,7 @@ address bar, Super+X, C and V, Delete and Space edit its text instead. The table
 the commands that act on what is selected, with their keys, and adding to and removing from [the
 favorites](#the-sidebar); with nothing selected it is about the folder shown, and has what to sort by
 too. Escape closes the
-preview window, which never has the keyboard itself. The Settings window shows the
+preview window, and then the info window, which never have the keyboard themselves. The Settings window shows the
 hidden files setting under Files.
 
 The application's own domain, `apps.files` ([settings.json](settings.json)), holds

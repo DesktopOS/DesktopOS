@@ -23,6 +23,7 @@
 #include <ui/appearance.h>
 #include <ui/editor/editor.h>
 #include <ui/files/dialog.h>
+#include <ui/files/info_window.h>
 #include <ui/files/notice.h>
 #include <ui/files/preview_window.h>
 #include <ui/files/renaming.h>
@@ -6678,6 +6679,153 @@ void browsing() {
 // ignored and decoding, or playing, stopped when it is not wanted; and the window sized to what it
 // shows, a picture a pixel to a device pixel and text whole, held to the screen. Decoding itself is
 // the suite's usePreviews.
+// The info window: what it asks for and says of one file, a folder, several entries and the folder
+// shown, following the selection, and a checksum asked for, canceled and copied.
+void informing() {
+  namespace files = ui::files;
+  std::vector<std::pair<std::vector<std::string>, uint64_t>> looks;
+  std::vector<std::pair<std::string, uint64_t>> digests;
+  std::vector<std::string> copied;
+  int stops = 0;
+  files::InfoWindow window(
+      {.look = [&](std::vector<std::string> paths,
+                   uint64_t request) { looks.emplace_back(std::move(paths), request); },
+       .digest = [&](std::string path,
+                     uint64_t request) { digests.emplace_back(std::move(path), request); },
+       .stop = [&] { ++stops; },
+       .copy = [&](std::string text) { copied.push_back(std::move(text)); }});
+  std::pair<std::string, uint64_t> listing;
+  files::Browser browser(
+      {.load = [&](std::string path, uint64_t request) { listing = {std::move(path), request}; },
+       .multiple = true});
+  browser.go("/Pictures");
+  std::vector<files::Entry> entries{{"photo.png", false, 5000, 1760000000, 5000, "PNG picture"},
+                                    {"Album", true, 0, 0, 0, "Folder"}};
+  browser.listed(listing.second, {files::Listing::Status::Listed, entries});
+
+  ui::Lifetime owner;
+  ui::Tree tree;
+  tree.measure([](std::string_view text) { return static_cast<float>(text.size() * 7); });
+  auto show = [&] {
+    auto popup = window.popup(owner);
+    check(popup.modeless && tree.update(popup.content), "the info window declares");
+    ui::Room room{1600, 1000, 1, {8, 16}};
+    room.tall = [&](float width) { return tree.tall(popup.content, width); };
+    auto size = popup.fit(room);
+    tree.layout(size.width, size.height);
+  };
+  auto says = [&](std::string_view key) {
+    const auto *found = tree.find(key);
+    return found ? found->element.label : std::string("(none)");
+  };
+  auto press = [&](std::string_view key) {
+    const auto *found = tree.find(key);
+    check(found, "the info window has the button");
+    if (found) {
+      found->element.action.invoke();
+    }
+    show();
+  };
+
+  // With nothing selected it is about the folder shown.
+  auto command = window.command(browser);
+  check(command.enabled && !command.checked.value_or(true), "Info opens the window");
+  command.run();
+  check(window.shown() && window.command(browser).checked.value_or(false) && looks.size() == 1 &&
+            looks[0].first == std::vector<std::string>{"/Pictures"},
+        "on the folder shown");
+  show();
+  check(says("name") == "Pictures" && says("type") == "Folder" && says("where-value") == "/" &&
+            says("size-value").empty(),
+        "whose size is not known at first");
+  window.measured(looks[0].second, {.files = 1, .bytes = 2048});
+  show();
+  check(says("size-value") == "2.0 KB\u2026" && says("contents-value") == "1 file, 0 folders",
+        "then as far as it was counted");
+  window.measured(
+      looks[0].second,
+      {.files = 1200, .folders = 1, .bytes = 2048, .allocated = 1024, .unread = 2, .done = true});
+  window.described(looks[0].second,
+                   {.there = true, .folder = true, .mode = 0755, .writable = true});
+  show();
+  check(says("size-value") == "2.0 KB (2,048 bytes), 1.0 KB on disk" &&
+            says("contents-value") == "1,200 files, 1 folder" &&
+            says("unread") == "2 folders could not be read.",
+        "and then whole");
+  check(says("permissions-value") == "Read and write (rwxr-xr-x)" && !tree.find("modified") &&
+            !tree.find("checksum"),
+        "with what may be done with it, and no time where none is known");
+  window.described(looks[0].second, {.there = true, .folder = true, .target = "/Home"});
+  show();
+  check(says("target-value") == "/Home" && !tree.find("size") && !tree.find("contents"),
+        "and a link to a folder is not measured");
+
+  // One file, whose checksum is only calculated when asked for.
+  browser.select("photo.png");
+  window.follow(browser);
+  check(looks.size() == 2 && looks[1].first == std::vector<std::string>{"/Pictures/photo.png"},
+        "it follows the selection");
+  window.follow(browser);
+  window.measured(looks[0].second, {.files = 9, .done = true});
+  check(looks.size() == 2, "and not what stayed as it was");
+  window.described(
+      looks[1].second,
+      {.there = true, .size = 5000, .allocated = 8192, .modified = 1760000000, .mode = 04555});
+  show();
+  check(says("type") == "PNG picture" && says("size-value") == "4.9 KB (5,000 bytes)" &&
+            says("permissions-value") == "Read and run (r-sr-xr-x)" && !tree.find("contents") &&
+            tree.find("modified"),
+        "a file says its own size");
+  press("checksum/calculate");
+  check(digests.size() == 1 && digests[0].first == "/Pictures/photo.png",
+        "a checksum is asked for");
+  window.digested(digests[0].second, {.bytes = 2500});
+  show();
+  check(tree.find("checksum/far") && tree.find("checksum/cancel"), "and says how far it has come");
+  auto before = stops;
+  press("checksum/cancel");
+  press("checksum/calculate");
+  window.digested(digests[0].second, {.done = true});
+  show();
+  check(stops == before + 1 && tree.find("checksum/cancel"),
+        "one canceled says nothing about the next");
+  const std::string sum(64, 'a');
+  window.digested(digests[1].second, {.bytes = 5000, .sha256 = sum, .done = true});
+  show();
+  check(says("checksum/digest") == sum, "the checksum shows");
+  press("checksum/copy");
+  check(copied == std::vector<std::string>{sum}, "and is copied");
+  entries[0].modified += 10;
+  browser.reload();
+  browser.listed(listing.second, {files::Listing::Status::Listed, entries});
+  window.follow(browser);
+  show();
+  check(looks.size() == 3 && !tree.find("checksum/digest"), "a file changed is looked at again");
+  window.described(looks[2].second, {.target = "/gone"});
+  show();
+  check(says("target-value") == "/gone" && says("gone") == "What it links to is not there.",
+        "a link that leads nowhere says so");
+
+  // Several are counted together, the folders among them too.
+  browser.reveal({"/Pictures/photo.png", "/Pictures/Album"});
+  window.follow(browser);
+  show();
+  check(looks.size() == 4 && looks[3].first.size() == 2 && says("name") == "2 items" &&
+            !tree.find("type") && says("where-value") == "/Pictures",
+        "several are counted together");
+  window.measured(looks[3].second,
+                  {.files = 3, .folders = 1, .bytes = 1, .allocated = 4096, .done = true});
+  show();
+  check(says("contents-value") == "3 files, 2 folders" && says("size-value") == "1 byte" &&
+            !tree.find("permissions"),
+        "the folders selected among them");
+  auto closing = stops;
+  window.close();
+  window.follow(browser);
+  check(!window.shown() && stops == closing + 1 && looks.size() == 4,
+        "closed, it asks for nothing");
+}
+
 void previewing() {
   namespace files = ui::files;
   struct Asked {
@@ -7566,6 +7714,7 @@ int tests(const char *output) {
   finding();
   searching();
   renaming();
+  informing();
   browsing();
   browserViews();
   notices();

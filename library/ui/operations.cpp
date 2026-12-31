@@ -1135,31 +1135,6 @@ void Operations::trashed(TrashPlaces places, std::function<void(std::vector<Tras
         [found, done = std::move(done)](const Result &) { done(std::move(*found)); });
 }
 
-void Operations::measure(std::vector<std::string> folders,
-                         std::function<void(std::map<std::string, uint64_t>)> done) {
-  auto found = std::make_shared<std::map<std::string, uint64_t>>();
-  queue(
-      [folders = std::move(folders), found](Job &job, Result &) {
-        for (const auto &folder : folders) {
-          uint64_t bytes = 0;
-          std::error_code error;
-          for (fs::recursive_directory_iterator next(folder, error), end; !error && next != end;
-               next.increment(error)) {
-            if (job.canceled()) {
-              return;
-            }
-            std::error_code unread;
-            auto size = next->is_regular_file(unread) && !next->is_symlink(unread)
-                            ? next->file_size(unread)
-                            : 0;
-            bytes += unread ? 0 : size;
-          }
-          (*found)[folder] = bytes;
-        }
-      },
-      [found, done = std::move(done)](const Result &) { done(std::move(*found)); });
-}
-
 void Operations::makeFolder(std::string folder, std::string name, Done done) {
   queue([folder = std::move(folder), name = std::move(name)](
             Job &job, Result &result) { files::makeFolder(folder, name, job, result); },
