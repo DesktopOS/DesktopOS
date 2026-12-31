@@ -72,6 +72,10 @@ it runs any program, and ends when the editor does. Only the first file of the i
 The file is in the Terminal's view, as an opened program's given files are; the editor sees it
 under Full access, but under a profile whose view leaves it out it does not.
 
+It declares that it opens folders too, `inode/directory`, which [Files](../apps/files/README.md), first
+by name, still opens unless a person chooses otherwise. Opened with a folder and given no program, it
+starts its shell there, as Open Terminal Here in Files does.
+
 Super+Shift+O sends the selection to the Open service to be [plumbed](open.md#plumbing), so a path a
 compiler printed, `src/main.cpp:42`, opens in whatever opens C++ source, at that line where the
 application can start at one. A relative path is taken from the program's working directory, which

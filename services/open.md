@@ -292,8 +292,8 @@ An entry an application keeps for itself may open types and schemes too
 ([kept entries](#kept-entries)), and is listed as a handler of its own.
 `parseApplication` checks the names; the build refuses a system manifest naming a type the registry
 lacks, and a bundle's such type is never matched. Files opens folders, `inode/directory`, and the
-[Editor](../apps/editor/README.md) text, before the Terminal, which declares text too and runs an
-editor on it in a terminal ([opening files](terminal.md#opening-files)). The
+[Editor](../apps/editor/README.md) text, before the Terminal, which declares both too and runs its
+shell in the folder or an editor on the text ([opening files](terminal.md#opening-files)). The
 [Viewer](../apps/viewer/README.md) opens pictures, PDFs, fonts and the recordings and films the
 system plays, each declared by its own type, so that it comes before Chromium, which declares many
 of them.

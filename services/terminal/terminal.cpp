@@ -1528,7 +1528,8 @@ int settingsWindow(bool smoke) {
 //
 // Runs the program named, or the one its settings name (zsh unless changed), in a new window, under
 // the sandbox profile named or the one its settings name (full access unless changed). Opened with
-// a file and no program, it runs the editor its settings name (Vim unless changed) on the file. The
+// a file and no program, it runs the editor its settings name (Vim unless changed) on the file, and
+// opened with a folder, the shell in it. The
 // terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
 // program's last output can still be read. One that succeeded closes it all the same if it drew on
 // a screen of its own and left nothing to read, or if the `keepOpen` setting is off.
@@ -1553,9 +1554,9 @@ int main(int argc, char *argv[], char *envp[]) {
     desktop::base::logWarning("The Terminal's settings could not be read: %s.",
                               error.format().c_str());
   }
-  // A file the Terminal was opened with, which the Open service chose it for as text, is edited.
-  // See services/terminal.md#opening-files.
-  std::string editing;
+  // A file the Terminal was opened with, which the Open service chose it for as text, is edited,
+  // and a folder is where the shell starts. See services/terminal.md#opening-files.
+  std::string editing, starting;
   uint32_t line = 0, column = 0;
   // One that comes back to a window runs a shell, whatever the window ran, and has the file again.
   // See services/terminal.md#after-a-restart.
@@ -1568,7 +1569,9 @@ int main(int argc, char *argv[], char *envp[]) {
     if (auto intent = desktop::open::takeIntent(); intent && !intent->files.empty()) {
       const auto &file = intent->files.front();
       given.push_back({file.path, file.line, file.column});
-      if (left.empty()) {
+      if (struct stat about{}; ::stat(file.path.c_str(), &about) == 0 && S_ISDIR(about.st_mode)) {
+        starting = file.path;
+      } else if (left.empty()) {
         editing = file.path;
         line = file.line;
         column = file.column;
@@ -1700,7 +1703,7 @@ int main(int argc, char *argv[], char *envp[]) {
   }
   terminal->setDescribes(screen.tables());
   Session session(executor, window, screen, *terminal, appearance.current());
-  std::string directory;
+  auto directory = starting;
   if (found) {
     session.restore(found->text, textIn(found->about, "command"));
     directory = textIn(found->about, "directory");
@@ -1727,7 +1730,8 @@ int main(int argc, char *argv[], char *envp[]) {
     return std::string_view(entry).starts_with("TERM_SESSION_ID=");
   });
   environment.push_back(identity.data());
-  // Where the shell was, if that is still there. The working directory is the environment's PWD.
+  // Where the shell was, or is to start, if that is still there. The working directory is the
+  // environment's PWD.
   std::string workingDirectory;
   if (struct stat about{};
       !directory.empty() && ::stat(directory.c_str(), &about) == 0 && S_ISDIR(about.st_mode)) {
