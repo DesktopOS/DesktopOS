@@ -88,9 +88,9 @@ before QEMU ends may not reach Data.img; --fresh starts from the data volume the
 encrypts Data.img under PASSWORD first, if it is in the clear, so the machine asks for it at boot before the desktop
 starts; "Asking for the password" in the log is how to know it is asking (services/lock.md). --volume IMAGE attaches
 another volume, as an NVMe drive. One made with mkdesktopfs.py --user-volume has the machine ask which user volume to
-start with, which "Asking for the user volume" in the log says. The lock screen goes dark after a minute, and the key or
-click that lights it again does nothing else. --tpm gives the machine a TPM through swtpm, as tools/run.py --tpm does,
-whose state is kept in out/<arch>/production/tpm until --fresh.
+start with, which "Asking for the user volume" in the log says. --usb IMAGE attaches an image as a USB disk. The lock
+screen goes dark after a minute, and the key or click that lights it again does nothing else. --tpm gives the machine a
+TPM through swtpm, as tools/run.py --tpm does, whose state is kept in out/<arch>/production/tpm until --fresh.
 --private-network SOCKET puts the machine on a network another QEMU serves at SOCKET, a Unix socket it listens on with
 -netdev stream,server=on, so the two machines reach each other and neither this machine nor its networks.
 --bluetooth gives it the Bluetooth controller, mouse and keyboard the test suite pairs with, a gamepad, headphones,
@@ -465,6 +465,13 @@ class Machine:
                 f"if=none,format=raw,id=volume{index},discard=unmap,file={os.path.abspath(image)}",
                 "-device",
                 f"nvme,drive=volume{index},serial=volume{index}",
+            ]
+        for index, image in enumerate(arguments.usb):
+            command += [
+                "-drive",
+                f"if=none,format=raw,id=usb{index},file={os.path.abspath(image)}",
+                "-device",
+                f"usb-storage,bus=xhci.0,drive=usb{index},serial=usb{index},removable=on",
             ]
         if arguments.tpm:
             command = run.add_tpm(command, self.architecture, run.start_tpm(self.directory, True), arguments.tpm)
@@ -1147,6 +1154,8 @@ def start(arguments) -> int:
         command += ["--audio-device", arguments.audio_device]
     for image in arguments.volume:
         command += ["--volume", os.path.abspath(image)]
+    for image in arguments.usb:
+        command += ["--usb", os.path.abspath(image)]
     if arguments.tpm:
         command += ["--tpm", arguments.tpm]
     if arguments.bluetooth:
@@ -1241,6 +1250,13 @@ def main() -> int:
             default=[],
             metavar="IMAGE",
             help="attach IMAGE, a volume tools/mkdesktopfs.py made, as an NVMe drive, which is written to; repeatable",
+        )
+        command.add_argument(
+            "--usb",
+            action="append",
+            default=[],
+            metavar="IMAGE",
+            help="attach IMAGE as a USB disk, which is written to; repeatable",
         )
         command.add_argument(
             "--tpm",
