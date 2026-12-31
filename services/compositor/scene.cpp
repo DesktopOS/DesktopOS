@@ -17,7 +17,6 @@
 
 namespace desktop::compositor {
 namespace {
-constexpr uint64_t kWorkspaceDuration = 180'000;
 constexpr uint64_t kFadeDuration = 120'000;
 constexpr uint64_t kLayoutDuration = 120'000;
 constexpr uint64_t kHintDuration = 120'000;
@@ -34,6 +33,10 @@ constexpr SkColor kCursorShadowColor = 0x73000000;
 
 // The shade a trusted window casts across the whole output, which no client's window can draw.
 constexpr SkColor kTrustedShade = 0x80000000;
+
+// Over the wallpaper where a workspace is pulled away from an edge with none beyond it, so the
+// workspace's own wallpaper has an edge there.
+constexpr SkColor kEdgeShade = 0x60000000;
 
 // What is outside the selection while one is drawn for a screenshot: light enough to see what to
 // select.
@@ -146,7 +149,7 @@ void Scene::setEffects(bool enabled) {
 
 bool Scene::animating() const {
   return effects_ &&
-         (workspaceImage_ || hintMoving_ || dropFade_.start ||
+         (workspacePosition_.start || hintMoving_ || dropFade_.start ||
           std::ranges::any_of(windows_, [](const Window &window) {
             return window.shown() &&
                    (window.opacity.value != window.opacity.target || window.motion.start ||
@@ -159,10 +162,11 @@ void Scene::advance(uint64_t now) {
   if (!effects_) {
     return;
   }
-  if (workspaceImage_) {
-    workspaceSlide_.sample(now);
+  // One held stays until it is moved, which damages it.
+  if (workspacePosition_.start) {
+    workspacePosition_.sample(now);
     damage(workspaceArea_);
-    if (!workspaceSlide_.start) {
+    if (!workspacePosition_.start) {
       settleWorkspace();
     }
   }
@@ -600,7 +604,10 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
 }
 
 void Scene::damage(const Rectangle &what) {
-  auto within = what.meet(Rectangle{0, 0, output_.width, output_.height});
+  // A workspace out of its place, and what is beside it, are not where the damage says.
+  auto moved = sliding() && !what.meet(workspaceArea_).empty();
+  auto within = (moved ? what.join(workspaceArea_) : what)
+                    .meet(Rectangle{0, 0, output_.width, output_.height});
   if (within.empty()) {
     return;
   }
@@ -1239,16 +1246,51 @@ void Scene::paintCursor(SkCanvas &canvas) const {
 }
 
 void Scene::settleWorkspace() {
-  if (workspaceImage_) {
-    damage(workspaceArea_);
-  }
-  workspaceImage_.reset();
+  damage(workspaceArea_);
+  workspaceBefore_.reset();
+  workspaceAfter_.reset();
   workspaceArea_ = {};
-  workspaceSlide_.set(1);
+  workspacePosition_.set(0);
+}
+
+void Scene::holdWorkspace(float position, const Rectangle &area) {
+  auto within = area.meet({0, 0, output_.width, output_.height});
+  if (!effects_ || within.empty() || within != area) {
+    return;
+  }
+  if (area != workspaceArea_) {
+    settleWorkspace();
+    workspaceArea_ = area;
+  } else if (!workspacePosition_.start && workspacePosition_.value == position) {
+    return;
+  }
+  workspacePosition_.set(position);
+  damage(workspaceArea_);
+}
+
+void Scene::setBeside(bool after, sk_sp<SkImage> picture) {
+  if (!sliding() || !picture || picture->width() != static_cast<int>(workspaceArea_.width) ||
+      picture->height() != static_cast<int>(workspaceArea_.height)) {
+    return;
+  }
+  (after ? workspaceAfter_ : workspaceBefore_) = std::move(picture);
+  damage(workspaceArea_);
+}
+
+void Scene::releaseWorkspace(uint64_t now, uint64_t duration) {
+  if (!sliding()) {
+    return;
+  }
+  if (workspacePosition_.value == 0) {
+    settleWorkspace();
+    return;
+  }
+  workspacePosition_.set(workspacePosition_.value);
+  workspacePosition_.to(0, now, duration);
 }
 
 void Scene::slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward,
-                           uint64_t now) {
+                           uint64_t now, float covered, uint64_t duration) {
   settleWorkspace();
   // Closing workspace windows belong to the captured outgoing view. They must not appear in
   // the live destination, whereas closing global overlays remain stationary and keep fading.
@@ -1265,11 +1307,14 @@ void Scene::slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool 
       outgoing->height() != static_cast<int>(area.height)) {
     return;
   }
-  workspaceImage_ = std::move(outgoing);
+  // The live workspace starts beyond the outgoing one, which is beside it on the side it leaves by.
   workspaceArea_ = area;
-  workspaceDirection_ = forward ? 1 : -1;
-  workspaceSlide_.set(0);
-  workspaceSlide_.to(1, now, kWorkspaceDuration);
+  (forward ? workspaceBefore_ : workspaceAfter_) = std::move(outgoing);
+  workspacePosition_.set((forward ? -1.0f : 1.0f) * (1 - std::clamp(covered, 0.0f, 1.0f)));
+  workspacePosition_.to(0, now, duration);
+  if (!workspacePosition_.start) {
+    settleWorkspace();
+  }
   // Drop geometry belongs to the workspace being left, not to its replacement.
   hint({}, now);
   damage(drop_);
@@ -1278,32 +1323,63 @@ void Scene::slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool 
   damage(workspaceArea_);
 }
 
-void Scene::paintWorkspace(SkCanvas &canvas, const Rectangle &area) {
+void Scene::paintHidden(SkCanvas &canvas, const Rectangle &area, std::span<const Unshown> windows) {
+  std::vector<Window> placed;
+  for (const auto &each : windows) {
+    auto *window = find(each.window);
+    if (!window || !window->buffer.image) {
+      continue;
+    }
+    window->appeared = true;
+    auto &copy = placed.emplace_back(*window);
+    copy.placedFrame = each.frame;
+    copy.placed = each.content;
+    copy.surface = each.surface;
+    copy.stationary = false;
+    copy.opacity.set(1);
+    copy.land();
+  }
+  std::swap(windows_, placed);
+  paintWorkspace(canvas, area, true);
+  std::swap(windows_, placed);
+}
+
+void Scene::paintWorkspace(SkCanvas &canvas, const Rectangle &area, bool atRest) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(area));
-  if (!workspaceImage_) {
+  if (atRest || !sliding()) {
     drawWindows(canvas, area, false);
     return;
   }
 
   auto part = area.meet(workspaceArea_);
   canvas.clipRect(drawing::rectangle(part));
-  drawBackground(canvas, SkRegion(SkIRect::MakeXYWH(
-                             static_cast<int32_t>(part.x), static_cast<int32_t>(part.y),
-                             static_cast<int32_t>(part.width), static_cast<int32_t>(part.height))));
-  // Integer offsets keep text sharp and both planes meet at exactly the same screen pixel.
-  auto traveled = std::lround(workspaceArea_.width * workspaceSlide_.value);
-  auto leaving = -workspaceDirection_ * traveled;
-  auto entering = leaving + workspaceDirection_ * workspaceArea_.width;
-  canvas.drawImage(workspaceImage_, static_cast<float>(workspaceArea_.x) + leaving,
-                   static_cast<float>(workspaceArea_.y));
-  canvas.translate(entering, 0);
+  // Integer offsets keep text sharp and the planes meet at exactly the same screen pixel.
+  auto width = static_cast<int32_t>(workspaceArea_.width);
+  auto offset = -static_cast<int32_t>(std::lround(width * workspacePosition_.value));
+  if (offset != 0) {
+    auto beside = offset > 0 ? offset - width : offset + width;
+    if (const auto &picture = offset > 0 ? workspaceBefore_ : workspaceAfter_) {
+      canvas.drawImage(picture, static_cast<float>(workspaceArea_.x + beside),
+                       static_cast<float>(workspaceArea_.y));
+    } else {
+      auto uncovered = workspaceArea_;
+      uncovered.x += beside;
+      if (uncovered = uncovered.meet(part); !uncovered.empty()) {
+        drawBackground(canvas, SkRegion(irect(uncovered)));
+        SkPaint shade;
+        shade.setColor(kEdgeShade);
+        canvas.drawRect(drawing::rectangle(uncovered), shade);
+      }
+    }
+  }
+  canvas.translate(static_cast<float>(offset), 0);
   canvas.clipRect(drawing::rectangle(workspaceArea_));
   drawWindows(canvas, workspaceArea_, false);
 }
 
 void Scene::drawScene(SkCanvas &canvas, const Rectangle &what) {
-  if (!workspaceImage_) {
+  if (!sliding()) {
     drawWindows(canvas, what);
     return;
   }
@@ -1480,8 +1556,8 @@ void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &
 }
 
 const Buffer *Scene::sole(uint32_t *identifier) const {
-  if (animating() || workspaceImage_ || !hintDrawn_.empty() || !drop_.empty() ||
-      !highlight_.empty() || !tip_.empty() || selecting_ || !cursor().empty()) {
+  if (animating() || sliding() || !hintDrawn_.empty() || !drop_.empty() || !highlight_.empty() ||
+      !tip_.empty() || selecting_ || !cursor().empty()) {
     return nullptr;
   }
 

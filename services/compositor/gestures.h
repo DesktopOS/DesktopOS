@@ -31,18 +31,37 @@ enum class ScrollPhase : uint8_t {
   kMomentumEnded,
 };
 
+// How fast fingers are moving, from their movement of the last few frames: millimeters across and
+// down, at times in microseconds on the device's clock.
+class FingerSpeed {
+public:
+  void moved(uint64_t time, double dx, double dy);
+  void clear() { samples_.clear(); }
+
+  // Millimeters a second across and down, or zero with too little movement to tell.
+  std::pair<double, double> now() const;
+
+private:
+  struct Sample {
+    uint64_t time;
+    double dx;
+    double dy;
+  };
+  std::vector<Sample> samples_;
+};
+
 // Scrolling that goes on after fingers leave the surface still moving, slowing to a stop, as both
 // touchpads and touchscreens have it. Movement is in millimeters of finger travel and times in
 // microseconds.
 class Momentum {
 public:
   // How far the scrolling fingers moved, at `time` on the device's clock.
-  void moved(uint64_t time, double dx, double dy);
+  void moved(uint64_t time, double dx, double dy) { recent_.moved(time, dx, dy); }
 
   // The scrolling fingers lifted or changed: coasts on if they were still moving fast enough, and
   // forgets their movement either way.
   void release();
-  void clear() { samples_.clear(); }
+  void clear() { recent_.clear(); }
 
   bool coasting() const { return coasting_; }
   void stop() { coasting_ = false; }
@@ -52,14 +71,8 @@ public:
   std::pair<double, double> step(uint64_t now);
 
 private:
-  struct Sample {
-    uint64_t time;
-    double dx;
-    double dy;
-  };
-
   // Recent movement, for the speed a flick leaves behind.
-  std::vector<Sample> samples_;
+  FingerSpeed recent_;
   bool coasting_ = false;
   uint64_t last_ = 0;
   double speedX_ = 0;
@@ -90,6 +103,11 @@ struct TouchFrame {
   bool button = false;
 };
 
+// Where a three-finger swipe between workspaces is. It begins once the fingers have moved far
+// enough together to tell, changes with each frame after that, and ends as one lifts or another
+// lands, or is cancelled as the button is pressed, which moves nothing.
+enum class SwipePhase : uint8_t { kNone, kBegan, kChanged, kEnded, kCancelled };
+
 // What one frame, or one step of coasting, does. Motion is in output pixels and
 // scrolling in 120ths of a wheel detent (kScrollDetent), positive away from the user and to the
 // right, as window.capnp has them. Buttons are pointer.capnp's Button and ButtonAction values, in
@@ -109,13 +127,16 @@ struct GestureOutput {
 
   std::vector<std::pair<uint16_t, uint8_t>> buttons;
 
-  // One workspace step: -1 for the previous, +1 for the next, zero for none. A leftward
-  // three-finger swipe advances and a rightward one goes back, independent of natural scrolling.
-  int32_t workspace = 0;
+  // A swipe between workspaces: how far the fingers have gone since it began, in millimeters, and
+  // as it ends, how fast they were going, in millimeters a second. Both are positive toward the
+  // next workspace, which is leftward whatever natural scrolling is.
+  SwipePhase swipe = SwipePhase::kNone;
+  double swipeTravel = 0;
+  double swipeSpeed = 0;
 
   bool empty() const {
     return !dx && !dy && !scrollVertical && !scrollHorizontal && scrollEnds.empty() &&
-           buttons.empty() && !workspace;
+           buttons.empty() && (swipe == SwipePhase::kNone);
   }
 };
 
@@ -236,10 +257,14 @@ private:
   double pendingScrollX_ = 0;
   double pendingScrollY_ = 0;
 
-  // Once three fingers start a swipe, fewer fingers do not resume pointing or scrolling until
-  // they all lift. A swipe produces at most one workspace step during that touch.
+  // Once three fingers are down, fewer do not resume pointing or scrolling until they all lift.
+  // swiped_ is set as they begin to swipe, which they do once in a touch, and following_ until the
+  // swipe ends; swipeTravel_ and swipeSpeed_ are their movement since, rightward.
   bool swiping_ = false;
   bool swiped_ = false;
+  bool following_ = false;
+  double swipeTravel_ = 0;
+  FingerSpeed swipeSpeed_;
 
   uint16_t pressed_ = 0;
   bool buttonDown_ = false;

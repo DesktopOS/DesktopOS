@@ -1432,6 +1432,18 @@ idle_test = executable(
 )
 test('idle blanking', idle_test)
 
+# Where a swipe takes the workspaces, and which it settles on.
+swipe_test = executable(
+  'swipe-test',
+  files('compositor/swipe_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('workspace swipes', swipe_test)
+
 # Touchpad gestures: pointer input and workspace swipes, from frames with their times passed in.
 gestures_test = executable(
   'gestures-test',

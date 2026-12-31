@@ -38,6 +38,7 @@
 #include "selection.h"
 #include "shortcuts.h"
 #include "statuses.h"
+#include "swipe.h"
 #include "touchscreen.h"
 #include "trusted.h"
 #include "wallpaper.h"
@@ -1590,6 +1591,13 @@ public:
   // False for a position with no workspace.
   bool showWorkspace(size_t position);
 
+  // Three fingers swiped between the current output's workspaces, as GestureOutput has it. On the
+  // GPU they follow the fingers and settle on one as the fingers lift. Otherwise, and between
+  // workspaces one of which has a fullscreen window, which hides the panel the others slide
+  // beneath, the switch comes at once when the fingers have gone far enough. While the session is
+  // locked it does nothing.
+  void swipe(desktop::compositor::SwipePhase phase, double travel, double speed);
+
   // Focuses `window`, which output `key` shows, or with none takes focus from a window on another
   // output.
   void focusOn(uint32_t key, uint32_t window);
@@ -1627,6 +1635,27 @@ public:
   // Sends the panel's dialogs to the workspace its output shows, keeping what that focuses, since
   // they are modal to the panel.
   void gatherPanelDialogs();
+
+  // Where a swipe has a workspace go on from: how much of the way to it is behind it, below zero
+  // if it was going the other way, and how long the rest takes, in microseconds.
+  struct Swiped {
+    float covered = 0;
+    uint64_t duration = 0;
+  };
+  bool showWorkspace(size_t position, std::optional<Swiped> swiped);
+
+  // The position of the workspace after or before the one shown among the current output's.
+  std::optional<size_t> workspaceBeside(bool forward) const;
+
+  // The part of an output its workspaces are shown in, below its panel, in its pixels.
+  Rectangle workspaceAreaOn(uint32_t key);
+
+  // An image of `area` of an output composing on the GPU, as `paint` paints it, or null.
+  sk_sp<SkImage> captureWorkspace(Output &output, const Rectangle &area,
+                                  const std::function<void(SkCanvas &)> &paint);
+
+  // A picture of a workspace not shown, of its windows' last buffers, for a swipe to bring in.
+  sk_sp<SkImage> pictureOf(uint32_t key, desktop::compositor::Workspace &workspace);
 
   // Moves a window being dragged to another workspace, with the window it is a dialog of and every
   // dialog of that, leaving focus and the arrangement to the caller. Nothing for the workspace it
@@ -2377,6 +2406,10 @@ private:
     // its scene draws it.
     Rectangle content, popupOwnerContent;
     Rectangle ownContent;
+    // Its frame in its output's own pixels and the surface its scene draws it as, which one not
+    // shown would have.
+    desktop::compositor::Bounds ownFrame;
+    Scene::Surface surface = Scene::Surface::kFlat;
     uint32_t popupScale = 0;
     // For a panel, the output it shows on, by the identifier Compositor.outputs gives it, and where
     // it shows each workspace, as it last said (Window.setWorkspaceTargets).
@@ -3412,6 +3445,27 @@ private:
     const desktop::base::rpc::Server *caller = nullptr;
   };
   std::optional<Highlight> highlight_;
+
+  // How far three fingers go, in millimeters past where their swipe began, before a switch the
+  // workspaces do not follow them to.
+  static constexpr double kSwipeStep = 5;
+
+  // The swipe under way: the output it is on, the area its workspaces move in, whether they follow
+  // the fingers, and the workspaces on either side, where there are any. `steps` is one that is
+  // switched to at once, and `pictured` says the scene was given a picture of it.
+  struct Swipe {
+    struct Beside {
+      std::optional<uint32_t> workspace;
+      bool steps = false;
+      bool pictured = false;
+    };
+    uint32_t output = 0;
+    Rectangle area;
+    bool follows = false;
+    Beside before, after;
+    desktop::compositor::WorkspaceSwipe motion;
+  };
+  std::optional<Swipe> swipe_;
   void placeHighlight();
 
   // A program lent a workspace (Compositor.lendWorkspace): the connection it asked on and its
@@ -6419,18 +6473,14 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kCarryToNextWorkspace: {
     // The workspace before or after the one shown among the current output's.
     auto forward = command == Command::kNextWorkspace || command == Command::kCarryToNextWorkspace;
-    auto position = workspaces_.position();
-    const auto &all = workspaces_.all();
-    do {
-      if (forward ? position + 1 >= all.size() : position == 0) {
-        return;
-      }
-      position = forward ? position + 1 : position - 1;
-    } while (all[position].output != workspaces_.current());
+    auto position = workspaceBeside(forward);
+    if (!position) {
+      return;
+    }
     if (command == Command::kPreviousWorkspace || command == Command::kNextWorkspace) {
-      showWorkspace(position);
-    } else if (!sendWindow(focused, position, true)) {
-      showWorkspace(position);
+      showWorkspace(*position);
+    } else if (!sendWindow(focused, *position, true)) {
+      showWorkspace(*position);
     }
     return;
   }
@@ -6695,10 +6745,168 @@ uint32_t Screen::focusIn(desktop::compositor::Workspace &workspace) {
   return stacks.empty() ? 0 : stacks.back();
 }
 
-bool Screen::showWorkspace(size_t position) {
+std::optional<size_t> Screen::workspaceBeside(bool forward) const {
+  auto position = workspaces_.position();
+  const auto &all = workspaces_.all();
+  do {
+    if (forward ? position + 1 >= all.size() : position == 0) {
+      return std::nullopt;
+    }
+    position = forward ? position + 1 : position - 1;
+  } while (all[position].output != workspaces_.current());
+  return position;
+}
+
+Rectangle Screen::workspaceAreaOn(uint32_t key) {
+  const auto &output = outputAt(key);
+  const auto &whole = output.scene.output();
+  auto top = std::min(desktop::compositor::pixelsFor(reservedOn(key), output.scale), whole.height);
+  return {0, static_cast<int32_t>(top), whole.width, whole.height - top};
+}
+
+sk_sp<SkImage> Screen::captureWorkspace(Output &output, const Rectangle &area,
+                                        const std::function<void(SkCanvas &)> &paint) {
+  bool failed = false;
+  refreshMirrors(output);
+  auto image = output.gpu->snapshotWorkspace(paint, area, failed);
+  output.snapshotPass = output.nextPass;
+  if (failed) {
+    fallBack(output, "the workspace snapshot could not be submitted");
+  }
+  return image;
+}
+
+sk_sp<SkImage> Screen::pictureOf(uint32_t key, desktop::compositor::Workspace &workspace) {
+  auto &output = outputAt(key);
+  std::vector<Scene::Unshown> hidden;
+  for (auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (entry.gone() || entry.withdrawn || entry.hidden || (entry.placedOn != key) ||
+        !(workspace.floating.holds(identifier) || workspace.layout.shown(identifier))) {
+      continue;
+    }
+    if (entry.asleep) {
+      blank(entry);
+    }
+    hidden.push_back({identifier, entry.ownFrame, entry.ownContent, entry.surface});
+  }
+  // The tiles are beneath the floating windows, which are in the order they were raised.
+  auto order = workspace.floating.order();
+  std::ranges::stable_sort(hidden, {}, [&order](const Scene::Unshown &each) {
+    auto found = std::ranges::find(order, each.window);
+    return found == order.end() ? 0 : 1 + (found - order.begin());
+  });
+  auto area = workspaceAreaOn(key);
+  return captureWorkspace(
+      output, area, [&](SkCanvas &canvas) { output.scene.paintHidden(canvas, area, hidden); });
+}
+
+void Screen::swipe(desktop::compositor::SwipePhase phase, double travel, double speed) {
+  using desktop::compositor::SwipePhase;
+  if (phase == SwipePhase::kBegan) {
+    swipe_.reset();
+    auto key = workspaces_.current();
+    auto &output = outputAt(key);
+    auto *shown = workspaces_.shownOn(key);
+    if (locked_ || !shown) {
+      return;
+    }
+    // Followed from wherever an earlier slide has the workspace now.
+    auto follows = onGpu(output) && !output.dark && !shown->fullScreen();
+    auto area = workspaceAreaOn(key);
+    if (follows) {
+      output.scene.advance(monotonicNow());
+      output.scene.holdWorkspace(output.scene.workspacePosition(), area);
+      follows = output.scene.sliding();
+    }
+    auto beside = [&](bool after) {
+      Swipe::Beside side;
+      if (auto position = workspaceBeside(after)) {
+        const auto &workspace = workspaces_.at(*position);
+        side.workspace = workspace.identifier;
+        side.steps = !follows || workspace.fullScreen();
+      }
+      return side;
+    };
+    auto before = beside(false), after = beside(true);
+    swipe_ = Swipe{key,
+                   area,
+                   follows,
+                   before,
+                   after,
+                   {follows ? output.scene.workspacePosition() : 0,
+                    before.workspace && !before.steps, after.workspace && !after.steps}};
+    return;
+  }
+  if (!swipe_ || phase == SwipePhase::kNone) {
+    return;
+  }
+
+  // The scene settled meanwhile, as a click or a window going fullscreen has it do, or the output
+  // went: the workspace is in its place, and these fingers move it no more.
+  auto &output = outputAt(swipe_->output);
+  if (swipe_->follows && !output.scene.sliding()) {
+    swipe_.reset();
+    return;
+  }
+  auto show = [this](uint32_t workspace, std::optional<Swiped> swiped) {
+    if (auto position = workspaces_.find(workspace); position < workspaces_.count()) {
+      showWorkspace(position, swiped);
+    }
+  };
+
+  if (phase == SwipePhase::kChanged) {
+    if (const auto &toward = travel > 0 ? swipe_->after : swipe_->before;
+        toward.steps && std::abs(travel) >= kSwipeStep) {
+      auto workspace = *toward.workspace;
+      swipe_.reset();
+      output.scene.settleWorkspace();
+      show(workspace, std::nullopt);
+      return;
+    }
+    if (!swipe_->follows) {
+      return;
+    }
+    auto position = static_cast<float>(swipe_->motion.moved(travel));
+    // Pictured once it is first to be seen, and again for each swipe, since what was beside the
+    // workspace may be a slide that was interrupted.
+    if (auto &beside = position > 0 ? swipe_->after : swipe_->before;
+        position != 0 && beside.workspace && !beside.steps &&
+        !std::exchange(beside.pictured, true)) {
+      if (auto at = workspaces_.find(*beside.workspace); at < workspaces_.count()) {
+        output.scene.setBeside(position > 0, pictureOf(swipe_->output, workspaces_.at(at)));
+      }
+    }
+    output.scene.holdWorkspace(position, swipe_->area);
+    wake(output);
+    return;
+  }
+
+  auto ended = std::exchange(swipe_, std::nullopt);
+  if (!ended->follows) {
+    return;
+  }
+  desktop::compositor::WorkspaceSwipe::Settling settling;
+  if (phase == SwipePhase::kEnded) {
+    settling = ended->motion.lifted(travel, speed);
+  }
+  auto position = output.scene.workspacePosition();
+  if (settling.step) {
+    show(settling.step > 0 ? *ended->after.workspace : *ended->before.workspace,
+         Swiped{static_cast<float>(settling.step) * position, settling.duration});
+  } else {
+    output.scene.releaseWorkspace(monotonicNow(), settling.duration);
+    wake(output);
+  }
+}
+
+bool Screen::showWorkspace(size_t position) { return showWorkspace(position, std::nullopt); }
+
+bool Screen::showWorkspace(size_t position, std::optional<Swiped> swiped) {
   if (position >= workspaces_.count()) {
     return false;
   }
+  swipe_.reset();
   if (position == workspaces_.position()) {
     return true;
   }
@@ -6725,19 +6933,17 @@ bool Screen::showWorkspace(size_t position) {
   auto forward = position > workspaces_.find(leaving.identifier);
   auto gpu = onGpu(output);
   auto now = gpu ? monotonicNow() : 0;
-  auto top = std::min(desktop::compositor::pixelsFor(reservedOn(key), output.scale),
-                      output.scene.output().height);
-  Rectangle area{0, static_cast<int32_t>(top), output.scene.output().width,
-                 output.scene.output().height - top};
+  auto area = workspaceAreaOn(key);
+  // After a swipe toward it, the workspace goes on from where the fingers left it, beside the one
+  // leaving as that is at rest. Otherwise it follows whatever the output shows, an interrupted
+  // slide included.
+  auto covered = swiped ? std::max(swiped->covered, 0.0f) : 0;
   sk_sp<SkImage> outgoing;
   if (gpu && !output.dark && !changingFullScreen) {
     output.scene.advance(now);
-    bool failed = false;
-    outgoing = output.gpu->snapshotWorkspace(output.scene, area, failed);
-    output.snapshotPass = output.nextPass;
-    if (failed) {
-      fallBack(output, "the workspace snapshot could not be submitted");
-    }
+    outgoing = captureWorkspace(output, area, [&](SkCanvas &canvas) {
+      output.scene.paintWorkspace(canvas, area, covered > 0);
+    });
   }
 
   if (leaving.holds(seat_.focus())) {
@@ -6756,7 +6962,8 @@ bool Screen::showWorkspace(size_t position) {
   auto next = focusIn(shown);
   arrange(next);
   focusOn(key, next);
-  output.scene.slideWorkspace(std::move(outgoing), area, forward, now);
+  output.scene.slideWorkspace(std::move(outgoing), area, forward, now, covered,
+                              swiped ? swiped->duration : Scene::kWorkspaceDuration);
   answerWorkspaces();
   wake();
   return true;
@@ -7319,6 +7526,8 @@ void Screen::replace(Entry &entry, Entry next) {
   next.attention = entry.attention;
   next.content = entry.content;
   next.ownContent = entry.ownContent;
+  next.ownFrame = entry.ownFrame;
+  next.surface = entry.surface;
   next.menuAnchor = entry.menuAnchor;
   auto old = std::exchange(entry, std::move(next));
   if (old.server) {
@@ -9964,6 +10173,15 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     }
     entry.content = content;
     entry.ownContent = sceneContent;
+    entry.ownFrame = sceneFrame;
+    entry.surface = fullscreen                               ? Scene::Surface::kFlat
+                    : entry.dragIcon                         ? Scene::Surface::kIcon
+                    : entry.trusted                          ? Scene::Surface::kTrusted
+                    : entry.panelOutput                      ? Scene::Surface::kPanel
+                    : overlayFor(identifier)                 ? Scene::Surface::kPopup
+                    : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
+                    : !tiled                                 ? Scene::Surface::kFloating
+                                                             : Scene::Surface::kFlat;
     if (entry.withdrawn) {
       if (seat_.focus() == identifier && entry.popupOwner) {
         if (auto next = successorOf(identifier)) {
@@ -10010,17 +10228,9 @@ void Screen::arrange(uint32_t successor, Motion motion) {
       continue;
     }
 
-    auto surface = fullscreen                               ? Scene::Surface::kFlat
-                   : entry.dragIcon                         ? Scene::Surface::kIcon
-                   : entry.trusted                          ? Scene::Surface::kTrusted
-                   : entry.panelOutput                      ? Scene::Surface::kPanel
-                   : overlayFor(identifier)                 ? Scene::Surface::kPopup
-                   : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
-                   : !tiled                                 ? Scene::Surface::kFloating
-                                                            : Scene::Surface::kFlat;
     // A modeless dialog shades nothing, since its parent is not blocked.
-    scene.place(identifier, sceneFrame, sceneContent, surface,
-                surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
+    scene.place(identifier, sceneFrame, sceneContent, entry.surface,
+                entry.surface == Scene::Surface::kDialog && !entry.modeless ? entry.parent : 0,
                 entry.parent && isPanel(rootOf(identifier)), ease);
     if (entry.asleep) {
       blank(entry);
@@ -13167,6 +13377,10 @@ void Screen::lockSession() {
   // goes.
   cancelDrag();
   cancelSelecting();
+  // Nor does a slide go on, whose pictures show windows.
+  for (auto &output : outputs_) {
+    output->scene.settleWorkspace();
+  }
   std::vector<Delivery> deliveries;
   seat_.releasePointer(deliveries);
   seat_.releaseKeyboard(deliveries);
@@ -14750,8 +14964,7 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
   }
 }
 
-// Routes touchpad pointer input through the Seat and workspace swipes through the same commands
-// as the keyboard shortcuts, including their bounds, focus changes and transitions.
+// Routes touchpad pointer input through the Seat and has the workspaces follow swipes.
 void applyGesture(const desktop::compositor::GestureOutput &output, Screen &screen) {
   if (output.dx || output.dy || output.scrollVertical || output.scrollHorizontal) {
     auto motion = (output.dx || output.dy) ? ::Motion::RELATIVE : ::Motion::NONE;
@@ -14764,10 +14977,7 @@ void applyGesture(const desktop::compositor::GestureOutput &output, Screen &scre
   for (const auto &[button, action] : output.buttons) {
     screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, button, action, 0, 0);
   }
-  if (output.workspace) {
-    screen.command(output.workspace > 0 ? desktop::compositor::Command::kNextWorkspace
-                                        : desktop::compositor::Command::kPreviousWorkspace);
-  }
+  screen.swipe(output.swipe, output.swipeTravel, output.swipeSpeed);
 }
 
 // How often coasting scrolls, about once a refresh.
@@ -14835,6 +15045,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
       desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
                                 static_cast<long>(received.status()));
       held.release(screen);
+      screen.swipe(desktop::compositor::SwipePhase::kCancelled, 0, 0);
       co_return;
     }
 

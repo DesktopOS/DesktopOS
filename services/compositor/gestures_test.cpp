@@ -41,7 +41,11 @@ struct Run {
   Gestures gestures;
   uint64_t time = 1000000;
   GestureOutput total;
-  std::vector<int32_t> workspaces;
+
+  // The phases a swipe went through, a run of changes as one, and its last travel and speed.
+  std::vector<SwipePhase> swipes;
+  double travel = 0;
+  double speed = 0;
 
   // The scroll phases reported, a run of changes or of momentum as one.
   std::vector<ScrollPhase> phases;
@@ -81,9 +85,13 @@ struct Run {
     total.scrollVertical += output.scrollVertical;
     total.scrollHorizontal += output.scrollHorizontal;
     total.buttons.insert(total.buttons.end(), output.buttons.begin(), output.buttons.end());
-    if (output.workspace) {
+    if (output.swipe != SwipePhase::kNone) {
       assert(!output.empty());
-      workspaces.push_back(output.workspace);
+      if (swipes.empty() || swipes.back() != output.swipe) {
+        swipes.push_back(output.swipe);
+      }
+      travel = output.swipeTravel;
+      speed = output.swipeSpeed;
     }
   }
 };
@@ -92,37 +100,48 @@ std::vector<TouchContact> three(double dx = 0, double dy = 0) {
   return {finger(1, 30 + dx, 20 + dy), finger(2, 45 + dx, 25 + dy), finger(3, 60 + dx, 30 + dy)};
 }
 
-// A swipe switches once as it crosses the threshold, without waiting for release. Its direction
-// and physical distance do not depend on scrolling direction, pointer speed or screen scale.
+const std::vector<SwipePhase> kWholeSwipe = {SwipePhase::kBegan, SwipePhase::kChanged,
+                                             SwipePhase::kEnded};
+
+bool near(double a, double b) { return std::abs(a - b) < 0.1; }
+
+// A swipe begins once the fingers have gone far enough to tell, follows them from there both ways,
+// and ends as the first lifts. Its direction and distance do not depend on scrolling direction,
+// pointer speed or screen scale.
 void testWorkspaceSwipe() {
   for (bool natural : {false, true}) {
     for (int direction : {-1, 1}) {
       Run run({.scale = 2.0, .speed = 0.5, .tapToClick = false, .naturalScrolling = natural});
       run.feed(three());
-      run.feed(three(direction * 4));
-      assert(run.workspaces.empty());
-      run.feed(three(direction * 9, 1));
-      assert(run.workspaces == std::vector<int32_t>{-direction});
+      run.feed(three(direction * 2));
+      assert(run.swipes.empty());
+      run.feed(three(direction * 4, 1));
+      assert(run.swipes == std::vector<SwipePhase>{SwipePhase::kBegan} && run.travel == 0);
       run.feed(three(direction * 15));
-      run.feed(three(-direction * 15));
-      assert(run.workspaces.size() == 1);
+      assert(near(run.travel, -direction * 11));
+      run.feed(three(-direction * 6));
+      assert(near(run.travel, direction * 10));
 
-      // The remaining fingers cannot scroll, coast or move the pointer as the others lift.
+      // The remaining fingers cannot scroll, coast, move the pointer or swipe on as the others
+      // lift.
       run.feed({finger(1, 30, 20), finger(2, 45, 25)});
+      assert(run.swipes == kWholeSwipe && near(run.travel, direction * 10));
       run.feed({finger(1, 35, 25), finger(2, 50, 30)});
+      run.feed(three(direction * 20));
       run.feed({finger(1, 40, 30)});
       run.feed({finger(1, 45, 35)});
       run.feed({});
+      assert(run.swipes == kWholeSwipe);
       assert(!run.total.dx && !run.total.dy);
       assert(!run.total.scrollVertical && !run.total.scrollHorizontal);
       assert(run.total.buttons.empty());
       assert(!run.gestures.coasting());
 
-      // Lifting every finger allows a new swipe, including in the opposite direction.
+      // Lifting every finger allows a new swipe.
       run.feed(three());
       run.feed(three(-direction * 9));
       run.feed({});
-      assert((run.workspaces == std::vector<int32_t>{-direction, direction}));
+      assert(run.swipes.size() == 5 && run.swipes.back() == SwipePhase::kEnded);
     }
   }
 
@@ -130,8 +149,30 @@ void testWorkspaceSwipe() {
   tapEnabled.feed(three());
   tapEnabled.feed(three(-9));
   tapEnabled.feed({});
-  assert(tapEnabled.workspaces == std::vector<int32_t>{1});
+  assert(tapEnabled.swipes.size() == 2);
   assert(tapEnabled.total.buttons.empty());
+}
+
+// It ends at the speed the fingers had over the last frames, toward the next workspace positive.
+void testSwipeSpeed() {
+  Run moving;
+  moving.feed(three());
+  for (int step = 1; step <= 10; ++step) {
+    moving.feed(three(-step * 1.42));
+  }
+  moving.feed({});
+  // 1.42 mm every 7.1 ms.
+  assert(moving.speed > 180 && moving.speed < 220);
+
+  // Held still before lifting, it has none.
+  Run held;
+  held.feed(three());
+  held.feed(three(-20));
+  for (int step = 0; step < 20; ++step) {
+    held.feed(three(-20));
+  }
+  held.feed({});
+  assert(held.swipes == kWholeSwipe && held.speed == 0);
 }
 
 void testSwipeRejections() {
@@ -139,26 +180,26 @@ void testSwipeRejections() {
   vertical.feed(three());
   vertical.feed(three(0, 10));
   vertical.feed({});
-  assert(vertical.workspaces.empty() && vertical.total.empty());
+  assert(vertical.swipes.empty() && vertical.total.empty());
 
   Run diagonal;
   diagonal.feed(three());
   diagonal.feed(three(10, 10));
   diagonal.feed({});
-  assert(diagonal.workspaces.empty() && diagonal.total.empty());
+  assert(diagonal.swipes.empty() && diagonal.total.empty());
 
   // One moving finger and fingers moving opposite ways are not a collective swipe.
   Run one;
   one.feed(three());
   one.feed({finger(1, 60, 20), finger(2, 45, 25), finger(3, 60, 30)});
   one.feed({});
-  assert(one.workspaces.empty() && one.total.empty());
+  assert(one.swipes.empty() && one.total.empty());
 
   Run opposed;
   opposed.feed(three());
   opposed.feed({finger(1, 40, 20), finger(2, 55, 25), finger(3, 50, 30)});
   opposed.feed({});
-  assert(opposed.workspaces.empty() && opposed.total.empty());
+  assert(opposed.swipes.empty() && opposed.total.empty());
 
   // A physical middle-button drag retains its pointer behavior.
   Run drag;
@@ -167,40 +208,52 @@ void testSwipeRejections() {
   drag.feed(three(10), true);
   drag.feed(three(10), false);
   drag.feed({});
-  assert(drag.workspaces.empty() && drag.total.dx > 0);
+  assert(drag.swipes.empty() && drag.total.dx > 0);
   assert(drag.total.buttons.size() == 2 && drag.total.buttons[0].first == 3);
+
+  // Pressing the button during a swipe takes it back.
+  Run pressed;
+  pressed.feed(three());
+  pressed.feed(three(-9));
+  pressed.feed(three(-20));
+  pressed.feed(three(-20), true);
+  assert((pressed.swipes == std::vector<SwipePhase>{SwipePhase::kBegan, SwipePhase::kChanged,
+                                                    SwipePhase::kCancelled}));
 }
 
-// Contacts must travel together while the same three are down. Landing, replacement and
-// interrupted three-finger contact reset the distance measurement.
+// Contacts must travel together while the same three are down for a swipe to begin: landing,
+// replacement and interrupted contact measure it afresh.
 void testSwipeContacts() {
   Run landing;
   landing.feed({finger(1, 20, 20), finger(2, 35, 25)});
   landing.feed(three());
+  landing.feed(three(2));
+  assert(landing.swipes.empty());
   landing.feed(three(4));
-  assert(landing.workspaces.empty());
-  landing.feed(three(9));
-  assert(landing.workspaces == std::vector<int32_t>{-1});
+  assert(landing.swipes.size() == 1);
 
   Run replaced;
   replaced.feed(three());
-  replaced.feed(three(4));
+  replaced.feed(three(2));
   replaced.feed({finger(1, 39, 20), finger(2, 54, 25), finger(4, 90, 30)});
-  assert(replaced.workspaces.empty());
+  assert(replaced.swipes.empty());
+  replaced.feed({finger(1, 41, 20), finger(2, 56, 25), finger(4, 92, 30)});
+  assert(replaced.swipes.empty());
   replaced.feed({finger(1, 43, 20), finger(2, 58, 25), finger(4, 94, 30)});
-  assert(replaced.workspaces.empty());
-  replaced.feed({finger(1, 48, 20), finger(2, 63, 25), finger(4, 99, 30)});
-  assert(replaced.workspaces == std::vector<int32_t>{-1});
+  assert(replaced.swipes.size() == 1);
+  // One replaced once it has begun moves nothing itself.
+  replaced.feed({finger(1, 53, 20), finger(2, 68, 25), finger(5, 20, 30)});
+  assert(near(replaced.travel, -10));
 
   Run interrupted;
   interrupted.feed(three());
-  interrupted.feed(three(4));
-  interrupted.feed({finger(1, 34, 20), finger(2, 49, 25)});
+  interrupted.feed(three(2));
+  interrupted.feed({finger(1, 32, 20), finger(2, 47, 25)});
   interrupted.feed(three(9));
+  interrupted.feed(three(11));
+  assert(interrupted.swipes.empty());
   interrupted.feed(three(13));
-  assert(interrupted.workspaces.empty());
-  interrupted.feed(three(18));
-  assert(interrupted.workspaces == std::vector<int32_t>{-1});
+  assert(interrupted.swipes.size() == 1);
 
   // A thumb becoming a finger as another lifts is also a change in the active three contacts.
   Run promoted;
@@ -212,12 +265,12 @@ void testSwipeContacts() {
   contacts[2] = finger(4, 69, 52);
   contacts.pop_back();
   promoted.feed(contacts);
-  assert(promoted.workspaces.empty());
+  assert(promoted.swipes.empty());
   for (auto &contact : contacts) {
     contact.x += unitsX(9);
   }
   promoted.feed(contacts);
-  assert(promoted.workspaces == std::vector<int32_t>{-1});
+  assert(promoted.swipes.size() == 1);
 
   // A palm or a resting thumb cannot supply the third finger needed for a swipe.
   for (bool palm : {false, true}) {
@@ -234,7 +287,7 @@ void testSwipeContacts() {
       contacts[2].x += unitsX(10);
     }
     ignored.feed(contacts);
-    assert(ignored.workspaces.empty());
+    assert(ignored.swipes.empty());
   }
 }
 
@@ -245,7 +298,7 @@ void testThreeFingerTap() {
   run.feed({finger(1, 30.2, 20), finger(2, 45.2, 25)});
   run.feed({finger(1, 30.2, 20)});
   run.feed({});
-  assert(run.workspaces.empty());
+  assert(run.swipes.empty());
   assert(!run.total.dx && !run.total.scrollVertical && !run.total.scrollHorizontal);
   assert(run.total.buttons.size() == 2 && run.total.buttons[0].first == 3);
 }
@@ -684,6 +737,7 @@ void testSpeed() {
 
 int main() {
   testWorkspaceSwipe();
+  testSwipeSpeed();
   testSwipeRejections();
   testSwipeContacts();
   testThreeFingerTap();

@@ -43,8 +43,9 @@ constexpr double kTapTravel = 1.5;
 constexpr double kTogether = 3.0;
 
 // Every finger must travel this far horizontally, at least twice its vertical travel, with the
-// same three contacts down. The distance is physical, independent of pointer speed and scale.
-constexpr double kSwipeTravel = 8.0;
+// same three contacts down, before a swipe begins; or as far as a tap may, if that is farther. The
+// distance is physical, independent of pointer speed and scale.
+constexpr double kSwipeTravel = 3.0;
 
 // Coasting after a two-finger flick: the speed it needs, the window it is measured over, how
 // quickly it decays, and the speed at which it stops.
@@ -156,6 +157,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       pendingScrollY_ = 0;
       swiping_ = false;
       swiped_ = false;
+      following_ = false;
       momentum_.clear();
       scrollRemainderX_ = 0;
       scrollRemainderY_ = 0;
@@ -168,8 +170,27 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       swiping_ = true;
       momentum_.clear();
     }
-    if (lastFingers_ != 3 || moved.size() != 3 ||
-        !std::all_of(moved.begin(), moved.end(), [](const Moved &one) { return one.continued; })) {
+    if (following_) {
+      // One finger replaced by another within a frame moves nothing, since only those in both
+      // frames count.
+      double dx = 0;
+      size_t counted = 0;
+      for (const auto &one : moved) {
+        if (one.continued) {
+          dx += one.dx;
+          ++counted;
+        }
+      }
+      if (counted) {
+        dx /= static_cast<double>(counted);
+        swipeTravel_ += dx;
+        swipeSpeed_.moved(frame.time, dx, 0);
+        output.swipe = SwipePhase::kChanged;
+        output.swipeTravel = -swipeTravel_;
+      }
+    } else if (lastFingers_ != 3 || moved.size() != 3 ||
+               !std::all_of(moved.begin(), moved.end(),
+                            [](const Moved &one) { return one.continued; })) {
       // Landing, lifting or replacing a contact starts a fresh measurement, so a change in the
       // contacts' center cannot masquerade as a swipe.
       for (auto &tracked : tracked_) {
@@ -177,6 +198,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
         tracked.setStartY = tracked.y;
       }
     } else if (!swiped_) {
+      auto needed = std::max(kSwipeTravel, tapTravel());
       bool left = true;
       bool right = true;
       for (const auto &tracked : tracked_) {
@@ -186,14 +208,22 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
         auto dx = tracked.x - tracked.setStartX;
         auto dy = tracked.y - tracked.setStartY;
         auto horizontal = std::abs(dx) >= 2 * std::abs(dy);
-        left = left && horizontal && dx <= -kSwipeTravel;
-        right = right && horizontal && dx >= kSwipeTravel;
+        left = left && horizontal && dx <= -needed;
+        right = right && horizontal && dx >= needed;
       }
       if (left || right) {
-        output.workspace = left ? 1 : -1;
-        swiped_ = true;
+        // Followed from here rather than from where they landed, so nothing jumps.
+        swiped_ = following_ = true;
+        swipeTravel_ = 0;
+        swipeSpeed_.clear();
+        output.swipe = SwipePhase::kBegan;
       }
     }
+  } else if (following_) {
+    following_ = false;
+    output.swipe = frame.button ? SwipePhase::kCancelled : SwipePhase::kEnded;
+    output.swipeTravel = -swipeTravel_;
+    output.swipeSpeed = -swipeSpeed_.now().first;
   }
 
   // Motion is read only between frames with the same fingers down, since a finger landing or
@@ -430,30 +460,34 @@ GestureOutput Gestures::coast(uint64_t now) {
   return output;
 }
 
-void Momentum::moved(uint64_t time, double dx, double dy) {
+void FingerSpeed::moved(uint64_t time, double dx, double dy) {
   samples_.push_back({time, dx, dy});
   std::erase_if(samples_, [&](const Sample &sample) { return time - sample.time > kFlickWindow; });
 }
 
-void Momentum::release() {
-  if (samples_.size() >= 2) {
-    auto span = (samples_.back().time - samples_.front().time) / 1e6;
-    if (span > 0) {
-      double dx = 0;
-      double dy = 0;
-      for (size_t i = 1; i < samples_.size(); ++i) {
-        dx += samples_[i].dx;
-        dy += samples_[i].dy;
-      }
-      if (std::hypot(dx, dy) / span >= kFlickSpeed) {
-        coasting_ = true;
-        last_ = 0;
-        speedX_ = dx / span;
-        speedY_ = dy / span;
-      }
-    }
+std::pair<double, double> FingerSpeed::now() const {
+  if (samples_.size() < 2 || samples_.back().time <= samples_.front().time) {
+    return {0, 0};
   }
-  samples_.clear();
+  auto span = static_cast<double>(samples_.back().time - samples_.front().time) / 1e6;
+  double dx = 0;
+  double dy = 0;
+  for (size_t i = 1; i < samples_.size(); ++i) {
+    dx += samples_[i].dx;
+    dy += samples_[i].dy;
+  }
+  return {dx / span, dy / span};
+}
+
+void Momentum::release() {
+  auto [across, down] = recent_.now();
+  if (std::hypot(across, down) >= kFlickSpeed) {
+    coasting_ = true;
+    last_ = 0;
+    speedX_ = across;
+    speedY_ = down;
+  }
+  recent_.clear();
 }
 
 std::pair<double, double> Momentum::step(uint64_t now) {

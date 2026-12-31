@@ -544,7 +544,8 @@ std::optional<WindowMemory> GpuDevice::imported(const GpuSource &source,
   return memory;
 }
 
-sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed) {
+sk_sp<SkImage> GpuBackend::snapshotWorkspace(const std::function<void(SkCanvas &)> &paint,
+                                             const Rectangle &area, bool &failed) {
   failed = false;
   if (!display_ || area.empty()) {
     return nullptr;
@@ -566,7 +567,7 @@ sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area
   }
   auto *canvas = surface->getCanvas();
   canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
-  scene.paintWorkspace(*canvas, area);
+  paint(*canvas);
   auto image = surface->makeImageSnapshot();
   auto recording = recorder.snap();
   if (!recording) {

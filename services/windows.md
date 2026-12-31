@@ -306,12 +306,28 @@ starts a new 180 ms slide to the requested workspace; transitions do not queue. 
 active outgoing image is retained by Scene; GPU work already submitted retains its own
 image references until completion.
 
-Workspace selection, focus and keyboard routing change immediately. Pointer button or
-scroll activity settles the slide before input is routed against the destination's granted
-geometry; enabling relative pointer capture also settles it. Deleting or resetting a
-workspace, restoring workspace settings, reattaching Scene or disabling effects ends the
-slide. Drop hints and confirmations are removed when a slide starts. Slides use the GPU
-presentation pacing and damage the workspace while active, then stop scheduling frames.
+Workspace selection, focus and keyboard routing change immediately. Pointer button or scroll
+activity settles the slide before input is routed against the destination's granted geometry;
+enabling relative pointer capture also settles it. Deleting or resetting a workspace, restoring
+workspace settings, reattaching Scene, disabling effects or locking the session ends the slide. Drop
+hints and confirmations are removed when a slide starts. Slides use the GPU presentation pacing and
+damage the workspace while active, then stop scheduling frames.
+
+A [three-finger swipe](#input-devices) holds the workspace shown as far out of its place as the
+fingers have gone, 50 mm for its whole width, with the workspace beside it coming in
+(`Scene::holdWorkspace`). The one shown goes on drawing its windows' commits, and focus stays in it,
+while the one beside is a picture of its windows' last buffers, painted when it first comes into view
+(`Scene::paintHidden`). Past the first and last workspace it gives up to a tenth of its width, with
+the wallpaper shaded beyond its edge. As a finger lifts, the workspaces settle on the one that fills
+more of the screen, or if the fingers were moving at 40 mm/s or more, on the one they were moving
+toward, or back if they had turned round. Only then is the workspace switched, as above but from
+where the fingers left it, in the 120 to 250 ms that begin at about their speed. A swipe that begins
+during a slide takes it up where it is. [swipe.h](compositor/swipe.h) has these rules, tested on the
+build machine. A press or a scroll from another device settles a held workspace, and those fingers
+move it no more.
+
+A swipe is not followed on the CPU, or to or from a workspace with a fullscreen window, which covers
+the panel the others slide beneath: the switch comes at once, 5 mm after the swipe begins.
 
 CPU switching and switching while the GPU display is dark are immediate. Failure to allocate
 a snapshot also skips the optional slide; recording or submission failure invokes the normal
@@ -2081,8 +2097,8 @@ that reported it.
 A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.capnp)), and
 [gestures.h](compositor/gestures.h) turns them into pointer reports and workspace steps. Windows
 receive its pointer input as from a mouse with a wheel, but for the phases of its
-[scrolling](#scrolling); workspace swipes are compositor commands. It is tested on the build
-machine. What it does:
+[scrolling](#scrolling); the compositor keeps [workspace swipes](#workspace-transitions) to itself.
+It is tested on the build machine. What it does:
 
 - One finger moves the pointer, measured in millimeters of finger travel, with the touchpad's
   [acceleration](#pointer-acceleration).
@@ -2092,12 +2108,14 @@ machine. What it does:
   that is then scrolled too. With natural scrolling the content follows the fingers;
   without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
   scrolling, slowing over about a third of a second, until it stops or a finger lands.
-- Three fingers swipe horizontally between [workspaces](#workspaces): left shows the next and
-  right shows the previous. Each finger must travel at least 8 mm in the same direction, with
-  horizontal travel at least twice vertical travel, while the same three contacts stay down.
-  Crossing that distance switches once; another swipe requires lifting all fingers. Landing or
-  replacing a finger restarts the distance measurement. The gesture does not depend on natural
-  scrolling, pointer speed or screen scale. Once three fingers start a swipe, lifting them one at
+- Three fingers swipe horizontally between [workspaces](#workspaces), which
+  [follow them](#workspace-transitions): left goes to the next and right to the previous. A swipe
+  begins once each finger has traveled 3 mm in the same direction, or as far as a tap may if that is
+  farther, with horizontal travel at least twice vertical travel, while the same three contacts stay
+  down; landing or replacing a finger before then restarts the measurement. It ends as a finger
+  lifts or another lands, and pressing the button takes it back. It goes one workspace at most, and
+  another requires lifting all fingers. The gesture does not depend on natural scrolling, pointer
+  speed or screen scale. Once three fingers start a swipe, lifting them one at
   a time does not scroll or move the pointer. A physical button press starts a drag instead.
 - Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
   middle click with three. The release is the button that was pressed. While the button is held,
@@ -2992,23 +3010,22 @@ does next.
 
 ## Validation
 
-The compositor's rules have host tests: `compositing` (the Scene), `window
-placement`, `floating windows`, `workspaces`, `window frames`, `input routing` (the Seat),
-`idle blanking`, `media key routing`, `touchpad gestures`, `GPU pass pacing`, `display cursor`,
-`brightness`, `window shortcuts` and `screenshot selection`,
-run with `meson test -C build/aarch64 <name> --print-errorlogs`. The Scene's tests compare
-scaled partial composition, with padded strides, against full redraws, and incremental effect
-damage against full redraws at scales 120, 180 and 240: screen-edge shadows, window fades,
-closure during an entrance, interrupted hint and focus motion, pending and visible nested
-dialogs, attention pulses, drop confirmations, CPU fallback, workspace slides (fixed global
-surfaces and cursor, live destination commits, independent outgoing images, retargeting both
-ways, cleanup), closing fades (retained buffer lifetime, identifier reuse, order around
-surviving windows) and layout motion (unstretched buffers, retargeting, landing without ease
-or effects, decorated tiles). These draw on raster canvases. The suite's
-[Graphite test](../apps/testsuite/graphite.cpp) compares the shadow filters, blended caption
-backgrounds, workspace snapshots and interrupted slides on Vulkan with CPU drawing wherever a
-Vulkan device is available, including image lifetime after the Scene, the caption cache and
-the capture surfaces are destroyed.
+The compositor's rules have host tests: `compositing` (the Scene), `window placement`, `floating
+windows`, `workspaces`, `window frames`, `input routing` (the Seat), `idle blanking`, `media key
+routing`, `touchpad gestures`, `workspace swipes`, `GPU pass pacing`, `display cursor`,
+`brightness`, `window shortcuts` and `screenshot selection`, run with `meson test -C build/aarch64
+<name> --print-errorlogs`. The Scene's tests compare scaled partial composition, with padded
+strides, against full redraws, and incremental effect damage against full redraws at scales 120, 180
+and 240: screen-edge shadows, window fades, closure during an entrance, interrupted hint and focus
+motion, pending and visible nested dialogs, attention pulses, drop confirmations, CPU fallback,
+workspace slides (fixed global surfaces and cursor, live destination commits, independent outgoing
+images, retargeting both ways, cleanup) and swipes, closing fades (retained buffer lifetime,
+identifier reuse, order around surviving windows) and layout motion (unstretched buffers,
+retargeting, landing without ease or effects, decorated tiles). These draw on raster canvases. The
+suite's [Graphite test](../apps/testsuite/graphite.cpp) compares the shadow filters, blended caption
+backgrounds, workspace snapshots and interrupted slides on Vulkan with CPU drawing wherever a Vulkan
+device is available, including image lifetime after the Scene, the caption cache and the capture
+surfaces are destroyed.
 
 On the target, the suite runs the window service against controlled presentation completion
 to check pending commits, protected releases, repeated configuration changes and shutdown,

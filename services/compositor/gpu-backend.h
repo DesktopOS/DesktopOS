@@ -16,6 +16,7 @@
 #include <chrono>
 #include <coroutine>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <pthread.h>
@@ -223,11 +224,13 @@ public:
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
-  // Captures the current workspace (including an interrupted slide) into an independent GPU
-  // image. Submits the copy before any subsequent pass can release the sampled client buffers.
+  // Captures `area` of the output, painted by `paint` as Scene::paintWorkspace or paintHidden
+  // paints a workspace, into an independent GPU image. Submits the copy before any subsequent pass
+  // can release the sampled client buffers.
   // No CPU readback or GPU wait. Allocation failure skips the optional transition; failed is
   // set on recording/submission failure, which requires the usual CPU fallback.
-  sk_sp<SkImage> snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed);
+  sk_sp<SkImage> snapshotWorkspace(const std::function<void(SkCanvas &)> &paint,
+                                   const Rectangle &area, bool &failed);
 
   // Draws `area` of `scene` as `still` says, over nothing, and starts reading it back as `info`
   // says, which has the area's size and the space it is drawn in. `read` is given the pixels once

@@ -139,18 +139,51 @@ public:
              Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false,
              std::optional<uint64_t> ease = std::nullopt);
 
-  // Paints the workspace without the panel, popups or other stationary surfaces, including
-  // any slide already in progress. Does not consume damage. Used to capture an independent
-  // outgoing image before hidden clients may reuse their buffers.
-  void paintWorkspace(SkCanvas &canvas, const Rectangle &area);
+  // Paints the workspace without the panel, popups or other stationary surfaces, where a slide
+  // in progress has it, or with `atRest`, where it is once that is over. Does not consume damage.
+  // Used to capture an independent outgoing image before hidden clients may reuse their buffers.
+  void paintWorkspace(SkCanvas &canvas, const Rectangle &area, bool atRest = false);
 
-  // Slides an independent outgoing image out and the live workspace in over 180 ms. The image
+  // A window of a workspace not shown and where it would be, as place() has them.
+  struct Unshown {
+    uint32_t window = 0;
+    Bounds frame;
+    Rectangle content;
+    Surface surface = Surface::kFlat;
+  };
+
+  // Paints a workspace not shown, whose windows are `windows`, bottom to top, with the last buffer
+  // and chrome each was given, as paintWorkspace() would once they were placed. One never shown a
+  // buffer is left out. They have then been seen, so they appear at once when next placed rather
+  // than fading in.
+  void paintHidden(SkCanvas &canvas, const Rectangle &area, std::span<const Unshown> windows);
+
+  // How long a slide between workspaces takes, in microseconds.
+  static constexpr uint64_t kWorkspaceDuration = 180'000;
+
+  // Slides an independent outgoing image out and the live workspace in over `duration`. The image
   // covers area, in output pixels. Forward enters from the right; backward enters from the left.
-  // A caller captures paintWorkspace() at now before changing placement to retarget smoothly.
+  // `covered` is how much of the way is behind it already, from 0 to 1, as after a swipe. A caller
+  // captures paintWorkspace() at now before changing placement to retarget smoothly.
   // Closing workspace images depart with the captured view. No image, empty area or disabled
   // effects switches immediately. Input geometry stays granted.
-  void slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward, uint64_t now);
+  void slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward, uint64_t now,
+                      float covered = 0, uint64_t duration = kWorkspaceDuration);
   void settleWorkspace();
+
+  // Holds the live workspace, whose area is `area` in output pixels, `position` of its width away
+  // from its place until it is moved again, let go or settled: toward the left where positive, with
+  // the picture given for the workspace after it coming in from the right, and the other way where
+  // negative. Where there is no picture the wallpaper shows, shaded. Does nothing without effects.
+  void holdWorkspace(float position, const Rectangle &area);
+  // Gives a held workspace the picture beside it on one side, which covers its area.
+  void setBeside(bool after, sk_sp<SkImage> picture);
+  // Lets a held workspace ease back to its place.
+  void releaseWorkspace(uint64_t now, uint64_t duration);
+  // Whether the workspace is held or sliding, and where it is, as holdWorkspace() takes it: 0 in
+  // its place.
+  bool sliding() const { return !workspaceArea_.empty(); }
+  float workspacePosition() const { return workspacePosition_.value; }
 
   // Finishes all transient desktop imagery, including closing windows, slides, eased tiles and
   // drop effects, and damages the whole output. Used when entering or leaving fullscreen
@@ -526,11 +559,13 @@ private:
   std::vector<Window> windows_;
   std::vector<Rectangle> damage_;
 
-  // Independent of live client buffers. Released on completion, retargeting or reattachment.
-  sk_sp<SkImage> workspaceImage_;
+  // A workspace out of its place: its area, empty while it is in it, how far away it is, as
+  // holdWorkspace() has it, and pictures of the workspaces on either side, independent of live
+  // client buffers. The pictures go on completion, retargeting or reattachment.
   Rectangle workspaceArea_;
-  Transition workspaceSlide_;
-  float workspaceDirection_ = 1;
+  Transition workspacePosition_;
+  sk_sp<SkImage> workspaceBefore_;
+  sk_sp<SkImage> workspaceAfter_;
 
   // Shown where no window covers: the wallpaper, and the color where it does not reach.
   uint32_t background_ = ui::Colors{}.desktop;

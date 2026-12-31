@@ -131,12 +131,18 @@ public:
   }
 
   sk_sp<SkImage> snapshotWorkspace(const desktop::compositor::Rectangle &area) {
+    return capture(area, [&](SkCanvas &canvas) { paintWorkspace(canvas, area); });
+  }
+
+  // As a GPU backend captures what a workspace's painting draws.
+  template <typename Paint>
+  sk_sp<SkImage> capture(const desktop::compositor::Rectangle &area, Paint paint) {
     auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
                                   kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
     auto surface = SkSurfaces::Raster(info);
     auto *canvas = surface->getCanvas();
     canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
-    paintWorkspace(*canvas, area);
+    paint(*canvas);
     return surface->makeImageSnapshot();
   }
 
@@ -1467,6 +1473,122 @@ void workspaceSlides() {
   }
 }
 
+// A swipe holds the workspace part of the way to the next, with a picture of it painted from its
+// hidden windows, then lets it go or goes on to it without a jump.
+void workspaceSwipes() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr Rectangle area{0, 20, 200, 120};
+  Picture incremental(200, 140, kNothing), reference(200, 140, kNothing);
+  Picture red(200, 120, kRed), blue(200, 120, kBlue), green(200, 140, kGreen);
+  TestScene partial, complete;
+  partial.attach(incremental.asOutput(kUnitScale));
+  complete.attach(reference.asOutput(kUnitScale));
+  auto both = [&](auto action) {
+    action(partial);
+    action(complete);
+  };
+  auto compare = [&] {
+    complete.damage({0, 0, 200, 140});
+    (void)partial.composite();
+    (void)complete.composite();
+    check("workspace swipe damage matches full composition",
+          incremental.pixels == reference.pixels);
+  };
+  // Workspace A shows 1; B, hidden, has the tile 2 and over it the floating 3, both committed while
+  // hidden, so never drawn.
+  both([&](TestScene &scene) {
+    scene.setEffects(true);
+    scene.place(1, area, area);
+    scene.show(1, red.asBuffer(kUnitScale));
+    scene.place(4, {0, 0, 200, 20}, {0, 0, 200, 20}, Surface::kPanel);
+    scene.show(4, green.asBuffer(kUnitScale));
+    for (uint32_t window : {2u, 3u}) {
+      scene.place(window, {}, {});
+    }
+    scene.show(2, blue.asBuffer(kUnitScale));
+    scene.show(3, green.asBuffer(kUnitScale));
+    scene.advance(1'000'000);
+    scene.advance(1'200'000);
+  });
+  compare();
+  auto resting = incremental.pixels;
+
+  const TestScene::Unshown hidden[] = {{2, area, area, Surface::kFlat},
+                                       {3, {20, 60, 30, 30}, {20, 60, 30, 30}, Surface::kFloating}};
+  auto hold = [&](float position) {
+    both([&](TestScene &scene) {
+      scene.holdWorkspace(position, area);
+      if (position > 0) {
+        scene.setBeside(true, scene.capture(area, [&](SkCanvas &canvas) {
+          scene.paintHidden(canvas, area, hidden);
+        }));
+      }
+    });
+  };
+  hold(0.25f);
+  compare();
+  check("a held workspace follows the fingers",
+        incremental.at(149, 135) == kRed && incremental.at(150, 135) == kBlue);
+  check("the next is pictured from its hidden windows", incremental.at(175, 70) == kGreen);
+  check("the panel stays", incremental.at(100, 10) == kGreen);
+  check("holding still schedules no frames", !partial.animating() && !partial.dirty());
+  check("and nothing is shown as it is", partial.sole() == nullptr);
+
+  // What the workspace's windows draw meanwhile is seen where they are.
+  red.put(100, 100, kBlue);
+  both([](TestScene &scene) { scene.damageWindow(1, {100, 100, 1, 1}); });
+  compare();
+  check("a held workspace's windows go on drawing", incremental.at(50, 120) == kBlue);
+  red.put(100, 100, kRed);
+
+  // Pulled the other way there is nothing beside it.
+  hold(-0.05f);
+  compare();
+  check("past the last there is no workspace",
+        incremental.at(5, 135) != kBlue && incremental.at(5, 135) != kRed);
+  check("and the workspace goes on from there", incremental.at(10, 135) == kRed);
+
+  // Let go, it returns.
+  hold(0.25f);
+  both([](TestScene &scene) { scene.releaseWorkspace(2'000'000, 200'000); });
+  compare();
+  check("letting go moves nothing at once", incremental.at(150, 135) == kBlue);
+  both([](TestScene &scene) { scene.advance(2'100'000); });
+  compare();
+  check("then it eases back", incremental.at(150, 135) == kRed && partial.animating());
+  both([](TestScene &scene) { scene.advance(2'200'000); });
+  compare();
+  check("to its place",
+        !partial.animating() && !partial.sliding() && incremental.pixels == resting);
+
+  // Gone on with, the next is placed and shown from where the fingers left it, without fading in.
+  hold(0.6f);
+  compare();
+  auto held = incremental.pixels;
+  both([&](TestScene &scene) {
+    auto leaving =
+        scene.capture(area, [&](SkCanvas &canvas) { scene.paintWorkspace(canvas, area, true); });
+    scene.place(1, {}, {});
+    scene.place(2, area, area);
+    scene.place(3, {20, 60, 30, 30}, {20, 60, 30, 30}, Surface::kFloating);
+    scene.slideWorkspace(std::move(leaving), area, true, 3'000'000, 0.6f, 150'000);
+    scene.advance(3'000'000);
+  });
+  compare();
+  check("going on from a swipe changes nothing at once", incremental.pixels == held);
+  both([](TestScene &scene) { scene.advance(3'150'000); });
+  compare();
+  check("and ends at the next workspace",
+        !partial.sliding() && incremental.at(5, 135) == kBlue && incremental.at(199, 135) == kBlue);
+
+  both([](TestScene &scene) { scene.setEffects(false); });
+  hold(0.5f);
+  compare();
+  check("without effects nothing is held", !partial.sliding() && incremental.at(5, 135) == kBlue);
+}
+
 // Each placement puts the picture where the setting says, over the desktop color, at the output's
 // size.
 void wallpaperPlacements() {
@@ -1764,6 +1886,7 @@ int main() {
   windowFades();
   layoutMoves();
   workspaceSlides();
+  workspaceSwipes();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;
