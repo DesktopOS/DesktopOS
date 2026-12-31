@@ -1463,7 +1463,7 @@ public:
   // within Activations::kLifetime. A window of `session`'s that opened without the focus just
   // before comes forward at once. kNotReady for an asker not in use. With `behind`, or for a
   // program used through a borrower, its windows go to the borrower's workspace instead.
-  desktop::SystemCallError allowActivation(uint64_t session, uint64_t asker, bool behind);
+  desktop::SystemCallError allowActivation(uint64_t session, uint64_t asker, bool behind, bool tab);
 
   // Records the programs that launched `session`, nearest first, as its connections give them, so
   // a program the focused one launched counts as in use when it asks for another to come forward,
@@ -4372,6 +4372,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       !tooltip && !modeless &&
       !(hud && (hud->place == desktop::compositor::HudPlace::kNotification || hud->toast())) &&
       !(panel && previousFocus) && (locked_ == lock);
+  auto tabOf = activations_.tabOf(session, monotonicNow());
   auto behind = focusable && !(trusted || hud || popupOwner) && !takesFocus(identifier);
   windows_.back().icon = iconFor(application);
   windows_.back().output = workspaces_.current();
@@ -4445,6 +4446,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     using Request = desktop::compositor::Workspaces::Request;
     auto request = presentation == ::Presentation::FULLSCREEN ? Request::kFullscreen
                    : presentation == ::Presentation::FLOATING ? Request::kFloating
+                   : (tabOf && !behind)                       ? Request::kTab
                                                               : Request::kNormal;
     // One opened through a borrower goes to its workspace, if there is one to give it.
     const auto &placedFor = placedAs.empty() ? application : placedAs;
@@ -4454,7 +4456,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       // What each stack shows before it opens, so one that opens without the focus can leave its
       // stack showing what it did.
       auto shownBefore = workspaces_.shown().layout.order();
-      auto opened = workspaces_.open(identifier, placedFor, seat_.focus(), middle, request, behind);
+      auto beside = request == Request::kTab ? tabOf : seat_.focus();
+      auto opened = workspaces_.open(identifier, placedFor, beside, middle, request, behind);
       windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
       if (behind) {
         placeBehind(identifier, shownBefore);
@@ -8968,7 +8971,8 @@ void Screen::bringForward(uint32_t window) {
   wake();
 }
 
-desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t asker, bool behind) {
+desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t asker, bool behind,
+                                                 bool tab) {
   noteFocus();
   auto now = monotonicNow();
 
@@ -9001,7 +9005,7 @@ desktop::SystemCallError Screen::allowActivation(uint64_t session, uint64_t aske
       return desktop::SystemCallError::kSuccess;
     }
   }
-  activations_.allow(session, now);
+  activations_.allow(session, now, (tab && asker == focusedSession_) ? seat_.focus() : 0);
   return desktop::SystemCallError::kSuccess;
 }
 
@@ -14137,7 +14141,8 @@ public:
     }
     auto params = context.params();
     auto asker = params.getAsker() ? params.getAsker() : session_;
-    if (auto status = screen_.allowActivation(params.getSession(), asker, params.getBehind());
+    if (auto status = screen_.allowActivation(params.getSession(), asker, params.getBehind(),
+                                              params.getTab());
         status != desktop::SystemCallError::kSuccess) {
       // Routine: the Open service asks for every program it opens, whoever asked it to.
       desktop::base::logDebug("Program %llu may not come forward: the program that asked for it, "

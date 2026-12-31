@@ -1160,8 +1160,11 @@ interface Compositor {
   # without the focus within the ten seconds before or after goes to the borrower's workspace
   # (lendWorkspace), `asker` being the borrower or that window's program; kNotReady with `behind`
   # where there is none.
+  #
+  # With `tab`, the window `session` opens by this is the last tab of the stack of the window with
+  # the focus, where that is a tiled window of `asker`'s, rather than going where a new window does.
   # See services/windows.md, Activation.
-  allowActivation @24 (session :UInt64, asker :UInt64, behind :Bool) -> ();
+  allowActivation @24 (session :UInt64, asker :UInt64, behind :Bool, tab :Bool) -> ();
 
   # Locks the session, as Super+L does: every window but the lock screen's (WindowRole.lock) is
   # hidden from every output, which shows its wallpaper, and the pointer and keyboard reach nothing

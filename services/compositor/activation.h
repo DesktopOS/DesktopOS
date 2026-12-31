@@ -32,15 +32,23 @@ public:
   static constexpr size_t kMaximum = 64;
 
   // `session` may activate one window until `now` + kLifetime, replacing what it was allowed
-  // before.
-  void allow(uint64_t session, uint64_t now) {
+  // before. `tabOf` is the window whose stack one it opens goes in, or zero.
+  void allow(uint64_t session, uint64_t now, uint32_t tabOf = 0) {
     std::erase_if(allowed_, [&](const Allowed &allowed) {
       return (allowed.session == session) || (allowed.until <= now);
     });
     if (allowed_.size() >= kMaximum) {
       allowed_.erase(allowed_.begin());
     }
-    allowed_.push_back({session, now + kLifetime});
+    allowed_.push_back({session, now + kLifetime, tabOf});
+  }
+
+  // The window whose stack a window `session` opens at `now` goes in, or zero for none. Asked
+  // before takesFocus, which uses what it was allowed.
+  uint32_t tabOf(uint64_t session, uint64_t now) const {
+    auto found = std::ranges::find_if(
+        allowed_, [&](const Allowed &allowed) { return allowed.session == session; });
+    return (found != allowed_.end() && now < found->until) ? found->tabOf : 0;
   }
 
   // Whether `session` may activate a window at `now`, which uses what it was allowed.
@@ -139,6 +147,7 @@ private:
   struct Allowed {
     uint64_t session;
     uint64_t until;
+    uint32_t tabOf;
   };
   struct Left {
     uint64_t session;

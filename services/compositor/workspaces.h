@@ -242,11 +242,13 @@ public:
     kReturned,
   };
 
-  // How a window asks to open, as Presentation in window.capnp.
+  // How a window asks to open, as Presentation in window.capnp, or for kTab, as the program that
+  // had it opened asked.
   enum class Request {
     kNormal,
     kFullscreen,
     kFloating,
+    kTab,
   };
 
   // Starts with output 0, current, showing one workspace with the default name, and naming no
@@ -395,6 +397,9 @@ public:
   // A window that asks to float floats at `floating`, and is kept apart from its application as a
   // dialog is: nothing remembered or chosen for the application moves it, and closing it, floating
   // it or putting it in the tree records nothing for the application.
+  //
+  // One opened as a tab joins the stack holding `beside`, whatever is remembered or chosen for its
+  // application. Where `beside` is not tiled in the workspace shown, it opens as any other does.
   //
   // A window opening `behind`, without the focus, never divides the screen: with no place free it
   // joins the stack holding `beside` as Layout::add does.

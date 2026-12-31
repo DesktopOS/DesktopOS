@@ -113,11 +113,12 @@ interface Open {
 
   # Opens `files` with the installed application `application` names, as Handler.application
   # names one, or with the first of `handlers` when it is empty, giving it an intent of the files
-  # and their type as `application` gives one. Answers with the process and the application.
+  # and their type as `application` gives one. Answers with the process and the application. With
+  # `tab`, its window opens as a tab beside the caller's, where a person is using that.
   #
   # kNotFound when no installed application opens them, or `application` names one that does not;
   # the rest as for handlers and application.
-  files @6 (files :List(IntentFile), application :Text)
+  files @6 (files :List(IntentFile), application :Text, tab :Bool)
       -> (process :UInt32 $Rpc.handle(process), application :Text, delivered :Bool);
 
   # Routes text a person selected, as Super+Shift+O sends it: the first of the person's plumbing rules

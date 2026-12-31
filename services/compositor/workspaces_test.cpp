@@ -416,6 +416,26 @@ int main() {
           workspaces.shown().layout.tabs(1) == std::vector<uint32_t>{1, 2});
   }
 
+  // A window opened as a tab joins the stack of the window it names, whatever its application has
+  // here, and opens as any other where that window is not in the tree.
+  {
+    Workspaces workspaces;
+    workspaces.resize(0, 1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    using Request = Workspaces::Request;
+    workspaces.open(1, "Files", 0, middle);
+    workspaces.open(2, "Files", 1, middle);
+    workspaces.forget(2);
+    workspaces.open(3, "Files", 1, middle, Request::kTab);
+    check("a window opened as a tab goes in the stack it names, not where one was before",
+          here.layout.tabs(1) == std::vector<uint32_t>{1, 3} && here.layout.shown(3));
+    workspaces.open(4, "Files", 1, middle);
+    check("and leaves the place remembered to the next", here.layout.tabs(4).size() == 1);
+    workspaces.open(5, "Notes", 9, middle, Request::kTab);
+    check("one naming a window not in the tree opens as any other", here.layout.holds(5));
+  }
+
   // Floating: a floating window's application goes back to floating where it was, and a person's
   // choice to float or tile an application's windows overrides what is remembered.
   {

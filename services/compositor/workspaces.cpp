@@ -818,6 +818,13 @@ Workspaces::Opened Workspaces::open(uint32_t window, std::string_view applicatio
     shown().floating.add(window, floating);
     return Opened::kFloating;
   }
+  if (request == Request::kTab && shown().layout.holds(beside)) {
+    if (!application.empty()) {
+      applications_[window] = {std::string(application), 0};
+    }
+    shown().layout.add(window, beside);
+    return Opened::kTiled;
+  }
   auto fullscreen = request == Request::kFullscreen;
   auto opened = place(window, application, beside, floating, behind, fullscreen);
   if (fullscreen) {

@@ -328,7 +328,8 @@ application that is not installed, or that does not open the type, is passed ove
 The opening is an [opened launch](#opening-an-application) of the application with no launch
 entry, and an installed bundle goes through its review sheet first, as when the launcher opens it.
 Each file is given to read, or to write where the caller says, which the Loader checks against what
-the caller sees; Files gives a file to write when it may write it.
+the caller sees; Files gives a file to write when it may write it. With `tab`, the window it opens is a
+tab beside the caller's ([Activation](windows.md#activation)).
 
 ### The sniffer
 

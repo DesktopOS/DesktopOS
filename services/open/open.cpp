@@ -328,9 +328,11 @@ struct Asked {
   // The program that asked the Open service, then those that launched it, nearest first, as a
   // Terminal launched the command run in it: a person must be using one of them for what opens to
   // come forward (Compositor.allowActivation). Empty for none. With `behind` it is not to, and goes
-  // to the workspace lent to one of them, if any is.
+  // to the workspace lent to one of them, if any is. With `tab` its window goes in the stack of
+  // that program's.
   std::vector<uint64_t> requesters;
   bool behind = false;
+  bool tab = false;
 
   // The remote session the program that asked belongs to, as Provider.connect names it, which what
   // opens then belongs to as well, or zero. See library/loader.md#remote-sessions.
@@ -976,7 +978,7 @@ public:
         }
         status = co_await deliver(
             *running, given, opening.restore.empty() ? filesOf(opening.intent) : opening.held,
-            opening.grantor, opening.asker, opening.requesters, opening.behind);
+            opening.grantor, opening.asker, opening.requesters, opening.behind, opening.tab);
         if (status != SystemCallError::kPeerClosed) {
           if ((status != SystemCallError::kSuccess) &&
               (!opening.retried || (status != SystemCallError::kAccessDenied))) {
@@ -1121,7 +1123,7 @@ public:
       (void)co_await tellTerminal(opening.remote, second->number, process);
     }
     (void)co_await allowActivation(application.empty() ? opening.name : application, session,
-                                   opening.requesters, opening.behind);
+                                   opening.requesters, opening.behind, opening.tab);
     if (!opening.intent.files.empty() && opening.restore.empty()) {
       (void)co_await remember(application, filesOf(opening.intent));
     }
@@ -1385,7 +1387,7 @@ public:
         co_return SystemCallError::kBusy;
       } else if (!rejoin) {
         auto status = co_await deliver(*running, opening, filesOf(opening.intent), session, 0,
-                                       {session}, false);
+                                       {session}, false, false);
         if (status != SystemCallError::kPeerClosed) {
           delivered = (status == SystemCallError::kSuccess);
           co_return status;
@@ -1583,7 +1585,8 @@ private:
   base::Async<SystemCallError> deliver(Running &running, const Opening &opening,
                                        std::vector<std::pair<std::string, bool>> files,
                                        uint64_t grantor, uint64_t asker,
-                                       const std::vector<uint64_t> &requesters, bool behind) {
+                                       const std::vector<uint64_t> &requesters, bool behind,
+                                       bool tab) {
     if ((running.openings.peerId() == 0) || co_await crashed(running.session)) {
       co_return SystemCallError::kPeerClosed;
     }
@@ -1606,7 +1609,7 @@ private:
 
     // Allowed first, so an instance quick to bring its window forward as it reads the opening is
     // not refused.
-    (void)co_await allowActivation(running.application, running.session, requesters, behind);
+    (void)co_await allowActivation(running.application, running.session, requesters, behind, tab);
     auto status = writeOpening(running.openings, opening);
     if (status == SystemCallError::kNotReady) {
       base::logWarning("%s's running instance has left its openings unread.",
@@ -1643,9 +1646,10 @@ private:
   // Lets a program it opened, or the running instance given an opening, bring one of its windows
   // forward, as a person opening it expects, when one of `requesters` is a program a person is
   // using (services/windows.md, Activation). One that cannot still runs, or has its opening. With
-  // `behind`, it goes to the workspace lent to one of them instead, if any is.
+  // `behind`, it goes to the workspace lent to one of them instead, if any is, and with `tab`, in
+  // the stack of the window that program is used in.
   base::Async<bool> allowActivation(std::string application, uint64_t session,
-                                    std::vector<uint64_t> requesters, bool behind) {
+                                    std::vector<uint64_t> requesters, bool behind, bool tab) {
     if (requesters.empty()) {
       co_return false;
     }
@@ -1666,6 +1670,7 @@ private:
       request.setSession(session);
       request.setAsker(requester);
       request.setBehind(behind);
+      request.setTab(tab);
       status = (co_await request.send()).status();
       if (status != SystemCallError::kNotReady) {
         break;
@@ -1865,6 +1870,7 @@ public:
     opening.requesters = requesters_;
     opening.remote = remote_;
     opening.grantor = session_;
+    opening.tab = context.params().getTab();
     std::vector<std::string> paths;
     for (auto file : context.params().getFiles()) {
       paths.emplace_back(file.getPath().cStr());

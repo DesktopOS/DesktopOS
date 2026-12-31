@@ -48,6 +48,20 @@ void testAgain() {
         "allowing twice gives one activation");
 }
 
+// An allowance can say whose stack the window opened by it goes in, until it is used or lapses.
+void testTab() {
+  Activations activations;
+  activations.allow(7, 1'000'000, 3);
+  check(activations.tabOf(7, 2'000'000) == 3 && activations.tabOf(8, 2'000'000) == 0,
+        "a window opened by an allowance is a tab of the window it names");
+  check(activations.tabOf(7, 1'000'000 + Activations::kLifetime) == 0, "but not once it lapses");
+  check(activations.take(7, 2'000'000) && activations.tabOf(7, 2'000'000) == 0,
+        "nor once it is used");
+  activations.allow(7, 1'000'000, 3);
+  activations.allow(7, 1'000'000);
+  check(activations.tabOf(7, 1'000'000) == 0, "and one without it replaces it");
+}
+
 // What is held is bounded: the oldest allowance goes first.
 void testBounded() {
   Activations activations;
@@ -117,6 +131,7 @@ void testWaiting() {
 int main() {
   testOnce();
   testAgain();
+  testTab();
   testBounded();
   testFocusOnOpening();
   testInUse();

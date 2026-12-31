@@ -1682,7 +1682,9 @@ VmManager for Linux's windows. The program that asked must be one a person is us
 focus or had it in the last ten seconds, as the launcher has as it closes, or one it launched, or
 one allowed to come forward itself, which passes that on; so a program cannot pull the screen to
 itself by asking the Open service to open itself; otherwise `allowActivation` allows nothing and
-fails with `kNotReady`. Without an allowance `Window.activate` fails with `kAccessDenied`; the
+fails with `kNotReady`. The program with the focus can ask for a tab (`Open.files`'s `tab`), as Files
+does for Open in New Tab: the window opens as the last tab of the stack the focused window is in,
+whatever [place](#where-windows-go-back-to) its application has. Without an allowance `Window.activate` fails with `kAccessDenied`; the
 panel, overlays and dialogs get `kNoCall`. The application decides which window an opening brings
 forward, or opens a new one instead, which takes focus as any new window does:
 [Settings](../apps/settings/README.md) shows the domain an opening names and brings its window
