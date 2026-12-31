@@ -57,6 +57,7 @@ program_sources += {
     'terminal/transcript.cpp',
     'terminal/findbar.cpp',
     'terminal/outputs.cpp',
+    'terminal/picking.cpp',
     'terminal/popupmenu.cpp',
   ) + terminal_input_source + terminal_discipline_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
@@ -1681,6 +1682,18 @@ reports_test = executable(
   ] + first_party_warning_flags,
 )
 test('terminal reports', reports_test)
+
+# What a Terminal finds in its text to open, copy or type.
+targets_test = executable(
+  'targets-test',
+  files('terminal/targets_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
+)
+test('terminal targets', targets_test)
 
 # Which band each program's windows give it.
 bands_test = executable(

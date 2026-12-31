@@ -466,6 +466,19 @@ Screen::Cell Screen::shownCell(uint32_t column, uint32_t row,
     cell.foreground = index < badge->quiet ? kPaletteInk | 8 : badge->ink;
     cell.underline = badge->pointed ? Underline::kSingle : Underline::kNone;
   }
+  if (!over_.empty()) {
+    auto over = over_.find({retired_ - viewOffset_ + row, column});
+    if (over != over_.end() && over->second.label) {
+      // A letter of a label, in black or white on the scheme's yellow.
+      auto yellow = scheme_.palette[11];
+      cell = {.character = over->second.label,
+              .foreground = luminance(yellow) < 128 ? 0xffffffu : 0x000000u,
+              .background = yellow,
+              .bold = true};
+    } else if (over != over_.end() && over->second.underlined) {
+      cell.underline = Underline::kSingle;
+    }
+  }
   return cell;
 }
 
@@ -634,34 +647,9 @@ void Screen::searchFrom(uint64_t from) {
       line = block->end();
       continue;
     }
-    text.clear();
-    places.clear();
-    for (;;) {
-      auto width = lineWidth(line);
-      auto wrapped = lineWrapped(line);
-      // The blanks ending a row that does not wrap are not text anyone wrote.
-      if (!wrapped) {
-        while (width && lineCell(line, width - 1)->character == U' ' &&
-               !lineCell(line, width - 1)->marks) {
-          --width;
-        }
-      }
-      for (uint32_t column = 0; column < width; ++column) {
-        const auto *cell = lineCell(line, column);
-        if (cell->tail || cell->spare) {
-          continue;
-        }
-        text.push_back(ignoreCase_ ? desktop::text::fold(cell->character) : cell->character);
-        places.push_back({line, column});
-        for (auto mark : marks_[cell->marks]) {
-          text.push_back(mark);
-          places.push_back({line, column});
-        }
-      }
-      ++line;
-      if (!wrapped || line >= endLine()) {
-        break;
-      }
+    line = readLine(line, text, places);
+    if (ignoreCase_) {
+      std::ranges::transform(text, text.begin(), [](char32_t c) { return desktop::text::fold(c); });
     }
     for (auto position = text.find(needle_); position != std::u32string::npos;
          position = text.find(needle_, position + needle_.size())) {
@@ -741,6 +729,14 @@ bool Screen::findNext(bool older) {
   return true;
 }
 
+void Screen::selectText(Point start, Point end) {
+  unit_ = Unit::kCharacter;
+  anchorStart_ = start;
+  anchorEnd_ = end;
+  anchored_ = true;
+  select(end);
+}
+
 void Screen::selectMatch(const Match &match) {
   currentMatch_ = match.start;
   if (auto *block = blockAt(match.start.line)) {
@@ -751,24 +747,22 @@ void Screen::selectMatch(const Match &match) {
       repaint();
     }
   } else {
-    unit_ = Unit::kCharacter;
-    anchorStart_ = match.start;
-    anchorEnd_ = match.end;
-    anchored_ = true;
-    select(match.end);
+    selectText(match.start, match.end);
     selectedByFind_ = true;
   }
+  showAround(match.start.line);
+}
 
-  // The rows the panel covers do not count as in view. Half a screen of what is around a match is
-  // shown when it has to move.
+void Screen::showAround(uint64_t line) {
+  // The rows the panel and a pinned command cover do not count as in view.
   auto top = retired_ - viewOffset_;
   auto covered = panel_.width      ? (panel_.y + panel_.height + cellHeight() - 1) / cellHeight()
                  : pinnedCommand() ? 1
                                    : 0;
-  if (match.start.line >= top + covered && match.start.line < top + rows_) {
+  if (line >= top + covered && line < top + rows_) {
     return;
   }
-  auto wanted = match.start.line > rows_ / 2 ? match.start.line - rows_ / 2 : 0;
+  auto wanted = line > rows_ / 2 ? line - rows_ / 2 : 0;
   scrollView(static_cast<int64_t>(retired_) - static_cast<int64_t>(wanted) -
              static_cast<int64_t>(viewOffset_));
 }
@@ -885,6 +879,7 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status,
     if (last && !last->output) {
       last->output = here;
       last->began = monotonicMicroseconds();
+      last->directory = directory_;
     }
     return;
   case CommandMark::kFinished: {
@@ -1011,29 +1006,26 @@ bool Screen::jumpPrompt(bool older) {
   return true;
 }
 
-bool Screen::selectOutput() {
-  const Command *command = nullptr;
+const Screen::Command *Screen::commandToSelect() const {
   if (jumped_) {
-    command = commandAtOrBefore(*jumped_);
-  } else {
-    for (auto candidate = commands_.rbegin(); candidate != commands_.rend(); ++candidate) {
-      if (candidate->output && (!candidate->end || *candidate->output < *candidate->end)) {
-        command = &*candidate;
-        break;
-      }
+    return commandAtOrBefore(*jumped_);
+  }
+  for (auto candidate = commands_.rbegin(); candidate != commands_.rend(); ++candidate) {
+    if (candidate->output && (!candidate->end || *candidate->output < *candidate->end)) {
+      return &*candidate;
     }
   }
+  return nullptr;
+}
+
+bool Screen::selectOutput() {
+  const auto *command = commandToSelect();
   auto range = command ? outputOf(*command) : std::nullopt;
   if (!range) {
     return false;
   }
-  auto [start, end] = *range;
-  unit_ = Unit::kCharacter;
-  anchorStart_ = start;
-  anchorEnd_ = end;
-  anchored_ = true;
-  select(end);
-  reveal(start.line);
+  selectText(range->first, range->second);
+  reveal(range->first.line);
   return true;
 }
 
@@ -1202,6 +1194,7 @@ bool Screen::repeat() {
 void Screen::cancelPointer() {
   dragging_ = false;
   leaveTable();
+  stopPicking();
   if (heldPart_ != ui::ScrollPart::None || pointed_) {
     heldPart_ = ui::ScrollPart::None;
     pointed_ = false;
@@ -1227,6 +1220,7 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
       repaint();
       showLinkTarget();
     }
+    follow();
     return;
   }
   if (event.kind != Input::kMotion && event.kind != Input::kEnter && event.kind != Input::kButton) {
@@ -1237,8 +1231,9 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
   pointerY_ = event.y;
   auto bar = scrollBar();
   // A link shows where it goes before anyone follows it.
-  auto link = dragging_ || bar.bar.contains(pointerX_, pointerY_) ? uint16_t(0)
-                                                                  : linkUnder(pointerX_, pointerY_);
+  auto link = dragging_ || picking_ || bar.bar.contains(pointerX_, pointerY_)
+                  ? uint16_t(0)
+                  : linkUnder(pointerX_, pointerY_);
   if (link != hovered_) {
     hovered_ = link;
     repaint();
@@ -1254,6 +1249,7 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     pointedMark_ = over;
     repaint();
   }
+  follow();
   auto press = event.kind == Input::kButton && event.button == 1 && event.buttonAction == 1;
   if (press && badge) {
     clicks_ = 0;
@@ -1611,7 +1607,7 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   auto backgroundAt = [&](uint32_t column) {
     return selected(column)          ? colors_.selection
            : matchedColumns_[column] ? colors_.selectionRow
-                                     : paper(viewCellAt(column, row));
+                                     : paper(shownCell(column, row, badge));
   };
 
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
@@ -2380,6 +2376,8 @@ void Screen::leaveText() {
   anchored_ = false;
   hovered_ = 0;
   removeOverlay(linkTarget_);
+  over_.clear();
+  followed_.clear();
   jumped_.reset();
   matches_.clear();
   currentMatch_.reset();
@@ -2799,14 +2797,19 @@ void Screen::showPinned() {
 }
 
 void Screen::showLinkTarget() {
+  if (!picking_) {
+    showNote(links_[hovered_]);
+  }
+}
+
+void Screen::showNote(std::string_view note) {
   removeOverlay(linkTarget_);
-  const auto &uri = links_[hovered_];
-  if (uri.empty() || !text_) {
+  if (note.empty() || !text_) {
     return;
   }
   auto pad = cellWidth() / 2;
   auto available = (textWidth_ > 2 * pad ? textWidth_ - 2 * pad : 0) / cellWidth();
-  auto [shown, characters] = fitted(uri, available);
+  auto [shown, characters] = fitted(note, available);
   auto height = cellHeight() + 2;
   auto *canvas = placeOverlay(linkTarget_, 0, height_ > height ? height_ - height : 0,
                               characters * cellWidth() + 2 * pad, height);
@@ -2942,6 +2945,8 @@ bool Screen::resize() {
   hovered_ = 0;
   removeOverlay(linkTarget_);
   pointedMark_ = 0;
+  over_.clear();
+  followed_.clear();
   pinned_ = {};
   removeOverlay(pinnedRow_);
   // Lines may have moved, so what was found is searched for again, and the panel placed anew.

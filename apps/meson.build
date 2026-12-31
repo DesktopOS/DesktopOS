@@ -364,6 +364,7 @@ program_sources += {
     'testsuite/smb.cpp',
     '../services/compositor/scene.cpp',
     '../services/compositor/wallpaper.cpp',
+    '../services/terminal/picking.cpp',
     '../services/terminal/reflow.cpp',
     '../services/terminal/screen.cpp',
     '../services/terminal/table.cpp',

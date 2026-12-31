@@ -206,6 +206,9 @@ public:
         (void)co_await asked();
         continue;
       }
+      if (pickInput(event)) {
+        continue;
+      }
       if (findBarInput(event)) {
         if (findBar_.clipboardPending()) {
           (void)co_await findBar_.clipboard(window_);
@@ -222,11 +225,16 @@ public:
           continue;
         }
       }
-      // Control+click follows a link instead of selecting it.
+      // Control+click follows a link, or opens the URL or file the text names, instead of selecting
+      // it.
       if (event.kind == desktop::window::Input::kButton && event.button == 1 &&
           event.buttonAction == 1 && keys_.control()) {
         if (auto link = screen_.linkAt(event.x, event.y); !link.empty()) {
           sendToPlumbing(plumbableLink(link));
+          continue;
+        }
+        if (auto named = screen_.openableAt(event.x, event.y)) {
+          open(*named);
           continue;
         }
       }
@@ -314,6 +322,7 @@ public:
     // And a copy or paste the menu asked for while a paste here was being waited for.
     (void)co_await asked();
     reading_ = false;
+    screen_.setFollowing(keys_.control());
 
     // The echo, shown at once rather than paced: typing is answered by what it typed.
     drain();
@@ -368,6 +377,24 @@ public:
   }
   void selectOutputFromMenu() {
     if (screen_.selectOutput()) {
+      queuePresent();
+    }
+  }
+
+  // Labels what is in view, for one to be opened, copied or typed, or takes the labels away.
+  void pickFromMenu() {
+    if (screen_.picking()) {
+      screen_.stopPicking();
+    } else {
+      pickShift_ = false;
+      (void)screen_.startPicking();
+    }
+    queuePresent();
+  }
+  // Opens the next place in a file that the last command's output names.
+  void nextErrorFromMenu() {
+    if (auto named = screen_.nextReference()) {
+      open(*named);
       queuePresent();
     }
   }
@@ -708,6 +735,68 @@ private:
     return false;
   }
 
+  // Gives an event to the labels over the text if it is theirs, and whether it was: keys, which
+  // type a label and do not reach the program. Shift counts once pressed again, as the keys that
+  // show the labels may still be held.
+  bool pickInput(const desktop::window::Event &event) {
+    using desktop::window::Input;
+    if (!screen_.picking()) {
+      return false;
+    }
+    auto press = event.kind == Input::kButton && event.buttonAction == 1;
+    if (press || event.kind == Input::kScroll || event.kind == Input::kUnfocused ||
+        event.kind == Input::kText || event.kind == Input::kPaste) {
+      screen_.stopPicking();
+      return false;
+    }
+    if (event.kind != Input::kKey) {
+      return false;
+    }
+    auto key = static_cast<::Key>(event.key);
+    auto action = static_cast<::KeyAction>(event.keyAction);
+    if (key == ::Key::LEFT_SHIFT || key == ::Key::RIGHT_SHIFT) {
+      pickShift_ = action != ::KeyAction::RELEASE;
+    }
+    if (key == ::Key::LEFT_SHIFT || key == ::Key::RIGHT_SHIFT || key == ::Key::LEFT_CONTROL ||
+        key == ::Key::RIGHT_CONTROL || key == ::Key::LEFT_ALT || key == ::Key::RIGHT_ALT) {
+      (void)keys_.accept(key, action, event.text);
+      return true;
+    }
+    if (action != ::KeyAction::PRESS) {
+      return true;
+    }
+    if (key == ::Key::ESCAPE) {
+      screen_.stopPicking();
+    } else if (key >= ::Key::A && key <= ::Key::Z) {
+      auto letter = 'a' + static_cast<int>(key) - static_cast<int>(::Key::A);
+      if (auto named = screen_.pick(static_cast<char>(letter))) {
+        take(*named, pickShift_, keys_.alt());
+      }
+    }
+    return true;
+  }
+
+  // Does with something picked what the keys asked for. What cannot be opened is copied.
+  void take(const Screen::Named &named, bool copying, bool typing) {
+    if (typing) {
+      // A home directory a shell is to expand is left out of the quotes.
+      auto text = plumbableLink(named.typed);
+      size_t home = text.starts_with("~/") && text.size() > 2 ? 2 : 0;
+      if (!ended_) {
+        (void)typeText(
+            text.substr(0, home) + desktop::terminal::shellQuoted(text.substr(home)) + " ", false);
+      }
+    } else if (copying || named.opened.empty()) {
+      executor_.spawn(copyText(plumbableLink(named.copied)));
+    } else {
+      open(named);
+    }
+  }
+
+  void open(const Screen::Named &named) {
+    sendToPlumbing(plumbableLink(named.opened), named.folder);
+  }
+
   // Shows what changed: at once with the cursor if a reader is waiting, and otherwise without the
   // cursor if output is still being held.
   desktop::base::Async<bool> present(bool waiting) {
@@ -735,17 +824,18 @@ private:
     return *path;
   }
 
-  // One plumbing request at a time.
-  void sendToPlumbing(std::string text) {
+  // One plumbing request at a time. A relative path is taken from `folder`, or without one from the
+  // directory the program last named.
+  void sendToPlumbing(std::string text, std::string folder = {}) {
     if (!plumbing_ || plumbing_->await_ready()) {
-      plumbing_.reset(new desktop::base::Async<bool>(plumb(std::move(text))));
+      plumbing_.reset(new desktop::base::Async<bool>(
+          plumb(std::move(text), folder.empty() ? screen_.directory() : std::move(folder))));
     }
   }
 
   // Sends text to the Open service to be opened, as Super+Shift+O and a followed link ask: a path
-  // is taken from the directory the program last named, and must be one the program sees. See
-  // services/terminal.md#opening-files.
-  desktop::base::Async<bool> plumb(std::string text) {
+  // must be one the program sees. See services/terminal.md#opening-files.
+  desktop::base::Async<bool> plumb(std::string text, std::string folder) {
     if (text.empty() || (text.size() > desktop::open::kMaximumPlumb)) {
       co_return false;
     }
@@ -759,7 +849,7 @@ private:
     transport.start();
     auto request = broker.plumbRequest();
     request.setText(text.c_str());
-    request.setFolder(screen_.directory().c_str());
+    request.setFolder(folder.c_str());
     request.setProgram(program_);
     auto answer = co_await request.send();
     transport.stop();
@@ -1198,6 +1288,8 @@ private:
   desktop::terminal::FindBar findBar_;
   bool findBarPressed_ = false;
   bool findBarHover_ = false;
+  // Whether Shift has been pressed since labels were shown.
+  bool pickShift_ = false;
   // The menu of a finished command, and what writes its output to a file.
   desktop::terminal::PopupMenu menu_;
   desktop::base::Worker files_;
@@ -1646,6 +1738,16 @@ std::vector<desktop::ui::Command> commandsOf(SettingsLauncher &settings,
                       .keywords = {"command", "copy"},
                       .chord = chord("Ctrl+Shift+O"),
                       .run = [&session] { session.selectOutputFromMenu(); }});
+  commands.push_back({.id = "pick",
+                      .title = "Pick from Screen",
+                      .keywords = {"labels", "hints", "open", "copy", "path", "link"},
+                      .chord = chord("Ctrl+Shift+Space"),
+                      .run = [&session] { session.pickFromMenu(); }});
+  commands.push_back({.id = "next-error",
+                      .title = "Next Error",
+                      .keywords = {"reference", "line", "compiler", "build"},
+                      .chord = chord("Ctrl+Shift+E"),
+                      .run = [&session] { session.nextErrorFromMenu(); }});
   commands.push_back({.id = "new-terminal",
                       .title = "New Terminal Here",
                       .separated = true,

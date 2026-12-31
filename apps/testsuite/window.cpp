@@ -2952,6 +2952,40 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(screen.linkAt(in(0), y) == "https://example/19999",
              "links no cell uses are collected to make room for new ones");
 
+  // What plain text names: labels to pick it by, what is under the pointer, and the places in files
+  // a command wrote, from the folder a build said it had gone to.
+  forget();
+  screen.setDirectory("/Desktop");
+  run("n",
+      "ninja: Entering directory `out'\r\na/b.c:3: x\r\na/b.c:3:1: e\r\nhttp://x/y\r\n"
+      "/c.h:9\r\ncdd547f\r\ncdd547f",
+      "1");
+  test.check(screen.startPicking() == 4 && screen.picking(),
+             "each thing in view has a label, but not twice");
+  test.check(co_await screen.show(false), "present labels");
+  auto labeled = test.pixels;
+  test.check(!screen.pick('z') && screen.picking(), "a letter of no label is ignored");
+  auto picked = screen.pick('a');
+  test.check(picked && !screen.picking() && picked->copied == "cdd547f" && picked->opened.empty(),
+             "the last thing has the first label, and a commit cannot be opened");
+  test.check(co_await screen.show(false) && test.pixels != labeled,
+             "picking takes the labels away");
+  (void)screen.startPicking();
+  screen.stopPicking();
+  test.check(!screen.picking() && !screen.pick('a'), "and so does giving up");
+  auto under = screen.openableAt(in(3), screen.cellHeight() * 1.5f);
+  test.check(under && under->opened == "http://x/y", "the pointer is over the URL text names");
+  auto reference = screen.nextReference();
+  test.check(reference && reference->opened == "a/b.c:3" && reference->folder == "/Desktop/out" &&
+                 screen.selection() == "a/b.c:3",
+             "the first place a command wrote is selected, from where the build went");
+  reference = screen.nextReference();
+  test.check(reference && reference->opened == "/c.h:9",
+             "then the next, but not the same place again");
+  reference = screen.nextReference();
+  test.check(reference && reference->opened == "a/b.c:3", "and after the last, the first");
+  screen.scrollView(-static_cast<int64_t>(screen.scrollbackRows()));
+
   // What a Terminal keeps to come back with writes the same again: text, colors, links and the
   // shell's marks, a line that wrapped as one line, and not the prompt the shell waits at.
   screen.setScrollback(0);

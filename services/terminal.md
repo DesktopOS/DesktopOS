@@ -96,13 +96,16 @@ keys the Terminal takes before the program it runs sees them:
 | Find, Find Older, Find Newer | `find`, `find-older`, `find-newer` | Super+F, Super+G, Super+Shift+G; see [Finding text](#finding-text) |
 | Previous Prompt, Next Prompt | `previous-prompt`, `next-prompt` | Control+Shift+Up, Control+Shift+Down |
 | Select Output | `select-output` | Control+Shift+O |
+| Pick from Screen | `pick` | Control+Shift+Space; see [Picking from the screen](#picking-from-the-screen) |
+| Next Error | `next-error` | Control+Shift+E; see [Picking from the screen](#picking-from-the-screen) |
 | New Terminal Here | `new-terminal` | Control+Shift+N |
 | Settings | `settings` | Super+, |
 | Close | `close` | Super+W; ends the program too, as closing the window any other way does |
 
-Those from Previous Prompt to New Terminal Here are [shell integration's](#shell-integration). Copy and Paste run from their keys
-are carried out in order with the keys typed around them, and Super+X copies as Super+C does; while
-the find bar has focus, Super+C, X, V, A and Z edit its text instead. Choices made in the menu are kept in
+Previous Prompt, Next Prompt, Select Output and New Terminal Here are
+[shell integration's](#shell-integration). Copy and Paste run from their keys are carried out in order
+with the keys typed around them, and Super+X copies as Super+C does; while the find bar has focus,
+Super+C, X, V, A and Z edit its text instead. Choices made in the menu are kept in
 `/User/State/Terminal/Menu.json`. The menu's requests and the commands' keys reach the Terminal's
 window and never the program it runs.
 
@@ -236,6 +239,37 @@ not sent. A click without Control selects as it would anywhere.
 
 At most 8,192 distinct URIs of 1 MB in all are kept, the unused freed when that is reached; a link
 that still does not fit is drawn as plain text.
+
+## Picking from the screen
+
+The Terminal finds what plain text names by its looks ([targets.h](terminal/targets.h)):
+
+| It finds | As in |
+|---|---|
+| A URL | `https://example.com/a?b=c` |
+| A file, with a line and column where they are given | `src/main.cpp:42:7`, `main.c(12,5)`, `File "main.py", line 12`, `~/notes`, `/etc/hosts` |
+| A commit | `cdd547f`, from 7 characters of lower-case hexadecimal up, a digit and a letter among them |
+| An address | `10.0.0.1`, `fe80::1`, `person@example.com` |
+
+Nothing checks that a file is there, since the shell may see files the Terminal does not. A name with
+no directory is a file by a common extension, as `notes.txt` is and `example.com` is not. A relative
+path is taken from the directory its command ran in, or the one that `make` or `ninja` last said it
+was entering above it. A URL or path that wraps onto the next row is one. What is in a
+[table](#tables) is left to the table's own buttons.
+
+**Pick from Screen**, Control+Shift+Space, puts a label of one letter over each of these in view and
+over each [link](#links), or two letters when there are more than 26. The same thing has the same label
+wherever it is. Typing the label opens it, as [Super+Shift+O](#opening-files) would. With Shift held it
+copies it instead, and with Alt it types it at the prompt, a path without its line. A commit or an
+address is copied either way. Escape, a click, scrolling or the same keys again take the labels away.
+
+**Control+click** on a URL or a file opens it, and while Control is held the one under the pointer is
+underlined. In a program that has asked for the [mouse](#mouse-reporting) it takes Shift as well.
+
+**Next Error**, Control+Shift+E, opens the first place in a file, one with a line, that the last
+command's output names, and selects it in the output. Again, it goes on to the next, and after the
+last to the first. A place named twice counts once. With a prompt [moved to](#shell-integration) it goes
+through that command's output.
 
 ## Tables
 

@@ -2,11 +2,13 @@
 #include "escape.h"
 #include "reports.h"
 #include "table.h"
+#include "targets.h"
 #include <algorithm>
 #include <array>
 #include <deque>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
+#include <map>
 #include <optional>
 #include <settings/value.h>
 #include <string>
@@ -254,6 +256,36 @@ public:
   // Forgets which prompt was moved to, as returning to live output does.
   void clearJump();
 
+  // Something the text names: how it is written, what of it to type at a prompt, what to open for
+  // it as Open.plumb takes that, empty where it cannot be opened, and the folder a path is taken
+  // from, empty for the directory.
+  struct Named {
+    std::string copied;
+    std::string typed;
+    std::string opened;
+    std::string folder;
+  };
+
+  // Puts a label over each thing in view that a person may want: links, and what targetsIn finds.
+  // Until one is picked, or stopPicking. How many different things there are. See
+  // services/terminal.md#picking-from-the-screen.
+  size_t startPicking();
+  bool picking() const { return picking_; }
+  void stopPicking();
+
+  // Types a letter of a label, which is ignored where none goes on with it. What the label is over
+  // once it is whole, which ends picking.
+  std::optional<Named> pick(char letter);
+
+  // The URL or file the text under a pointer position names, if any, but for a link (linkAt), and
+  // whether Control is held, which underlines it.
+  std::optional<Named> openableAt(float x, float y) const;
+  void setFollowing(bool held);
+
+  // Selects the next place in a file named by the output selectOutput selects, or the first after
+  // the last. None where it names none.
+  std::optional<Named> nextReference();
+
   // Takes the finished command whose mark was pressed, by a number no other has, and where the mark
   // is, in logical units. See services/terminal.md#shell-integration.
   struct AskedMark {
@@ -430,6 +462,21 @@ private:
     uint64_t serial = 0;
     uint64_t began = 0;
     uint64_t milliseconds = 0;
+    // Where it was run, if the shell had said.
+    std::string directory;
+  };
+
+  // Something the text names, the cells it is written in, and the folder a path is taken from.
+  struct Found {
+    Target target;
+    std::vector<Point> cells;
+    std::string folder;
+  };
+
+  // What a cell shows over what is in it: a letter of a label, or a line under it.
+  struct Over {
+    char32_t label = 0;
+    bool underlined = false;
   };
 
   // A table a command described and the lines it is drawn over, which are blank: `lines` of them
@@ -514,6 +561,26 @@ private:
   // Selects a match and brings it into view, past the panel.
   void selectMatch(const Match &match);
 
+  // Selects [start, end), and brings a line into view with what is around it where it has to move.
+  void selectText(Point start, Point end);
+  void showAround(uint64_t line);
+
+  // Reads the text that begins on a line, over the rows it wraps across, and the place of each
+  // character. The line after it.
+  uint64_t readLine(uint64_t line, std::u32string &text, std::vector<Point> &places) const;
+
+  // What the text on lines [first, last] names, in order, or with `placed` only places in files.
+  // A path is taken from where its command ran, or where the build it ran had gone to.
+  std::vector<Found> foundIn(uint64_t first, uint64_t last, bool placed = false) const;
+  std::vector<std::pair<uint64_t, std::string>> foldersOf(const Command &command) const;
+  std::optional<Found> foundAt(float x, float y) const;
+  static Named namedBy(const Found &found);
+
+  // Has over_ show the labels that go on from what has been typed, and what a click with Control
+  // held would open.
+  void showLabels();
+  void follow();
+
   // The columns of a viewport row the selection covers, [first, second).
   std::pair<uint32_t, uint32_t> selectedColumns(uint32_t row) const;
 
@@ -534,12 +601,16 @@ private:
 
   const Cell &viewCellAt(uint32_t column, uint32_t row) const;
 
-  // A viewport cell as it is shown: viewCellAt, or a character of `badge` over a blank.
+  // A viewport cell as it is shown: viewCellAt, or a character of `badge` over a blank, with what
+  // over_ has there.
   Cell shownCell(uint32_t column, uint32_t row, const std::optional<Badge> &badge) const;
 
   // The last command begun at or before a line, or null, and the one with a serial.
   const Command *commandAtOrBefore(uint64_t line) const;
   const Command *commandNamed(uint64_t serial) const;
+
+  // The one last moved to, or with none the last that wrote anything.
+  const Command *commandToSelect() const;
 
   // The last row of what was typed for a command that ran: the one above where its output began,
   // past any wrapping.
@@ -574,8 +645,10 @@ private:
   // Frees the links no cell uses any more, once the table is full.
   void collectLinks();
 
-  // Shows the URI of the link under the pointer over the corner of the text, or nothing.
+  // Shows the URI of the link under the pointer over the corner of the text, or nothing, and any
+  // other line of text there.
   void showLinkTarget();
+  void showNote(std::string_view note);
 
   // Text cut to `available` columns, the last an ellipsis where it did not fit, and the columns it
   // takes.
@@ -962,6 +1035,19 @@ private:
   uint64_t pointedMark_ = 0;
   std::optional<AskedMark> askedMark_;
   int64_t cursorMove_ = 0;
+
+  // What labels are over and the labels, with what has been typed of one, while picking_; whether
+  // Control is held and the cells of what a click would then open; and what cells show for either.
+  bool picking_ = false;
+  std::vector<Found> found_;
+  std::vector<std::string> labels_;
+  std::string labelTyped_;
+  bool following_ = false;
+  std::vector<Point> followed_;
+  std::map<Point, Over> over_;
+
+  // The command nextReference last went through, by its serial, and the place it went to.
+  std::pair<uint64_t, std::string> reference_;
 
   // The pinned command's pixels, and what they show: which one, whether it has finished, and
   // whether the pointer is over it.
