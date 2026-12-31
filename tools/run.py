@@ -1785,10 +1785,15 @@ def make_mac_disk(directory: str) -> str:
 
 
 def check_mac_disk(directory: str) -> bool:
-    """Whether a run left all of the disk but the partition between Apple's as it was."""
+    """Whether a run left all of the disk but the partition between Apple's as it was. edk2 mends the primary table by
+    itself when it looks at every disk for one to start, which is not the system's doing."""
     with open(os.path.join(directory, MAC_DISK), "rb") as handle:
         now = handle.read()
-    was = mac_disk()
+    was = bytearray(mac_disk())
+    header = slice(gpt.SECTOR_SIZE, 2 * gpt.SECTOR_SIZE)
+    table = dict(gpt.guid_partition_table(MAC_DISK_SIZE // gpt.SECTOR_SIZE, MAC_PARTITIONS, "mactest"))
+    if now[header] == table[1].ljust(gpt.SECTOR_SIZE, b"\0"):
+        was[header] = now[header]
     start = MAC_PARTITIONS[1].first_lba * gpt.SECTOR_SIZE
     end = start + MAC_PARTITIONS[1].sectors * gpt.SECTOR_SIZE
     if (now[:start], now[end:]) == (was[:start], was[end:]):
