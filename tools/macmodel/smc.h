@@ -18,4 +18,8 @@ void initializeSmc();
 bool isSmc(uint64_t address);
 uint64_t readSmc(uint64_t address, bool wide);
 void writeSmc(uint64_t address, uint64_t value, bool wide);
+
+// Turns the machine off, or restarts it, once the time has come after it was told to. To be called
+// whenever some processor arrives in the monitor.
+void checkSmc();
 } // namespace desktop::macmodel

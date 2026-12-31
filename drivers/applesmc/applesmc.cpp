@@ -54,6 +54,10 @@ constexpr unsigned kKeyShift = 32;
 constexpr unsigned kLooks = 1000;
 constexpr std::chrono::microseconds kLook{1000};
 
+// How long the machine is given to turn off once the SMC has answered that it will, which it does
+// first.
+constexpr std::chrono::seconds kTurningOff{10};
+
 // A key or a value of four letters.
 constexpr uint32_t letters(const char (&name)[5]) {
   return (uint32_t{static_cast<uint8_t>(name[0])} << 24) |
@@ -141,7 +145,14 @@ public:
     }
     (void)co_await setChip(kStage, 0);
     (void)co_await setChip(kStayOff, 1);
-    co_return co_await write(kTurnOff);
+    if (!co_await write(kTurnOff)) {
+      co_return false;
+    }
+    auto timer = base::Timer::create();
+    timer.setAfter(kTurningOff);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    base::logError("%s did not turn the machine off.", name_.c_str());
+    co_return false;
   }
 
   // Has the next start taken as one that was asked for, rather than as one after a failure.

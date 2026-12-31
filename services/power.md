@@ -89,9 +89,8 @@ The firmware path is tried first where it exists.
   was asked for, and the kernel restarts the machine.
 - **`systemPower`**, on every machine. On the virt board this is PSCI
   `SYSTEM_OFF` and `SYSTEM_RESET`, and it is the only path. On a Mac it is the
-  watchdog, which restarts the machine whichever was asked for. On a PC it is a reset sequence (port 0xcf9, the keyboard
-  controller, then a triple fault) for when ACPI is unavailable; it cannot power
-  a PC off.
+  watchdog, and on a PC a reset sequence (port 0xcf9, the keyboard controller, then
+  a triple fault) for when ACPI is unavailable. Neither can power the machine off.
 
 On a PC the `Acpi` service normally handles reset, so the kernel's sequence, written from
 the register documentation, is a fallback. The aarch64 path runs on every headless test run.

@@ -32,6 +32,10 @@ constexpr uint32_t letters(const char (&name)[5]) {
          (uint32_t{static_cast<uint8_t>(name[2])} << 8) | static_cast<uint8_t>(name[3]);
 }
 
+// It answers before it turns the machine off, this many thousandths of a second later.
+constexpr uint64_t kDelay = 20;
+uint64_t TurnsOffAt;
+
 bool Warned;
 void hear(uint64_t message);
 constinit Coprocessor Processor(kMailboxLine, nullptr, hear);
@@ -53,12 +57,9 @@ void hear(uint64_t message) {
   if (Values[0] == letters("offw")) {
     Warned = true;
   } else if ((Values[0] == letters("off1")) && Warned) {
-    if (!staysOff()) {
-      print("\nThe Mac model restarts, since its power chip was not told that it stays off.\n");
-      reset();
-    }
-    print("\nThe Mac model's SMC was told to turn the machine off.\n");
-    turnOff();
+    __atomic_store_n(&TurnsOffAt,
+                     READ_REGISTER("cntpct_el0") + READ_REGISTER("cntfrq_el0") * kDelay / 1000,
+                     __ATOMIC_RELEASE);
   } else {
     fail("the SMC told of a state the machine is not to be in,", Values[0]);
   }
@@ -71,6 +72,20 @@ bool isMailbox(uint64_t address) {
 } // namespace
 
 void initializeSmc() { Processor.leaveAsleep(); }
+
+void checkSmc() {
+  auto at = __atomic_load_n(&TurnsOffAt, __ATOMIC_ACQUIRE);
+  if (!at || (READ_REGISTER("cntpct_el0") < at) ||
+      !__atomic_exchange_n(&TurnsOffAt, uint64_t{0}, __ATOMIC_ACQ_REL)) {
+    return;
+  }
+  if (!staysOff()) {
+    print("\nThe Mac model restarts, since its power chip was not told that it stays off.\n");
+    reset();
+  }
+  print("\nThe Mac model's SMC was told to turn the machine off.\n");
+  turnOff();
+}
 
 bool isSmc(uint64_t address) {
   return isMailbox(address) ||

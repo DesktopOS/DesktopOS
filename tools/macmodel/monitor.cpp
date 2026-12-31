@@ -856,6 +856,7 @@ void handleTrap(uint64_t *registers) {
 
   WRITE_REGISTER("elr_el2", READ_REGISTER("elr_el2") + 4);
   checkWatchdog();
+  checkSmc();
 }
 
 void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REGISTER("esr_el2")); }
