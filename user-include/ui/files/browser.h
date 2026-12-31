@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <cstdint>
 #include <desktop/export.h>
 #include <functional>
@@ -292,6 +293,10 @@ public:
     // Icon::None keeps those, as it does without this. Files shows a share's mount point so.
     std::function<Icon(const Item &)> icon;
 
+    // The picture made of what an item holds that its tile shows in place of its icon, once there
+    // is one, or null. Asked as the tile is drawn; inView() says what tiles are.
+    std::function<std::shared_ptr<const Thumbnail>(const Item &)> thumbnail;
+
     // What view() shows between the table and the status line for now, or nothing, as how far a
     // copy has come (Organizer::notice).
     std::function<std::optional<Element>()> notice;
@@ -330,6 +335,18 @@ public:
   // details, and this is how it is shown after.
   View viewAs() const { return view_; }
   void viewAs(View view);
+
+  // How large the pictures of the icons view are, in units each way: one of kIconSizes. Another
+  // size is taken as the nearest of them. resizeIcons() takes that many steps through them, and
+  // answers whether it changed.
+  static constexpr std::array<float, 4> kIconSizes = {32, 64, 96, 128};
+  float iconSize() const { return iconSize_; }
+  void iconSize(float size);
+  bool resizeIcons(int steps);
+
+  // The items of the icons view whose tiles are in view, in order, as `tree`, which shows view(),
+  // was last laid out. None in another view.
+  std::vector<const Item *> inView(const Tree &tree) const;
 
   // Shows a folder's contents beneath it in the outline of the details view, listing it, or hides
   // them along with those of every folder within it. `path` names a folder the table shows.
@@ -597,6 +614,7 @@ private:
   // The view chosen, and the one the folder is shown in.
   View view_ = View::Details, layout_ = View::Details;
   float columnWidth_;
+  float iconSize_ = kIconSizes.front();
   std::vector<std::unique_ptr<Pane>> panes_;
   size_t current_ = 0; // the pane of the folder shown
   // The column last to be scrolled into view, and how many times one has been.

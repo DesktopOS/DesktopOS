@@ -10,6 +10,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <ui/files/preview_window.h>
 
 // Decoding pictures, and reading text, for a preview in a helper rather than in the program showing
@@ -113,6 +114,10 @@ private:
   std::shared_ptr<Running> running_;
   uint64_t generation_ = 0;
 };
+
+// Whether a file of this name is of a type a thumbnail is made of: a picture, a PDF, or a document
+// or book that carries a picture of itself (library/ui/files.md#thumbnails).
+Export bool pictured(std::string_view name);
 
 // How long a decode asked to settle waits, for a person resizing the window to stop.
 inline constexpr uint64_t kSettle = 250000; // microseconds

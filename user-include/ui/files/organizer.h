@@ -44,10 +44,12 @@ class Export Organizer {
 public:
   // `host` shows `browser`, and both outlive this. `owner` guards the actions it declares. `status`
   // takes the window's status (services/status.md), for a window that can have one, which a dialog
-  // cannot, and `changed` hears each request end, as the browser's folder is listed again. Neither
-  // the host nor the browser is used before readClipboard or an action.
+  // cannot, `changed` hears each request end, as the browser's folder is listed again, and
+  // `deleting` what is about to be deleted for good, on another thread (Operations). Neither the
+  // host nor the browser is used before readClipboard or an action.
   Organizer(base::Executor &executor, WindowHost &host, Browser &browser, const Lifetime &owner,
-            std::function<void(window::Status)> status = {}, std::function<void()> changed = {});
+            std::function<void(window::Status)> status = {}, std::function<void()> changed = {},
+            std::function<void(const std::string &path)> deleting = {});
   Organizer(const Organizer &) = delete;
   Organizer &operator=(const Organizer &) = delete;
 

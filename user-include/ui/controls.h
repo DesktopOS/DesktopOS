@@ -528,6 +528,9 @@ struct TableColumn {
   bool meter = false;
 };
 
+// A picture made of what a row stands for, as a photograph's file is shown (ui/image.h).
+struct Thumbnail;
+
 // A table's row: the picture drawn before its first cell, and its cells' text, one per column. In
 // an outline (Table::outline), `depth` is how many rows it is beneath, which indents its first
 // cell, and `disclosure` its triangle, which points at the cell while the rows beneath it are
@@ -554,6 +557,10 @@ struct TableRow {
   // What its cells come to where they are numbers: none, or one for each column, empty for a cell
   // that is only its text. A meter's is from 0 to 1.
   std::vector<std::optional<double>> values;
+
+  // Drawn in the icon's place where the row is a tile (Table::tiles): as large as the tile's
+  // picture allows, but no larger than its own, keeping its proportions.
+  std::shared_ptr<const Thumbnail> thumbnail;
 };
 
 // Which column a table is sorted by, and which way. The table only shows it and changes it; the
@@ -659,10 +666,12 @@ struct Table {
   // measures every row for only while its width is its content's.
   bool header = true;
 
-  // Shows the rows as tiles, as Windows' large icons are: each row's picture at 32 units over its
-  // first cell's text, on up to two lines, filling the table's width and then downward, with no
-  // header. Up and Down move the selection by a row of tiles, and Left and Right by a tile.
+  // Shows the rows as tiles, as Windows' large icons are: each row's picture, `tilePicture` units
+  // each way, over its first cell's text, on up to two lines, filling the table's width and then
+  // downward, with no header. Up and Down move the selection by a row of tiles, and Left and Right
+  // by a tile.
   bool tiles = false;
+  float tilePicture = 32;
 
   // How tall its header and each of its rows are, in place of the usual, or 0. Tiles have their
   // own height.
@@ -1646,11 +1655,11 @@ struct Export TableGeometry {
   // disclosure triangle is.
   static constexpr float kIndent = 16;
   static constexpr float kDisclosure = 12;
-  // A tile's picture, the least a tile is wide, and how tall it is, before the text grows. As many
-  // tiles are across as fit, sharing the width evenly.
-  static constexpr float kTilePicture = 32;
+  // The least a tile is wide, and how tall it is around its picture, before the text grows, and the
+  // least either side of the picture. As many tiles are across as fit, sharing the width evenly.
   static constexpr float kTileWidth = 96;
-  static constexpr float kTileHeight = 80;
+  static constexpr float kTileAround = 48;
+  static constexpr float kTileBeside = 12;
 
   Rect header, body;
   std::vector<Rect> columns;
@@ -1658,14 +1667,18 @@ struct Export TableGeometry {
   float offset = 0;
   size_t count = 0;
   float rowHeight = kRow;
-  // In a table of tiles, how wide each is, or 0 in one of rows, and how many are across.
+  // In a table of tiles, how wide each is, or 0 in one of rows, how many are across, and how large
+  // each one's picture is.
   float tileWidth = 0;
   size_t across = 1;
+  float tilePicture = 0;
 
   // How tall all the rows are together.
   float content() const;
   // Row `index`'s rectangle, or its tile's, which may lie outside the body.
   Rect row(size_t index) const;
+  // The rows in the body, in part or whole, from the first to the one after the last.
+  std::pair<size_t, size_t> shown() const;
   // The row a point in the body is on, or none, as between tiles.
   std::optional<size_t> rowAt(float x, float y) const;
   // The gap between rows nearest a height, by how many rows are above it.

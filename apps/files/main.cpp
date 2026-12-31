@@ -1,5 +1,6 @@
 #include "shares.h"
 #include "sidebar.h"
+#include "thumbnails.h"
 #include "trashview.h"
 #include "volumes.h"
 #include <algorithm>
@@ -30,6 +31,7 @@
 #include <ui/files/preview.h>
 #include <ui/files/search.h>
 #include <ui/host.h>
+#include <ui/input.h>
 #include <ui/launcher/menu.h>
 #include <unistd.h>
 #include <window/media.h>
@@ -100,6 +102,7 @@ public:
                    const auto *volume = volumes_.at(item.path);
                    return volume && volume->share ? ui::Icon::Share : ui::Icon::None;
                  },
+             .thumbnail = [this](const ui::files::Item &item) { return thumbnails_.of(item); },
              .notice = [this] { return notice(); },
              .beside = [this] { return sidebar(); }}),
         host(
@@ -175,6 +178,7 @@ public:
     search_.stop();
     trashWatches_.clear();
     previewer_.stop();
+    thumbnails_.stop();
     media_.stop();
     folders_.stop();
     volumesWatch_.reset();
@@ -188,7 +192,7 @@ public:
   void close() { host.close(); }
   bool drained() const {
     return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy() && !trashing_.busy() &&
-           !search_.busy();
+           !search_.busy() && !thumbnails_.busy();
   }
 
 private:
@@ -216,6 +220,10 @@ private:
         return true;
       }
       if (preview_.accept(event)) {
+        host.invalidate();
+        return true;
+      }
+      if (sizesIcons(event)) {
         host.invalidate();
         return true;
       }
@@ -250,9 +258,55 @@ private:
       if (smoke_ && !browser_.loading()) {
         result = browser_.folder().empty() ? 1 : 0;
         stop();
+        return;
       }
+      thumbnails_.want(trash_.shown() ? std::vector<const ui::files::Item *>()
+                                      : browser_.inView(host.tree()));
     };
     return options;
+  }
+
+  // Whether the folder shows as icons, whose size can change.
+  bool showsIcons() const {
+    return !trash_.shown() && !browser_.seeking() && browser_.viewAs() == ui::files::View::Icons;
+  }
+  void sizeIcons(int steps) {
+    if (browser_.resizeIcons(steps)) {
+      saveView();
+    }
+  }
+  // Control with the wheel over the icons, and Super+=, which is Super++ without Shift.
+  bool sizesIcons(const window::Event &event) {
+    auto pressed = chords_.accept(event);
+    if (!showsIcons()) {
+      return false;
+    }
+    if (pressed) {
+      static const auto kEquals = ui::Chord::parse("Super+=").value_or(ui::Chord());
+      if (pressed->chord != kEquals || commands_.bound(kEquals)) {
+        return false;
+      }
+      sizeIcons(1);
+      return true;
+    }
+    if (!chords_.control()) {
+      turned_ = 0;
+    }
+    if (event.kind != window::Input::kScroll || !chords_.control()) {
+      return false;
+    }
+    const auto *table = host.tree().find(browser_.keyboard());
+    if (!table ||
+        !table->bounds.contains(static_cast<float>(event.x), static_cast<float>(event.y))) {
+      return false;
+    }
+    // What a touchpad coasts on is left out, so that lifting the fingers ends it.
+    if (event.scrollPhase != window::ScrollPhase::kMomentum) {
+      turned_ += event.scrollVertical;
+      sizeIcons(turned_ / kDetent);
+      turned_ %= kDetent;
+    }
+    return true;
   }
 
   // Puts the keyboard in the folder shown, or in the Trash.
@@ -307,6 +361,19 @@ private:
            }});
     }
     auto chord = [](std::string_view text) { return ui::Chord::parse(text).value_or(ui::Chord()); };
+    const auto size = browser_.iconSize();
+    commands.push_back({.id = "larger-icons",
+                        .title = "Larger Icons",
+                        .keywords = {"zoom", "in", "size", "thumbnails"},
+                        .chord = chord("Super++"),
+                        .enabled = showsIcons() && size < ui::files::Browser::kIconSizes.back(),
+                        .run = [this] { sizeIcons(1); }});
+    commands.push_back({.id = "smaller-icons",
+                        .title = "Smaller Icons",
+                        .keywords = {"zoom", "out", "size", "thumbnails"},
+                        .chord = chord("Super+-"),
+                        .enabled = showsIcons() && size > ui::files::Browser::kIconSizes.front(),
+                        .run = [this] { sizeIcons(-1); }});
     commands.push_back({.id = "trash",
                         .title = "Trash",
                         .separated = true,
@@ -581,6 +648,7 @@ private:
   }
   void placeVolumes() {
     sidebar_.volumes(volumes_.all(), browser_.conventions());
+    thumbnails_.keep(volumes_.lasting());
     host.invalidate();
   }
   // Shows a place opened from the sidebar, with the keyboard in its contents.
@@ -993,8 +1061,8 @@ private:
   };
 
   // How the window is laid out is kept between runs in the program's state, for every folder and
-  // every window opened after: the view, with how wide its columns are, the widths of the details'
-  // columns, what the entries are sorted by, and the sidebar's width.
+  // every window opened after: the view, with how wide its columns and how large its icons are, the
+  // widths of the details' columns, what the entries are sorted by, and the sidebar's width.
   static constexpr const char *kViewFile = "View.json";
   static constexpr const char *kWidthsFile = "Columns.json";
   static constexpr const char *kSortFile = "Sort.json";
@@ -1055,6 +1123,11 @@ private:
         browser_.columnWidth(*units);
       }
     }
+    if (const auto *size = kept.find("iconSize")) {
+      if (auto units = number(*size)) {
+        browser_.iconSize(*units);
+      }
+    }
     if (const auto *name = kept.find("view"); name && name->isString()) {
       if (auto view = std::ranges::find(kViews, std::string_view(name->asString()), &Viewing::name);
           view != std::end(kViews)) {
@@ -1082,6 +1155,8 @@ private:
     object.emplace_back("view", settings::Value(std::string(view->name)));
     object.emplace_back("columnWidth",
                         settings::Value(static_cast<int64_t>(std::lround(browser_.columnWidth()))));
+    object.emplace_back("iconSize",
+                        settings::Value(static_cast<int64_t>(std::lround(browser_.iconSize()))));
     remember(kViewFile, std::move(object));
   }
   void saveSort() {
@@ -1144,6 +1219,16 @@ private:
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};
   std::unique_ptr<vfs::PathWatch> volumesWatch_;
+  // The thumbnails of what the icons view shows, kept in the program's state for every window.
+  files::Thumbnails thumbnails_{
+      executor_,
+      settings::state::file("Files", "Thumbnails"),
+      {.changed = [this] { host.invalidate(); }, .idle = [this] { stopIfIdle(); }}};
+  // For Control with the wheel: whether it is held, and how far the wheel has turned toward another
+  // size, in 120ths of a detent.
+  ui::ChordReader chords_;
+  int32_t turned_ = 0;
+  static constexpr int32_t kDetent = 120;
   // Decodes the pictures the preview window shows, in a helper rather than here.
   ui::files::Previewer previewer_{executor_};
   // The file Open With is choosing an application for, while its dialog is shown.
@@ -1232,7 +1317,8 @@ private:
                                   browser_,
                                   lifetime_,
                                   [this](window::Status status) { host.setStatus(status); },
-                                  [this] { readTrash(); }};
+                                  [this] { readTrash(); },
+                                  [this](const std::string &path) { thumbnails_.forget(path); }};
   // Finds what is sought below the folder shown.
   ui::files::Search search_{executor_, host, browser_};
   files::Volumes volumes_{executor_,

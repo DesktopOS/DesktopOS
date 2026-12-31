@@ -1,3 +1,6 @@
+#include "include/core/SkCanvas.h"
+#include "include/core/SkImage.h"
+#include "include/core/SkSamplingOptions.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -8,6 +11,7 @@
 #include <set>
 #include <string>
 #include <ui/control.h>
+#include <ui/image.h>
 #include <ui/paint.h>
 #include <utility>
 
@@ -18,6 +22,9 @@ namespace {
 // How far text and pictures sit from a cell's edges, and how big a row's picture is.
 constexpr float kInset = 4;
 constexpr float kPicture = 16;
+
+// How big the larger pictures of the icons that have one are (Pictures::large).
+constexpr float kLargePicture = 32;
 
 // Between a header's title and its sort arrow, which is 7 wide.
 constexpr float kArrowGap = 6;
@@ -34,12 +41,14 @@ constexpr float kLeads = 12;
 // A tile, before the text grows: the room above its picture, between that and its name, and either
 // side of its name, how tall each of the name's lines is and how many there may be, and how far
 // inside its place a tile is pointed at, so that there is some background between tiles to press.
+// Those above, between and of the lines, with as much beneath as above, are kTileAround.
 constexpr float kTileTop = 6;
 constexpr float kTileGap = 4;
 constexpr float kTileInset = 6;
 constexpr float kTileLine = 16;
 constexpr size_t kTileLines = 2;
 constexpr float kTileMargin = 3;
+static_assert(2 * kTileTop + kTileGap + kTileLine * kTileLines == TableGeometry::kTileAround);
 
 // How far a field's text is from its edge, so one in place of a name (Table::edit) has its text
 // where the name's was, and how far what refused it is beneath it.
@@ -135,6 +144,11 @@ struct TableState : ContextMenuState {
   std::string identity;
   TableSort sort;
   bool reveal = true;
+
+  // The tiles in view as they were last laid out, from the first to the one after the last, and the
+  // one to scroll to the top once they are laid out again in another size.
+  std::pair<size_t, size_t> laid;
+  std::optional<size_t> top;
 
   // What a press on the scroll bar holds, how far along the thumb it took hold, and whether a held
   // arrow is under the pointer, as a scroll region's state has.
@@ -249,6 +263,14 @@ public:
     } else if (!table_.edit && before.edit && tree.focus().empty()) {
       tree.focusOn(node.id);
     }
+    // Tiles of another size keep the first in view at the top, and the selected one in view if it
+    // was.
+    if (before.tiles && table_.tiles && before.tilePicture != table_.tilePicture) {
+      auto [first, last] = state.laid;
+      state.top = first;
+      auto selected = table_.selected.get();
+      state.reveal = state.reveal || (selected && *selected >= first && *selected < last);
+    }
     // Rows shown as tiles, or tiles as rows, are laid out anew around the selected one.
     if (before.tiles != table_.tiles) {
       state.offset = 0;
@@ -332,12 +354,18 @@ public:
     auto &state = *stateOf<TableState>(node);
     state.growth = tree.textGrowth();
     auto geometry = geometryOf(node, state.offset);
+    if (auto top = std::exchange(state.top, std::nullopt)) {
+      geometry = geometryOf(node, static_cast<float>(*top / geometry.across) * geometry.rowHeight);
+    }
     state.offset = geometry.offset;
     if (std::exchange(state.reveal, false)) {
       auto wanted = table_.edit ? std::optional(table_.edit->row) : table_.selected.get();
       if (wanted && *wanted < table_.count) {
         show(state, geometry, *wanted);
       }
+    }
+    if (table_.tiles) {
+      state.laid = geometryOf(node, state.offset).shown();
     }
     if (!table_.edit || node.children.empty()) {
       return;
@@ -1052,9 +1080,12 @@ public:
       // As many across as fit beside the bar, sharing what is left over. Their number does not
       // depend on whether the bar is shown, which depends on it.
       float room = std::max(1.0f, inner.width - (table_.scrolls ? ScrollBar::kWidth : 0));
-      result.rowHeight = TableGeometry::kTileHeight + static_cast<float>(kTileLines) * growth;
-      result.across =
-          std::max<size_t>(1, static_cast<size_t>(room / (TableGeometry::kTileWidth + 6 * growth)));
+      result.tilePicture = table_.tilePicture;
+      result.rowHeight =
+          TableGeometry::kTileAround + table_.tilePicture + static_cast<float>(kTileLines) * growth;
+      float least = std::max(TableGeometry::kTileWidth + 6 * growth,
+                             table_.tilePicture + 2 * TableGeometry::kTileBeside);
+      result.across = std::max<size_t>(1, static_cast<size_t>(room / least));
       result.tileWidth = std::max(1.0f, std::floor(room / static_cast<float>(result.across)));
     }
     float content = result.content();
@@ -1578,8 +1609,8 @@ private:
   Rect fieldAt(const TableGeometry &geometry, size_t index, float tall) const {
     auto r = geometry.row(index);
     if (table_.tiles) {
-      float top = r.y + kTileTop + TableGeometry::kTilePicture + kTileGap;
-      float line = kTileLine + (r.height - TableGeometry::kTileHeight) / kTileLines;
+      float top = r.y + kTileTop + geometry.tilePicture + kTileGap;
+      float line = tileLine(geometry);
       return {r.x + kTileMargin, top - std::floor((tall - line) / 2), r.width - 2 * kTileMargin,
               tall};
     }
@@ -1665,18 +1696,45 @@ private:
     bool chosen = false, focused = false, current = false;
   };
 
+  // How tall each line of a tile's name is.
+  static float tileLine(const TableGeometry &geometry) {
+    return kTileLine +
+           (geometry.rowHeight - TableGeometry::kTileAround - geometry.tilePicture) / kTileLines;
+  }
+
+  // A thumbnail in a tile's picture: centered, with an edge around one that has no transparency of
+  // its own to end in, so that a white page stands out from the rows.
+  static void paintThumbnail(Painter &p, const SkImage &image, Rect area) {
+    const float scale = p.scale();
+    const bool edged = image.isOpaque();
+    auto room = edged ? inset(area, 1) : area;
+    auto width = static_cast<float>(image.width()), height = static_cast<float>(image.height());
+    auto shrink = std::min({room.width / width, room.height / height, 1.0f});
+    // On whole device pixels, and at least one of them.
+    auto device = [&](float value) { return std::max(1.0f, std::round(value * scale)) / scale; };
+    width = device(width * shrink);
+    height = device(height * shrink);
+    auto x = std::round((room.x + (room.width - width) / 2) * scale) / scale;
+    auto y = std::round((room.y + (room.height - height) / 2) * scale) / scale;
+    if (edged) {
+      p.box({x - 1, y - 1, width + 2, height + 2}, p.colors.shadow);
+    }
+    p.canvas.drawImageRect(&image, SkRect::MakeXYWH(x, y, width, height),
+                           SkSamplingOptions(SkFilterMode::kLinear, SkMipmapMode::kLinear));
+  }
+
   // A tile: the row's picture, and its first cell's text centered beneath on up to two lines. One
   // that is selected is tinted as a row is, with its name on the selection.
-  void paintTile(Painter &p, Rect tile, const TableRow &row, const Shown &shown, Marked marked,
-                 bool edited) const {
+  void paintTile(Painter &p, const TableGeometry &geometry, Rect tile, const TableRow &row,
+                 const Shown &shown, Marked marked, bool edited) const {
     const auto &colors = p.colors;
     if (marked.chosen) {
       p.box(inset(tile, kTileMargin),
             marked.focused ? colors.selectionRow : colors.inactiveSelectionRow);
     }
-    constexpr float kSide = TableGeometry::kTilePicture;
+    const float side = geometry.tilePicture;
     const float middle = tile.x + std::floor(tile.width / 2);
-    const Rect picture{middle - kSide / 2, tile.y + kTileTop, kSide, kSide};
+    const Rect picture{middle - side / 2, tile.y + kTileTop, side, side};
     auto ink = shown.available ? colors.text : colors.grayText;
     {
       SkAutoCanvasRestore ghost(&p.canvas, true);
@@ -1684,12 +1742,18 @@ private:
         auto area = SkRect::MakeXYWH(picture.x, picture.y, picture.width, picture.height);
         p.canvas.saveLayerAlpha(&area, 0x60);
       }
-      if (const auto *large = p.pictures.large(row.icon)) {
-        p.picture(*large, picture, ink);
-      } else if (const auto *small = p.pictures.of(row.icon)) {
-        p.canvas.translate(picture.x, picture.y);
-        p.canvas.scale(kSide / kPicture, kSide / kPicture);
-        p.picture(*small, {0, 0, kPicture, kPicture}, ink);
+      if (row.thumbnail && row.thumbnail->picture) {
+        paintThumbnail(p, *row.thumbnail->picture, picture);
+      } else {
+        // Drawn at its own size on a larger canvas, whose scale its lines are fitted to.
+        const auto *large = p.pictures.large(row.icon);
+        const auto *icon = large ? large : p.pictures.of(row.icon);
+        const float cell = large ? kLargePicture : kPicture;
+        if (icon) {
+          p.canvas.translate(picture.x, picture.y);
+          p.canvas.scale(side / cell, side / cell);
+          p.picture(*icon, {0, 0, cell, cell}, ink);
+        }
       }
     }
     if (row.cells.empty() || edited) {
@@ -1697,9 +1761,8 @@ private:
     }
     auto name = tileName(row.cells.front(), tile.width - 2 * kTileInset,
                          [&](std::string_view text) { return p.width(text); });
-    const float growth = (tile.height - TableGeometry::kTileHeight) / kTileLines;
-    const float line = kTileLine + growth;
-    float top = picture.y + kSide + kTileGap;
+    const float line = tileLine(geometry);
+    float top = picture.y + side + kTileGap;
     const float wide = std::ceil(name.width) + 4;
     const Rect label{middle - std::floor(wide / 2), top, wide,
                      static_cast<float>(name.lines.size()) * line};
@@ -1739,18 +1802,14 @@ private:
     if (shown.focused && !(selected && *selected < table_.count)) {
       p.focus(inset(geometry.row(choosable(0, true).value_or(0)), 1));
     }
-    auto first = static_cast<size_t>(geometry.offset / geometry.rowHeight);
-    auto last =
-        static_cast<size_t>(std::ceil((geometry.offset + body.height) / geometry.rowHeight));
+    auto [first, last] = geometry.shown();
     // Of those, only the ones being drawn: a table that does not scroll may have many beyond.
     auto drawn = p.canvas.getLocalClipBounds();
     auto rowsTo = [&](float y) {
       return std::max(0.0f, (y - body.y + geometry.offset) / geometry.rowHeight);
     };
-    first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)));
-    last = std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))));
-    first *= geometry.across;
-    last = std::min(table_.count, last * geometry.across);
+    first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)) * geometry.across);
+    last = std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))) * geometry.across);
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
@@ -1775,7 +1834,7 @@ private:
       // The name a field is in place of is not drawn behind it.
       bool edited = table_.edit && table_.edit->row == index;
       if (table_.tiles) {
-        paintTile(p, r, row, shown, {chosen, focused, current}, edited);
+        paintTile(p, geometry, r, row, shown, {chosen, focused, current}, edited);
         continue;
       }
       if (chosen) {
@@ -1875,6 +1934,14 @@ Rect TableGeometry::row(size_t index) const {
   float right = columns.empty() ? body.x : columns.back().x + columns.back().width;
   return {body.x, body.y - offset + static_cast<float>(index) * rowHeight, right - body.x,
           rowHeight};
+}
+std::pair<size_t, size_t> TableGeometry::shown() const {
+  if (rowHeight <= 0 || body.height <= 0) {
+    return {0, 0};
+  }
+  auto first = static_cast<size_t>(offset / rowHeight) * across;
+  auto last = static_cast<size_t>(std::ceil((offset + body.height) / rowHeight)) * across;
+  return {std::min(first, count), std::min(last, count)};
 }
 std::optional<size_t> TableGeometry::rowAt(float x, float y) const {
   if (!body.contains(x, y) || (bar.shown && bar.bar.contains(x, y))) {

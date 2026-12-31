@@ -46,16 +46,24 @@ base::Async<bool> Volumes::list() {
     co_return false;
   }
   std::vector<Volume> volumes;
+  std::map<uint64_t, std::string> lasting;
   for (auto mount : answered.results().getMounts()) {
-    std::string target = mount.getTarget().cStr();
+    std::string target = mount.getTarget().cStr(), source = mount.getSource().cStr();
+    const bool share = source.starts_with("smb://");
+    if (share) {
+      lasting[mount.getDevice()] = source;
+    } else if (mount.getUser() && !mount.getLocked()) {
+      lasting[mount.getDevice()] = mount.getIdentifier().cStr();
+    }
     if (ui::files::parent(target) == "/Volumes") {
-      volumes.push_back({.path = std::move(target),
-                         .share = std::string_view(mount.getSource().cStr()).starts_with("smb://"),
-                         .ejectable = mount.getEjectable()});
+      volumes.push_back(
+          {.path = std::move(target), .share = share, .ejectable = mount.getEjectable()});
     }
   }
-  if (volumes != volumes_) {
+  if (volumes != volumes_ || lasting != lasting_ || !listed_) {
+    listed_ = true;
     volumes_ = std::move(volumes);
+    lasting_ = std::move(lasting);
     changed();
   }
   co_return true;

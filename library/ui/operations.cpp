@@ -351,6 +351,9 @@ bool removeTree(int in, const char *name, const fs::path &path, Doing &doing,
       return false;
     }
   }
+  if (folder < 0) {
+    doing.job().deleting(path.string());
+  }
   if (::unlinkat(in, name, folder >= 0 ? AT_REMOVEDIR : 0) != 0 && errno != ENOENT) {
     return doing.failed(path, lastError(), "delete");
   }
@@ -1057,7 +1060,15 @@ void Operations::Job::failed(std::string why) {
   progress_.failures.add(std::move(why));
 }
 
-Operations::Operations(base::Executor &executor) : executor_(executor), ending_(executor) {}
+void Operations::Job::deleting(const std::string &path) const {
+  if (deleting_) {
+    deleting_(path);
+  }
+}
+
+Operations::Operations(base::Executor &executor,
+                       std::function<void(const std::string &path)> deleting)
+    : executor_(executor), deleting_(std::move(deleting)), ending_(executor) {}
 
 Operations::~Operations() { stop(); }
 
@@ -1179,6 +1190,7 @@ std::shared_ptr<Operations::Job> Operations::queue(Work work, Done done) {
   }
   ++pending_;
   auto job = std::make_shared<Job>();
+  job->deleting_ = deleting_;
   {
     std::lock_guard held(lock_);
     requests_.push_back({job, std::move(work), std::move(done)});

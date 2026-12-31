@@ -129,9 +129,11 @@ changing the view keeps the selection. While something is [sought](#searching) t
 disabled, and the view chosen returns afterward. The Files application has all three, and the file
 dialogs only details.
 
-- **Icons** shows each entry as a [tile](README.md#tables), a 32-unit picture over its name, across
+- **Icons** shows each entry as a [tile](README.md#tables), a picture over its name, across
   and then down in the order they are sorted by. Icons are always arranged so. There are no positions
-  of a person's own to keep, by design.
+  of a person's own to keep, by design. The pictures are 32, 64, 96 or 128 units (`iconSize`,
+  `resizeIcons`), and a [thumbnail](#thumbnails) takes the place of the page where the owner gives
+  one.
 - **Details** shows a row for each entry with its size, type and modified time, as below, and
   [folders within folders](#folders-within-folders) in an outline.
 - **Columns** shows a [column](README.md#columns) of names for each folder from the root to the one
@@ -150,6 +152,21 @@ The owner lists the other columns' folders as it does those opened in an outline
 the same way (`opened`, `Options::outlined`). A step to a column already there uses its listing, so
 it shows at once. A column whose folder cannot be listed is empty, and the status line says why for
 the folder selected.
+
+### Thumbnails
+
+The browser asks its owner for the picture of what an entry holds as it draws the entry's tile
+(`Options::thumbnail`), and draws the folder or page until there is one. A thumbnail is drawn as
+large as the icons are, keeping its proportions, but no larger than a pixel of it to a unit, so a
+small picture stays small and sharp. One with nothing transparent in it has a thin edge, which keeps
+a white page from running into the table.
+
+`Browser::inView` gives the entries whose tiles are in view, so an owner can make only those, and
+`pictured` ([preview.h](../../user-include/ui/files/preview.h)) says whether a name is of a type
+worth trying: a picture, a PDF, or a document or book that may carry a picture of itself. The
+[Files application](../../apps/files/README.md#thumbnails) makes them with
+[Previewer](#decoding-pictures-and-reading-text) and keeps them. The file dialogs show details and
+have none.
 
 ### Details
 
@@ -385,6 +402,11 @@ The window's [status](../../services/status.md) says the same to a person who is
 is done, as `Copied film.mkv to Media`, and `, and 2 more` for others since the window was last looked
 at; and Failed, with the first reason, when something could not be done, however long it took.
 Canceling leaves nothing. A file dialog has no status.
+
+An owner that keeps something made of files, as Files keeps [their
+thumbnails](../../apps/files/README.md#thumbnails), can have Operations say which file is about to be
+deleted for good, on its thread and before the file goes (the constructor's `deleting`, and the
+Organizer's). A file put in the Trash is not deleted until it leaves the Trash so.
 
 Canceling ends the request before the next megabyte or file. What was finished stays, and a file
 copied in part is removed, as it is when a copy fails.
@@ -966,7 +988,7 @@ a decode another overtakes.
 - A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a
   paste or delete cancels it without asking.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its
-  text. The browser shows no thumbnails.
+  text.
 - A preview never shows a picture at more than its screen's pixels, nor a picture a document carries
   at more than its own, so zooming in is not possible.
 - A film's pictures are decoded and drawn on the processor, and copied to the program showing them;

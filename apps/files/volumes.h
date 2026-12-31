@@ -10,7 +10,9 @@
 #include "sidebar.h"
 #include <base/async.h>
 #include <base/executor.h>
+#include <cstdint>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -32,7 +34,7 @@ public:
   using Volume = Sidebar::Volume;
 
   struct Options {
-    // Which volumes there are, the question or the notice changed.
+    // Which volumes there are, the question or the notice changed, or they were first listed.
     std::function<void()> changed;
 
     // The disk with the volume mounted at `target` was ejected.
@@ -50,6 +52,10 @@ public:
   base::Async<bool> list();
 
   const std::vector<Volume> &all() const { return volumes_; }
+
+  // The volumes whose files' thumbnails are kept on disk, by device number, with what identifies
+  // each wherever and whenever it is mounted: the user volume and the shares.
+  const std::map<uint64_t, std::string> &lasting() const { return lasting_; }
 
   // The volume mounted at `path`, or null; and the one `path` is on.
   const Volume *at(std::string_view path) const;
@@ -75,6 +81,8 @@ private:
   const ui::Lifetime &lifetime_;
   Options options_;
   std::vector<Volume> volumes_;
+  std::map<uint64_t, std::string> lasting_;
+  bool listed_ = false;
 
   // The volume whose disk is being ejected, or whose question is asked: the files being written on
   // it, an empty path for one with no name.

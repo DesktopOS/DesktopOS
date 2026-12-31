@@ -16,6 +16,7 @@
 #include <display/color.h>
 #include <drawing/raster.h>
 #include <exception>
+#include <filesystem/name.h>
 #include <functional>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
@@ -277,6 +278,24 @@ struct Previewer::Running {
     pace.set(base::deadlineAfter(std::chrono::nanoseconds(0)));
   }
 };
+
+bool pictured(std::string_view name) {
+  const auto &types = fileTypes();
+  auto type = types.byExtension(name);
+  if (type == "application/pdf" || types.conforms(type, "image/*")) {
+    return true;
+  }
+  // The documents and books that may carry a picture
+  // (library/ui/files.md#documents-that-carry-a-picture), which the registry has no types for.
+  constexpr std::string_view kCarrying[] = {".docx", ".xlsx", ".pptx",   ".vsdx", ".odt",
+                                            ".ods",  ".odp",  ".odg",    ".epub", ".pages",
+                                            ".key",  ".cbz",  ".numbers"};
+  auto dot = name.rfind('.');
+  return dot != std::string_view::npos &&
+         std::ranges::any_of(kCarrying, [&](std::string_view each) {
+           return filesystem::sameName(name.substr(dot), each);
+         });
+}
 
 Previewer::Previewer(base::Executor &executor) : executor_(executor) {}
 Previewer::~Previewer() { stop(); }

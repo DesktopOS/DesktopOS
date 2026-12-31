@@ -112,6 +112,9 @@ class Export ChordReader {
 public:
   std::optional<ChordPress> accept(const window::Event &event);
 
+  // Whether Control is held, as for a turn of the wheel.
+  bool control() const { return leftControl_ || rightControl_; }
+
 private:
   bool leftShift_ = false, rightShift_ = false;
   bool leftControl_ = false, rightControl_ = false, leftAlt_ = false, rightAlt_ = false;

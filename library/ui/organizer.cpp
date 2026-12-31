@@ -52,9 +52,11 @@ const char *nameOf(Choice choice) {
 
 Organizer::Organizer(base::Executor &executor, WindowHost &host, Browser &browser,
                      const Lifetime &owner, std::function<void(window::Status)> status,
-                     std::function<void()> changed)
-    : executor_(executor), host_(host), browser_(browser), owner_(owner), transfers_(executor),
-      edits_(executor), status_(std::move(status)), changed_(std::move(changed)) {}
+                     std::function<void()> changed,
+                     std::function<void(const std::string &path)> deleting)
+    : executor_(executor), host_(host), browser_(browser), owner_(owner),
+      transfers_(executor, std::move(deleting)), edits_(executor), status_(std::move(status)),
+      changed_(std::move(changed)) {}
 
 void Organizer::readClipboard() {
   host_.perform([this] { return readHeld(); });

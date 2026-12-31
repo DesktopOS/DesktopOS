@@ -86,22 +86,29 @@ public:
     void cancel() { canceled_ = true; }
     bool canceled() const { return canceled_; }
 
-    // For the thread doing it: that it has begun, what there is to do, what was done, and what
-    // could not be.
+    // For the thread doing it: that it has begun, what there is to do, what was done, what could
+    // not be, and what it is about to delete for good.
     void began();
     void counted(uint64_t bytes, uint64_t entries);
     void copied(uint64_t bytes);
     void finishedEntry();
     void failed(std::string why);
+    void deleting(const std::string &path) const;
 
   private:
+    friend class Operations;
+    std::function<void(const std::string &path)> deleting_;
     mutable std::mutex lock_;
     Progress progress_;
     std::optional<std::chrono::steady_clock::time_point> began_, counted_;
     std::atomic<bool> canceled_{false};
   };
 
-  explicit Operations(base::Executor &executor);
+  // `deleting` hears the path of each file about to be deleted for good, with what is kept of it
+  // elsewhere to go too, on the thread and before the file goes: from the Trash, from a volume
+  // without one, or from the volume it was moved off.
+  explicit Operations(base::Executor &executor,
+                      std::function<void(const std::string &path)> deleting = {});
   ~Operations();
   Operations(const Operations &) = delete;
   Operations &operator=(const Operations &) = delete;
@@ -198,6 +205,7 @@ private:
   void end();
 
   base::Executor &executor_;
+  std::function<void(const std::string &path)> deleting_;
   std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
   unsigned pending_ = 0;
   // Set on the executor's thread once the thread has ended, which finish() waits for; the thread

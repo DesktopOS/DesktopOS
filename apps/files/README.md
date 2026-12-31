@@ -26,7 +26,7 @@ where what failed is listed too, and closing the window meanwhile asks first
 
 How the window is laid out is the same for every folder, kept in the program's
 [state](../../library/settings.md#program-state) as it changes and read as a window opens: the view
-last chosen, details at first, and how wide the column view's columns are in
+last chosen, details at first, how wide the column view's columns are and how large the icons are in
 `/User/State/Files/View.json`, the widths of the details' columns, by column key, in `Columns.json`
 once a divider has been dragged,
 the column the entries are sorted by and which way in `Sort.json`, and the sidebar's width in
@@ -80,6 +80,34 @@ Where a file on the disk is still being written, a question names it first, sinc
 incomplete. When something cannot be written back, the notice says so and the volume stays mounted.
 The disk holding the running system or the user volume has no Eject.
 
+## Thumbnails
+
+As icons, a picture, a PDF, and a document or book that carries a picture of itself are shown as a
+small picture of what they hold ([thumbnails.h](thumbnails.h)). **Larger Icons** and **Smaller
+Icons**, or the wheel with Control held, take the icons through 32, 64, 96 and 128 units, for every
+folder.
+
+Only what is in view is made, in order, by up to four helpers at a time, each
+[Previewer](../../library/ui/files.md#decoding-pictures-and-reading-text) restricted to the one file.
+Scrolling past a file stops what is being made of it. A file no thumbnail can be made of shows the
+page every file does, and is not tried again until it changes or the window has let go of it. Files
+reads none of these files itself.
+
+Each window keeps up to 64 MB of thumbnails in memory. On disk they are WebP files of at most 256
+pixels a side in `/User/State/Files/Thumbnails`, which every window shares
+([thumbnailstore.h](thumbnailstore.h)). Files decodes only those, which it wrote. Each is named for its
+file's volume, its number there, its length and its modified time, so a file that is renamed or
+moved on its volume keeps its thumbnail and one that is edited gets another. The folder is a cache:
+deleting it loses nothing.
+
+- **Which are kept.** Those of files on the user volume and on SMB shares. For any other volume, such
+  as a USB disk, they stay in memory.
+- **How much.** 256 MB, or a hundredth of the user volume where that is less. Past that, those shown
+  longest ago go until three quarters is left. While less than a twentieth of the volume is free, no more are
+  written.
+- **How long.** 30 days after a thumbnail was last shown. A file deleted for good in Files takes its
+  thumbnail with it, also as the Trash is emptied.
+
 ## The Trash
 
 **Trash** in the sidebar and the window's menu shows what is in [the
@@ -113,6 +141,7 @@ Super+M, lists in this order and its keys run:
 | Show in Folder | `locate` | Super+R | Go to the folder that the one entry selected was found in |
 | Sort By | `sort-name`, `sort-size`, `sort-type`, `sort-modified`, `sort-descending` | | A submenu of what entries are sorted by, for every folder. Choosing the one in use, or Descending, turns the order around |
 | View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one chosen is checked. Disabled while something is sought, which is shown as details |
+| Larger Icons, Smaller Icons | `larger-icons`, `smaller-icons` | Super++, Super+- | Change the size of the icons, in this window and those opened after, while folders show as icons; Super+= and turning the wheel with Control held do so too. See [thumbnails](#thumbnails) |
 | Trash | `trash` | | Show [the Trash](#the-trash) |
 | Open in New Tab | `open-tab` | Super+T | Open the folder selected, or the one shown, in [another tab](#opening-files) |
 | Open Terminal Here | `terminal` | Super+Shift+T | Open a [Terminal](../../services/terminal.md#opening-files) in the folder selected, or the one shown |

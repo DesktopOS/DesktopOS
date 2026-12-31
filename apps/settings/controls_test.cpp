@@ -2044,9 +2044,9 @@ void images() {
     return;
   }
 
-  auto picture = [](int width, int height) {
+  auto picture = [](int width, int height, bool opaque = false) {
     SkBitmap bitmap;
-    bitmap.allocN32Pixels(width, height);
+    bitmap.allocN32Pixels(width, height, opaque);
     bitmap.eraseColor(kRed);
     bitmap.setImmutable();
     return bitmap.asImage();
@@ -2097,6 +2097,26 @@ void images() {
   check(fit.left == 0 && fit.right == 64 && fit.top == 16 && fit.bottom == 48,
         "one drawn to fit grows to fill its room, keeping its proportions, centered");
   check(drawn(ui::image("none", nullptr, "None"), kRed).pixels == 0, "none draws nothing");
+
+  // In a tile, 32 units each way, with an edge inside that around one with no transparency.
+  auto tiled = [&](sk_sp<SkImage> image) {
+    ui::Table tiles;
+    tiles.columns = {{"name", "Name"}};
+    tiles.count = 1;
+    tiles.tiles = true;
+    tiles.row = [thumbnail = std::make_shared<ui::Thumbnail>(std::move(image))](size_t) {
+      return ui::TableRow{.icon = ui::Icon::File, .cells = {"a"}, .thumbnail = thumbnail};
+    };
+    return drawn(ui::table("tiles", std::move(tiles)), kRed);
+  };
+  auto tile = tiled(picture(128, 32));
+  check(tile.left == 8 && tile.right == 40 && tile.top == 19 && tile.bottom == 27,
+        "a tile shows its thumbnail in place of its icon, keeping its proportions, centered");
+  tile = tiled(picture(128, 32, true));
+  check(tile.left == 9 && tile.right == 39 && tile.top == 19 && tile.bottom == 27,
+        "with an edge around one that has none of its own");
+  tile = tiled(picture(4, 4));
+  check(tile.pixels == 16, "and a small one at its own size");
 
   ui::Tree measured;
   measured.update(ui::column("room", {ui::image("tall", picture(40, 80), "Tall")}));
@@ -4703,10 +4723,12 @@ void tablePainting(const char *output) {
 
 // Rows shown as tiles, how the keys move among them, and a tile's name cut short.
 void tiles() {
+  constexpr float kTall = ui::TableGeometry::kTileAround + 32;
   ui::State<std::optional<size_t>> selected(std::nullopt);
   ui::State<std::set<size_t>> selection(std::set<size_t>{});
   size_t count = 8;
   bool tiled = true;
+  float picture = 32;
   auto view = [&] {
     ui::Table table;
     table.columns = {{"name", "Name"}, {"size", "Size", ui::fixed(60)}};
@@ -4720,20 +4742,20 @@ void tiles() {
     table.selected = selected.bind();
     table.selection = selection.bind();
     table.tiles = tiled;
+    table.tilePicture = picture;
     return ui::table("files", std::move(table));
   };
   ui::Tree tree;
   tree.measure([](std::string_view text) { return 6.0f * static_cast<float>(text.size()); });
   tree.update(view());
   // Three across, beside the room kept for the bar: rows of three, three and two.
-  tree.layout(2 + 3 * 100 + ui::ScrollBar::kWidth, 2 + 2 * ui::TableGeometry::kTileHeight, 0);
+  tree.layout(2 + 3 * 100 + ui::ScrollBar::kWidth, 2 + 2 * kTall, 0);
   auto geometry = ui::TableGeometry::of(*tree.find("files"));
   check(geometry.across == 3 && geometry.tileWidth == 100 && geometry.header.height == 0 &&
-            geometry.content() == 3 * ui::TableGeometry::kTileHeight && geometry.bar.shown,
+            geometry.content() == 3 * kTall && geometry.bar.shown,
         "tiles fill the width and then go downward, with no header");
   auto fourth = geometry.row(3), fifth = geometry.row(4);
-  check(fourth.x == geometry.body.x &&
-            fourth.y == ui::TableGeometry::kTileHeight + geometry.body.y &&
+  check(fourth.x == geometry.body.x && fourth.y == kTall + geometry.body.y &&
             fifth.x == fourth.x + 100 && fifth.y == fourth.y,
         "a tile is below the one as many before it as there are across");
   check(geometry.rowAt(fifth.x + 50, fifth.y + 40) == 4 && !geometry.rowAt(fifth.x, fifth.y + 40),
@@ -4750,8 +4772,7 @@ void tiles() {
   tree.key(ui::Key::Down);
   check(selected.get() == 7, "and no further");
   geometry = ui::TableGeometry::of(*tree.find("files"));
-  check(geometry.offset == ui::TableGeometry::kTileHeight,
-        "the tile gone to is scrolled into view");
+  check(geometry.offset == kTall, "the tile gone to is scrolled into view");
   tree.key(ui::Key::Up);
   tree.key(ui::Key::Left);
   tree.key(ui::Key::Left);
@@ -4771,8 +4792,32 @@ void tiles() {
   check(tip(1) && !tip(1)->inPlace && tip(1)->text.starts_with("a very long") && !tip(2),
         "a tile whose name is cut short shows it in a tooltip");
 
-  // As rows again, it scrolls to the one selected.
+  // Larger, there are fewer across, and the first in view stays at the top.
   count = 100;
+  tree.update(view());
+  tree.layout(2 + 3 * 100 + ui::ScrollBar::kWidth, 2 + 2 * kTall, 0);
+  selected.set(30);
+  tree.update(view());
+  selected.set(0);
+  tree.update(view());
+  tree.wheel(150, 40, 20 * kTall);
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.shown().first == 60 && geometry.shown().second == 66,
+        "the tiles in view are known");
+  picture = 128;
+  tree.update(view());
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.across == 1 && geometry.rowHeight == kTall + 96 && geometry.shown().first == 60 &&
+            geometry.offset == 60 * geometry.rowHeight,
+        "larger tiles keep the first in view at the top");
+  selected.set(61);
+  tree.update(view());
+  picture = 32;
+  tree.update(view());
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(geometry.across == 3 && geometry.shown().first == 60, "as smaller ones do");
+
+  // As rows again, it scrolls to the one selected.
   selected.set(60);
   tiled = false;
   tree.update(view());
@@ -4968,20 +5013,26 @@ void browserViews() {
     return found == volume.end() ? files::Listing{files::Listing::Status::NotFound, {}}
                                  : files::Listing{files::Listing::Status::Listed, found->second};
   };
-  files::Browser browser({.load =
-                              [&](std::string path, uint64_t request) {
-                                asked.emplace_back(path, request);
-                                if (!later) {
-                                  self->listed(request, listing(path));
-                                }
-                              },
-                          .opened = [&](const files::Item &item) { opened.push_back(item.path); },
-                          .selected = [&] { ++selections; },
-                          .outline = true,
-                          .multiple = true,
-                          .outlined = [&] { followed = self->opened(); },
-                          .views = true,
-                          .viewed = [&] { ++viewed; }});
+  std::set<std::string> pictured;
+  files::Browser browser(
+      {.load =
+           [&](std::string path, uint64_t request) {
+             asked.emplace_back(path, request);
+             if (!later) {
+               self->listed(request, listing(path));
+             }
+           },
+       .opened = [&](const files::Item &item) { opened.push_back(item.path); },
+       .selected = [&] { ++selections; },
+       .outline = true,
+       .multiple = true,
+       .outlined = [&] { followed = self->opened(); },
+       .views = true,
+       .viewed = [&] { ++viewed; },
+       .thumbnail = [&](const files::Item &item) -> std::shared_ptr<const ui::Thumbnail> {
+         pictured.insert(item.path);
+         return nullptr;
+       }});
   self = &browser;
   auto answer = [&] {
     for (auto &[path, request] : std::exchange(asked, {})) {
@@ -5011,6 +5062,7 @@ void browserViews() {
   check(browser.viewAs() == files::View::Details &&
             ui::TableGeometry::of(*tree.find("files")).columns.size() == 4,
         "a browser starts with the details");
+  check(browser.inView(tree).empty() && pictured.empty(), "which show no thumbnails");
   browser.disclose("/Home/Music", true);
   browser.selectPath("/Home/Music/song.mp3");
   lay();
@@ -5020,6 +5072,26 @@ void browserViews() {
   check(browser.viewAs() == files::View::Icons && viewed == 1 && geometry.tileWidth > 0 &&
             rows("files") == Paths{"*Music", "Pictures", "a.txt", "b.txt"} && followed.empty(),
         "a button shows icons, with the folder holding what was selected in the outline selected");
+
+  // Larger icons, a step at a time, and which are in view.
+  auto names = [&] {
+    std::string all;
+    for (const auto *item : browser.inView(tree)) {
+      all += (all.empty() ? "" : " ") + item->name;
+    }
+    return all;
+  };
+  check(names() == "Music Pictures a.txt b.txt" && !browser.resizeIcons(-1), "all are in view");
+  const auto small = geometry.rowHeight;
+  check(browser.resizeIcons(1) && browser.iconSize() == 64, "icons grow a step");
+  browser.iconSize(1000);
+  lay();
+  geometry = ui::TableGeometry::of(*tree.find("files"));
+  check(browser.iconSize() == 128 && !browser.resizeIcons(1) && geometry.rowHeight == small + 96,
+        "to the largest there is");
+  check(rows("files").size() == 4 && pictured.contains("/Home/a.txt") && pictured.size() == 4,
+        "and each asks for its thumbnail");
+  browser.iconSize(32);
 
   // Columns: each folder from the root to the one shown, and the one selected in it.
   browser.viewAs(files::View::Columns);

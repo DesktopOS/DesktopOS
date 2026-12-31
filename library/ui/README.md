@@ -344,16 +344,20 @@ and the volumes in [Files' sidebar](../../apps/files/README.md#the-sidebar), in 
 one row. It is drawn in the heading face without a picture. A press on one does nothing, the keys
 and typing pass over it, and it is never opened or dragged.
 
-A table with `tiles` shows its rows as Windows' large icons are: each row's picture at 32 units over
-its first cell's text, centered on up to two lines, with no header. As many tiles as fit are across,
-at least 96 units wide and sharing the width left beside the scroll bar's room, which is always kept,
-and the rest go on downward in the order of the rows. They cannot be placed anywhere else, so a
+A table with `tiles` shows its rows as Windows' large icons are: each row's picture over
+its first cell's text, centered on up to two lines, with no header. `tilePicture` is the picture's
+size, 32 units unless it says otherwise, and the icons and the tiles grow with it. A row with a
+`thumbnail` ([image.h](../../user-include/ui/image.h)) shows that in the icon's place, no larger than
+a pixel of it to a unit. As many tiles as fit are across, at least 96 units wide, or 12 units wider
+than the picture on either side, and sharing the width left beside the scroll bar's room, which is
+always kept, and the rest go on downward in the order of the rows. They cannot be placed anywhere else, so a
 change of width or order arranges them again. A name breaks where a line of text may, or within a
 word too long for a line, and one cut short after two lines is shown whole in a tooltip beneath its
 tile. Up, Down and the page keys keep to a column of tiles, Down from above a last row that is not
 full going to its last tile, and Left and Right move by one. A press between tiles is one below the
-rows. `TableGeometry::across` and `tileWidth` say how they are laid out. A declaration that turns
-rows into tiles, or back, keeps the selected one in view.
+rows. `TableGeometry::across` and `tileWidth` say how they are laid out, and `TableGeometry::shown`
+which rows are in view. A declaration that turns rows into tiles, or back, keeps the selected one in
+view, and one that changes `tilePicture` keeps the first tile in view at the top.
 
 A row with `TableRow::leads` has a triangle at its right edge, pointing at what selecting it shows
 beside the table, as a folder's contents in the next of [columns](#columns).

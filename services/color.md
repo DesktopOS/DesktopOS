@@ -610,7 +610,7 @@ converted by the compositor wherever the composition space is wide.
 - **Writing.** The Shell saves screenshots as PNG with Skia's encoder, which embeds the picture's
   space as an ICC profile, or as an `sRGB` chunk for sRGB (built;
   [screenshots](../apps/shell/README.md#screenshots)). It writes no `cICP`.
-- **Thumbnails** are not cached anywhere.
+- **Thumbnails** that [Files](../apps/files/README.md#thumbnails) keeps are sRGB.
 
 ## Gamut
 

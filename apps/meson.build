@@ -1580,16 +1580,29 @@ program_sources += {
     'files/main.cpp',
     'files/shares.cpp',
     'files/sidebar.cpp',
+    'files/thumbnails.cpp',
+    'files/thumbnailstore.cpp',
     'files/trashview.cpp',
     'files/volumes.cpp',
   ),
 }
-program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}
+program_libraries += {
+  'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open', 'libwebp'],
+}
 program_schemas += {
   'Files': ['keyboard', 'pointer', 'open', 'service_registry', 'smbfs', 'vfs'],
 }
-program_extra_flags += {'Files': skia_public_flags}
+program_extra_flags += {'Files': skia_public_flags + libwebp_include}
 app_programs += ['Files']
+
+# The thumbnails Files keeps on disk, over folders of the build machine's.
+thumbnail_store_test = executable(
+  'thumbnail-store-test',
+  files('files/thumbnailstore.cpp', 'files/thumbnailstore_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('thumbnail store', thumbnail_store_test)
 package_manifests += files('files/files.json')
 
 # The helper previews decode pictures in, so that Files and the Open service's file dialogs parse

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
 #include <filesystem/name.h>
@@ -494,6 +495,31 @@ void Browser::columnWidth(float width) {
   for (auto &pane : panes_) {
     pane->width.set(columnWidth_);
   }
+}
+
+void Browser::iconSize(float size) {
+  iconSize_ = *std::ranges::min_element(kIconSizes, {},
+                                        [size](float each) { return std::abs(each - size); });
+}
+bool Browser::resizeIcons(int steps) {
+  auto at = std::ranges::find(kIconSizes, iconSize_) - kIconSizes.begin();
+  auto next = std::clamp<std::ptrdiff_t>(at + steps, 0, std::ssize(kIconSizes) - 1);
+  iconSize_ = kIconSizes[static_cast<size_t>(next)];
+  return next != at;
+}
+
+std::vector<const Item *> Browser::inView(const Tree &tree) const {
+  std::vector<const Item *> items;
+  const auto *table = layout_ == View::Icons ? tree.find(keyboard()) : nullptr;
+  if (!table) {
+    return items;
+  }
+  const auto &shown = pane().shown;
+  auto [first, last] = TableGeometry::of(*table).shown();
+  for (auto index = first; index < std::min(last, shown.size()); ++index) {
+    items.push_back(&shown[index]);
+  }
+  return items;
 }
 
 void Browser::disclose(std::string_view path, bool open) {
@@ -1821,6 +1847,7 @@ Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner)
   }
   table.header = details;
   table.tiles = layout_ == View::Icons;
+  table.tilePicture = iconSize_;
   auto at = [this, index]() -> const Pane * {
     return index < panes_.size() ? panes_[index].get() : nullptr;
   };
@@ -1833,6 +1860,9 @@ Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner)
     const auto &item = pane->shown[row];
     TableRow result;
     result.icon = iconOf(item);
+    if (layout_ == View::Icons && options_.thumbnail) {
+      result.thumbnail = options_.thumbnail(item);
+    }
     result.cells = {item.name};
     result.dimmed = dimmed_.contains(item.path);
     result.identity = item.path;

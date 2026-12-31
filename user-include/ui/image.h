@@ -35,6 +35,11 @@ enum class ImageSize : uint8_t { Unit, Pixel, Fit };
 Export Element image(std::string key, sk_sp<SkImage> picture, std::string name,
                      ImageSize size = ImageSize::Unit);
 
+// What a table's row shows of the file it stands for (TableRow::thumbnail).
+struct Thumbnail {
+  sk_sp<SkImage> picture;
+};
+
 // A surface embedded, for another program to draw into, in the window of whichever host lays out
 // the picture of the image() given it: for a popup's content, the popup's own host, not its
 // owner's. The first time a host lays the picture out it embeds a surface in its window
