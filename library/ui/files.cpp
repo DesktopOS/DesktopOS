@@ -267,9 +267,6 @@ std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &pat
   return items;
 }
 
-namespace {
-// Of files dropped into a folder, those that a drop would change: a folder is not put into itself
-// or a folder within it, and a move leaves those already in the folder where they are.
 std::vector<std::string> landed(const std::vector<std::string> &paths, std::string_view folder,
                                 bool move) {
   std::vector<std::string> result;
@@ -282,7 +279,6 @@ std::vector<std::string> landed(const std::vector<std::string> &paths, std::stri
   }
   return result;
 }
-} // namespace
 
 std::optional<size_t> beside(size_t first, size_t last, size_t count,
                              const std::function<bool(size_t)> &stays) {

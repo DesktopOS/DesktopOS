@@ -3953,6 +3953,7 @@ void tablePlaces() {
   std::vector<std::optional<size_t>> opened, menus;
   std::vector<size_t> dragged;
   std::vector<ui::TableSpot> landed;
+  ui::TableSpot at;
   bool drags = false;
   auto view = [&] {
     ui::Table table;
@@ -3973,8 +3974,9 @@ void tablePlaces() {
       return drags ? std::optional(ui::DragOut{{{"text/plain", rows[index]}}, kDragMove})
                    : std::nullopt;
     };
-    table.dropping = [&](const ui::TableSpot &at, const ui::DragOffer &) {
-      return ui::TableDrop{.action = kDragMove, .gap = at.gap};
+    table.dropping = [&](const ui::TableSpot &spot, const ui::DragOffer &) {
+      at = spot;
+      return ui::TableDrop{.action = kDragMove, .gap = spot.gap};
     };
     table.dropped = [&](const ui::TableSpot &at, uint8_t, std::vector<ClipboardItem>) {
       landed.push_back(at);
@@ -4036,8 +4038,9 @@ void tablePlaces() {
   bool changed = false;
   check(tree.dragOver(40, y(1) - 5, offer, changed) == kDragMove && changed,
         "a drag near the top of a row would drop above it");
+  check(at.between && at.row == 1, "which is said to be between rows");
   tree.dragOver(40, y(1) - 3, offer, changed);
-  check(!changed, "and draws the same until it is nearer another gap");
+  check(!changed && !at.between, "and further in draws the same until it is nearer another gap");
   tree.dragOver(40, y(1) + 5, offer, changed);
   check(changed, "as it is past the row's middle");
   tree.drop(40, y(1) + 5, kDragMove, {});
@@ -4057,11 +4060,14 @@ void sidebar() {
   namespace files = ui::files;
   std::vector<std::string> opened;
   std::vector<std::pair<std::vector<std::string>, size_t>> dropped;
+  std::vector<std::pair<files::FileList, std::string>> filed;
   std::vector<std::string> trashed;
   int changes = 0, resizes = 0;
   Sidebar places({.opened = [&](const std::string &path) { opened.push_back(path); },
                   .trashed = [&](std::vector<std::string> paths) { trashed = std::move(paths); },
                   .changed = [&] { ++changes; },
+                  .filed = [&](files::FileList list,
+                               std::string folder) { filed.emplace_back(std::move(list), folder); },
                   .dropped = [&](std::vector<std::string> paths,
                                  size_t at) { dropped.emplace_back(std::move(paths), at); },
                   .folder = [](const std::string &path) { return !path.ends_with(".txt"); },
@@ -4157,19 +4163,35 @@ void sidebar() {
   tree.key(ui::Key::Enter);
   check(places.favorites() == Paths{"/", "/User", "/Volumes/Work"}, "a volume's adds it");
 
-  // Dropping files, linked to among the favorites, and refused where they change nothing.
+  // Dropping files: into the favorite or volume they are held over, linked to between favorites and
+  // where there is no place, and refused where they change nothing.
+  // Favorites, /, User, Work, Volumes, Media, Work, Trash.
   show();
   ui::DragOffer offer{{std::string(files::kClipboardFiles)}, kDragCopy | kDragMove | kDragLink};
   bool changed = false;
-  check(tree.dragOver(40, y(1) - 6, offer, changed) == kDragLink, "a favorite is a link");
+  auto over = [&](float at) { return tree.dragOver(40, at, offer, changed); };
+  check(over(y(2)) == kDragMove && over(y(5)) == kDragMove && over(y(5) - 8) == kDragMove,
+        "files are moved into a favorite, or a volume, to its very edge");
+  tree.drop(40, y(2), kDragMove, files::dragItems({"/Home/a.txt", "/User", "/User/b.txt"}));
+  check(filed.size() == 1 && filed[0].second == "/User" && filed[0].first.cut &&
+            filed[0].first.paths == Paths{"/Home/a.txt"},
+        "leaving out what is there already, and the folder itself");
+  offer.actions = kDragCopy;
+  check(over(y(5)) == kDragCopy && over(y(2) - 6) == kDragCopy, "or copied, as with Control");
+  tree.drop(40, y(5), kDragCopy, files::dragItems({"/Home/Music"}));
+  check(filed.size() == 2 && filed[1].second == "/Volumes/Media" && !filed[1].first.cut &&
+            dropped.empty(),
+        "a copy going into it too");
+  offer.actions = kDragCopy | kDragMove | kDragLink;
+  check(over(y(1) - 6) == kDragLink, "between two favorites they are linked to");
   tree.drop(40, y(1) - 6, kDragLink, files::dragItems({"/Home/Music", "/Home/a.txt"}));
   check(dropped.size() == 1 && dropped[0].first == Paths{"/Home/Music", "/Home/a.txt"} &&
             dropped[0].second == 0,
         "files dropped above the first are given to be added there");
-  tree.dragOver(40, y(5), offer, changed);
-  tree.drop(40, y(5), kDragLink, files::dragItems({"/Home/Music"}));
-  check(dropped.size() == 2 && dropped[1].second == 3,
-        "and those dropped among the volumes after the last favorite");
+  check(over(y(4)) == kDragLink && over(y(7) + 40) == kDragLink, "as below them");
+  tree.drop(40, y(7) + 40, kDragLink, files::dragItems({"/Home/Music"}));
+  check(dropped.size() == 2 && dropped[1].second == 3 && filed.size() == 2,
+        "where they are added after the last favorite");
   // The Trash is after a volume or two, whichever favorites there are.
   auto last = [&] {
     return y(tree.find("places")->element.control->rows(tree, *tree.find("places"), 0, 100).size() -
@@ -4180,7 +4202,12 @@ void sidebar() {
   check(trashed == Paths{"/Home/a.txt"} && dropped.size() == 2, "and are given to go there");
   auto own = files::dragItems({"/Home/a.txt"});
   offer.own = &own;
-  check(tree.dragOver(40, y(1), offer, changed) == kDragNone, "a file is no favorite");
+  check(over(y(1)) == kDragMove && over(y(1) - 6) == kDragMove && over(y(4)) == kDragNone,
+        "a file is no favorite, so a favorite takes it to its edge");
+  own = files::dragItems({"/a.txt"});
+  check(over(y(1)) == kDragNone, "nor is one moved into the folder it is in");
+  own = files::dragItems({"/Music"});
+  check(over(y(1)) == kDragLink, "where a folder is added beside it instead");
   own = files::dragItems({"/User"});
   check(tree.dragOver(40, y(2) + 4, offer, changed) == kDragNone &&
             tree.dragOver(40, y(1) - 6, offer, changed) == kDragLink,

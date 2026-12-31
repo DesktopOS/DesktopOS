@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <ui/controls.h>
+#include <ui/files/browser.h>
 #include <vector>
 
 // Files' sidebar: the folders a person keeps as favorites, then the volumes under /Volumes, then
@@ -52,12 +53,15 @@ public:
     // A person added, removed or moved a favorite (favorites()).
     std::function<void()> changed;
 
+    // Files were dropped on a favorite or volume, to be moved into it (`cut`) or copied.
+    std::function<void(ui::files::FileList files, std::string folder)> filed;
+
     // Files were dropped among the favorites. The folders among them are to be added at `at`
     // (add()), which only the owner can tell from files.
     std::function<void(std::vector<std::string> paths, size_t at)> dropped;
 
     // Whether a path dragged from this window is a folder, so that dragging only files is refused
-    // before they are dropped.
+    // before they are dropped among the favorites.
     std::function<bool(const std::string &path)> folder;
 
     // What a volume's context menu has after its own items, as a share's Disconnect, or nothing.
@@ -113,8 +117,10 @@ private:
   std::vector<ui::Element> menu(std::optional<size_t> row, const ui::Lifetime &owner);
   std::optional<ui::DragOut> drag(size_t row) const;
   ui::TableDrop dropping(const ui::TableSpot &at, const ui::DragOffer &offer) const;
-  void drop(const ui::TableSpot &at, std::vector<window::ClipboardItem> items);
+  void drop(const ui::TableSpot &at, uint8_t action, std::vector<window::ClipboardItem> items);
 
+  // The folder files dropped on a row go into: the favorite or volume there, or empty for none.
+  std::string folderAt(std::optional<size_t> row) const;
   // Which favorite a drop near a gap between rows goes before.
   size_t landing(size_t gap) const;
   // The favorites once `paths` are added at `at`.

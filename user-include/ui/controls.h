@@ -593,11 +593,13 @@ struct DragOut {
   std::vector<window::DragFile> files;
 };
 
-// Where a drag is over a table: the row under it, or none below the rows, and the gap between rows
-// nearest it, by how many rows are above that gap.
+// Where a drag is over a table: the row under it, or none below the rows; the gap between rows
+// nearest it, by how many rows are above that gap; and whether it is within a quarter of a row of
+// that gap, or below the rows, for a table that takes some drops on its rows and some between them.
 struct TableSpot {
   std::optional<size_t> row;
   size_t gap = 0;
+  bool between = false;
 };
 
 // Where a drop on a table would land: what it would do, one of the actions offered or none, and

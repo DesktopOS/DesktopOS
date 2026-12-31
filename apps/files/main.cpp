@@ -980,6 +980,10 @@ private:
              host.invalidate();
            },
        .changed = [this] { saveFavorites(); },
+       .filed =
+           [this](ui::files::FileList files, std::string folder) {
+             organizer_.transfer(std::move(files), std::move(folder));
+           },
        .dropped =
            [this](std::vector<std::string> paths, size_t at) {
              host.perform([this, paths = std::move(paths), at] { return addDropped(paths, at); });

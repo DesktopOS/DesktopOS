@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
-#include <ui/files/browser.h>
 #include <utility>
 
 namespace desktop::files {
@@ -231,40 +230,63 @@ size_t Sidebar::landing(size_t gap) const {
   return std::min(gap > 0 ? gap - 1 : 0, favorites_.size());
 }
 
-// A favorite moves among the favorites, and files are linked to, or copied where the drag offers
-// no link: either way they stay where they are. A drop anywhere in the list adds to the favorites,
-// after the last from below them, but for files on the Trash, which go there.
+std::string Sidebar::folderAt(std::optional<size_t> row) const {
+  if (!row || *row >= count()) {
+    return {};
+  }
+  auto kind = place(*row).kind;
+  return kind == Place::Kind::Favorite || kind == Place::Kind::Volume ? pathOf(*row)
+                                                                      : std::string();
+}
+
+// A favorite moves among the favorites. Files go into the favorite, volume or Trash they are held
+// over, by a move where the drag offers one and else a copy. Between two favorites, and where they
+// go into nothing, they are added to the favorites, after the last from below them: linked to, or
+// copied where the drag offers no link, either of which leaves them where they are.
 ui::TableDrop Sidebar::dropping(const ui::TableSpot &at, const ui::DragOffer &offer) const {
   if (at.row && *at.row < count() && place(*at.row).kind == Place::Kind::Trash) {
     bool files = offer.holds(ui::files::kClipboardFiles) && offer.actions & window::kDragMove;
     return files ? ui::TableDrop{.action = window::kDragMove, .row = at.row} : ui::TableDrop{};
   }
-  auto to = landing(at.gap);
-  uint8_t action = window::kDragNone;
-  if (offer.holds(kFavorite)) {
-    action = offer.actions & window::kDragMove;
-  } else if (offer.holds(ui::files::kClipboardFiles)) {
-    action =
-        offer.actions & window::kDragLink ? window::kDragLink : offer.actions & window::kDragCopy;
-  }
-  if (action == window::kDragNone) {
+  const bool favorite = offer.holds(kFavorite);
+  if (!favorite && !offer.holds(ui::files::kClipboardFiles)) {
     return {};
   }
-  // A drag from this window shows what it carries, so one that would change nothing is refused.
-  if (offer.own) {
-    bool files = !offer.holds(kFavorite);
-    auto paths = carried(*offer.own, files ? ui::files::kClipboardFiles : kFavorite);
-    if (files && options_.folder) {
-      std::erase_if(paths, [&](const std::string &path) { return !options_.folder(path); });
-    }
-    if (with(paths, to) == favorites_) {
-      return {};
-    }
+
+  // A drag from this window shows what it carries, so a drop that would change nothing is refused.
+  auto paths = offer.own ? carried(*offer.own, favorite ? kFavorite : ui::files::kClipboardFiles)
+                         : std::vector<std::string>{};
+  auto among = [&, to = landing(at.gap)](uint8_t action, const std::vector<std::string> &added) {
+    bool changes = action != window::kDragNone && (!offer.own || with(added, to) != favorites_);
+    return changes ? ui::TableDrop{.action = action, .gap = to + 1} : ui::TableDrop{};
+  };
+  if (favorite) {
+    return among(offer.actions & window::kDragMove, paths);
   }
-  return {.action = action, .gap = to + 1};
+
+  const bool move = offer.actions & window::kDragMove, copy = offer.actions & window::kDragCopy;
+  const bool link = offer.actions & window::kDragLink;
+  auto folders = paths;
+  if (options_.folder) {
+    std::erase_if(folders, [&](const std::string &path) { return !options_.folder(path); });
+  }
+  auto folder = folderAt(at.row);
+  if (folder.empty()) {
+    return among(link ? window::kDragLink : offer.actions & window::kDragCopy, folders);
+  }
+  // Over a place only a link adds to the favorites, which tells it from a copy into the folder when
+  // it is dropped.
+  auto added = among(offer.actions & window::kDragLink, folders);
+  bool files = (move || copy) && (!offer.own || !ui::files::landed(paths, folder, move).empty());
+  bool edge = at.between && place(*at.row).kind == Place::Kind::Favorite;
+  if (!files || (edge && added.action != window::kDragNone)) {
+    return added;
+  }
+  return {.action = move ? window::kDragMove : window::kDragCopy, .row = at.row};
 }
 
-void Sidebar::drop(const ui::TableSpot &at, std::vector<window::ClipboardItem> items) {
+void Sidebar::drop(const ui::TableSpot &at, uint8_t action,
+                   std::vector<window::ClipboardItem> items) {
   if (at.row && *at.row < count() && place(*at.row).kind == Place::Kind::Trash) {
     if (auto files = carried(items, ui::files::kClipboardFiles);
         !files.empty() && options_.trashed) {
@@ -275,8 +297,16 @@ void Sidebar::drop(const ui::TableSpot &at, std::vector<window::ClipboardItem> i
   auto to = landing(at.gap);
   if (auto favorite = carried(items, kFavorite); !favorite.empty()) {
     add(favorite, to);
-  } else if (auto files = carried(items, ui::files::kClipboardFiles);
-             !files.empty() && options_.dropped) {
+    return;
+  }
+  auto files = carried(items, ui::files::kClipboardFiles);
+  if (auto folder = folderAt(at.row); !folder.empty() && action != window::kDragLink) {
+    bool move = action == window::kDragMove;
+    files = ui::files::landed(files, folder, move);
+    if (!files.empty() && options_.filed) {
+      options_.filed({move, std::move(files)}, std::move(folder));
+    }
+  } else if (!files.empty() && options_.dropped) {
     options_.dropped(std::move(files), to);
   }
 }
@@ -299,8 +329,10 @@ std::vector<ui::Element> Sidebar::view(const std::string &folder, bool focused, 
   table.dropping = [this](const ui::TableSpot &at, const ui::DragOffer &offer) {
     return dropping(at, offer);
   };
-  table.dropped = [this](const ui::TableSpot &at, uint8_t,
-                         std::vector<window::ClipboardItem> items) { drop(at, std::move(items)); };
+  table.dropped = [this](const ui::TableSpot &at, uint8_t action,
+                         std::vector<window::ClipboardItem> items) {
+    drop(at, action, std::move(items));
+  };
   auto list = ui::table("places", std::move(table), {owner.token(), [this] {
                                                        auto chosen = selected_.get();
                                                        auto path = chosen ? pathOf(*chosen) : "";

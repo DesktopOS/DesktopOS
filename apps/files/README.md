@@ -41,15 +41,19 @@ it and gives the table the keyboard. In the list, Up and Down move the selection
 shown is the one selected, where it is in the list. The splitter beside the sidebar makes it wider or
 narrower, and in a narrow window it gives way to the table.
 
-- **Adding.** Folders dragged from this window or another onto the sidebar go where the line shows
-  between the favorites, or after the last from below them, and stay where they are on the volume.
+- **Moving and copying files.** Files dragged onto a favorite or a volume, from this window or another,
+  are moved into it, or with Control held copied, as they are when
+  [dropped on a folder](../../library/ui/files.md#dragging-and-dropping) in the table. Files dragged
+  onto the Trash are deleted, as Delete deletes them.
+- **Adding.** Folders dragged between two favorites are added where the line shows, and those dragged
+  below the list after the last. They stay where they are on the volume. A folder held over the place
+  it is in already is added beside it.
   **Add to Favorites** in the table's context menu adds the folders selected after the last
   favorite, and with nothing selected **Add This Folder to Favorites** adds the folder shown. A
   volume's context menu in the sidebar has it too. Only folders can be favorites.
-- **Deleting.** Files dragged onto the Trash are deleted, as Delete deletes them.
 - **Removing.** **Remove from Favorites** in a favorite's context menu, and in the table's when every
   folder selected is a favorite.
-- **Moving.** A favorite dragged within the list goes where the line shows. It carries only its place
+- **Reordering.** A favorite dragged within the list goes where the line shows. It carries only its place
   in the list, so dropped anywhere else it does nothing.
 
 A favorite is a path. It stays when its folder is moved, renamed or on a volume that is not there,

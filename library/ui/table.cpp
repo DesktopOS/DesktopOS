@@ -693,6 +693,13 @@ public:
     return true;
   }
 
+  static TableSpot spotAt(const TableGeometry &geometry, float x, float y) {
+    auto row = geometry.rowAt(x, y);
+    auto rows = (y - geometry.body.y + geometry.offset) / geometry.rowHeight;
+    bool near = std::abs(rows - std::round(rows)) < 0.25f;
+    return {.row = row, .gap = geometry.gapAt(y), .between = !row || near};
+  }
+
   // A drag over the rows asks the declaration what a drop there would do, and draws the row or the
   // gap it names as where the drop goes. The header and the bar take no drops.
   uint8_t dragOver(Tree &, Node &node, float x, float y, const DragOffer &offer,
@@ -702,7 +709,7 @@ public:
     TableDrop answer;
     if (table_.dropping && geometry.body.contains(x, y) &&
         !(geometry.bar.shown && geometry.bar.bar.contains(x, y))) {
-      answer = table_.dropping({geometry.rowAt(x, y), geometry.gapAt(y)}, offer);
+      answer = table_.dropping(spotAt(geometry, x, y), offer);
       if (!window::singleDrag(answer.action) || !(answer.action & offer.actions)) {
         answer = {};
       }
@@ -727,7 +734,7 @@ public:
             std::vector<window::ClipboardItem> items) const override {
     auto &state = *stateOf<TableState>(node);
     auto geometry = geometryOf(node, state.offset);
-    TableSpot at{geometry.rowAt(x, y), geometry.gapAt(y)};
+    auto at = spotAt(geometry, x, y);
     state.dropping = false;
     state.dropRow.reset();
     state.dropGap.reset();

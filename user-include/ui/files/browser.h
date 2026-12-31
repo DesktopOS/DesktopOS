@@ -116,6 +116,11 @@ inline constexpr std::string_view kUriList = "text/uri-list";
 Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths,
                                                     size_t reserve = 0);
 
+// Of files dropped into a folder, those a drop would change: a folder is not put into itself or a
+// folder within it, and a move leaves those already in the folder where they are.
+Export std::vector<std::string> landed(const std::vector<std::string> &paths,
+                                       std::string_view folder, bool move);
+
 // The row to select in a table of `count` once those selected, from `first` to `last`, have gone:
 // the nearest after them that `stays`, or else before them, or none.
 Export std::optional<size_t> beside(size_t first, size_t last, size_t count,

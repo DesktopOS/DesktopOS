@@ -382,7 +382,9 @@ can be all of them, and the drag starts with its icon
 keeping the press's place on the row's picture; a press let go sooner is a click. A table that
 declares `Table::dropping` takes drops on its rows: as a drag moves over them, `dropping` is asked
 what a drop there would do with what the drag offers. It is told where as a `TableSpot`: the row
-under the pointer, or none below the last row, and the gap between rows nearest it. While the answer
+under the pointer, or none below the last row, the gap between rows nearest it, and whether it is
+within a quarter of a row of that gap (`TableSpot::between`), for a table that takes some drops on its
+rows and others between them. While the answer
 is an action, the row it names is drawn as a selection with focus, or the gap it names as a line
 across the rows, for a list whose order a drop changes. The header and the scroll bar take no drops. A drag held within a row of the top or
 bottom of the rows scrolls them a row at a time on the scroll bar's schedule, and the wheel
