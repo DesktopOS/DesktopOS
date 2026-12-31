@@ -8,6 +8,7 @@ do QEMU's `virt` board and m1n1 on an Apple silicon Mac.
 |---|---|---|
 | PC, and QEMU `q35` under edk2 | UEFI | [`machine/efi`](machine/efi/loader.cpp) loads the kernel and the boot archive off the EFI system partition |
 | ARM machine with UEFI firmware and a devicetree, and QEMU `virt` under edk2 or U-Boot | UEFI | The same loader, which enters the kernel as below |
+| Apple silicon Mac | m1n1, then U-Boot as UEFI | The same loader, [on its own SSD](#on-a-mac); or m1n1 enters the kernel itself, as QEMU's Linux loader does |
 | QEMU `virt` | QEMU's Linux loader | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
 
 The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A machine
@@ -673,6 +674,36 @@ kernel starts the same way whatever loaded it:
 
 A screen the firmware lit is the kernel's only where the devicetree describes it, in a
 `simple-framebuffer` node.
+
+### On a Mac
+
+An Apple silicon Mac's firmware starts neither an EFI loader nor a kernel of ours. A
+MacBook Pro with an M1 Pro starts DesktopOS from its own SSD through these, each starting
+the next:
+
+1. **m1n1**, which Asahi's installer adds as a system of its own to Apple's startup options.
+   It loads the file named when it was installed, `m1n1/boot.bin` on the EFI system
+   partition made beside it.
+2. **`m1n1/boot.bin`**, which is m1n1 again, followed by the machine's devicetree and U-Boot.
+   This m1n1 completes the devicetree with what only the firmware knows, such as the memory,
+   the screen it lit and a random seed. The devicetree leaves out the Secure Enclave and
+   the flash chip that holds the machine's own settings.
+3. **U-Boot**, which starts `\EFI\BOOT\BOOTAA64.EFI` on the same partition. It is built to
+   save no variables (`CONFIG_EFI_VARIABLE_NO_STORE`), since it would keep them in a file there.
+4. **[The EFI loader](#the-efi-loader)**, which counts the starts of a new build and
+   [falls back](#falling-back) as on any machine.
+
+U-Boot offers the loader no random numbers, so the kernel's seed is the one m1n1 put in the
+devicetree, which the loader's copy keeps.
+
+`sysinstall` writes `\EFI\BOOT\` and the system slots and leaves `m1n1/boot.bin` alone.
+macOS makes the partitions, and replaces that file. Holding the power button
+as the Mac starts still offers macOS, whatever the EFI system partition holds.
+
+The first m1n1 waits five seconds for another computer on the USB cable, and lets it take
+over, only where System Integrity Protection is off for its entry in the startup options
+and `boot-args` holds `-v`.
+[Asahi's guide](https://asahilinux.org/docs/sw/m1n1-user-guide/) says how to set both.
 
 ## Cost
 
