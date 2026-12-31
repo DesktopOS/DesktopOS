@@ -23,6 +23,7 @@
 #include <filesystem/state.h>
 #include <memory>
 #include <poll.h>
+#include <set>
 #include <signal.h>
 #include <spawn.h>
 #include <string>
@@ -488,12 +489,15 @@ void punchesHoles(Checks &checks, const std::string &path, bool holes) {
   close(file);
 }
 
-// What the file's entry says it takes, as its directory lists it, or -1 if it is not listed.
-int64_t listedAllocated(const std::string &path) {
+// A file's length and what it takes, as its directory lists it, or -1 for both if it does not.
+struct Listed {
+  int64_t size = -1, allocated = -1;
+};
+Listed listed(const std::string &path) {
   desktop::base::Channel rootChannel;
   uint64_t device = 0;
   if (desktop::vfs::openRoot(rootChannel, device) != desktop::SystemCallError::kSuccess) {
-    return -1;
+    return {};
   }
   desktop::base::rpc::Client rootTransport(std::move(rootChannel),
                                            desktop::rpc::Directory::kInterfaceId);
@@ -501,7 +505,7 @@ int64_t listedAllocated(const std::string &path) {
   auto slash = path.rfind('/');
   auto opened = desktop::vfs::openPath(root, path.substr(0, slash), device);
   if (!opened.ok() || !opened.directory.valid()) {
-    return -1;
+    return {};
   }
   desktop::base::rpc::Client transport(std::move(opened.directory),
                                        desktop::rpc::Directory::kInterfaceId);
@@ -512,17 +516,40 @@ int64_t listedAllocated(const std::string &path) {
     request.setCursor(cursor);
     auto answer = request.send().wait();
     if (!answer.ok()) {
-      return -1;
+      return {};
     }
     for (auto entry : answer.results().getEntries()) {
       if (name == entry.getName().cStr()) {
-        return static_cast<int64_t>(entry.getAllocated());
+        return {static_cast<int64_t>(entry.getSize()), static_cast<int64_t>(entry.getAllocated())};
       }
     }
     if (!answer.results().getMore()) {
-      return -1;
+      return {};
     }
     cursor = answer.results().getNext();
+  }
+}
+
+// A directory made after another was removed may be given its number. It lists the length of what
+// is written in it, as the first did.
+void listsUnderReusedNumber(Checks &checks, const std::string &directory) {
+  const auto path = directory + "/written.txt";
+  std::set<ino_t> numbers;
+  for (int tries = 0; tries < 64; ++tries) {
+    struct stat made{};
+    if (!checks.check(!mkdir(directory.c_str(), 0755) && !stat(directory.c_str(), &made),
+                      "making a directory failed")) {
+      return;
+    }
+    auto file = open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    checks.check(listed(path).size == 0, "a file just made is not listed as empty");
+    checks.check(write(file, "hello there", 11) == 11 && !close(file), "writing a file failed");
+    bool right =
+        checks.check(listed(path).size == 11, "a file written is listed with another length");
+    checks.check(!unlink(path.c_str()) && !rmdir(directory.c_str()), "removing a directory failed");
+    if (!right || !numbers.insert(made.st_ino).second) {
+      return;
+    }
   }
 }
 
@@ -542,7 +569,7 @@ void countsBlocks(Checks &checks, const std::string &path, bool countsHoles) {
     }
     auto bytes = static_cast<off_t>(opened.st_blocks) * 512;
     checks.check(named.st_blocks == opened.st_blocks, "stat and fstat counted blocks apart");
-    checks.check(listedAllocated(path) == static_cast<int64_t>(bytes),
+    checks.check(listed(path).allocated == static_cast<int64_t>(bytes),
                  "the listing and fstat counted blocks apart");
     return bytes;
   };
@@ -998,6 +1025,7 @@ int sharesFiles(const std::string &root, bool holes, bool countsHoles) {
   reportsInPage(checks, path);
   punchesHoles(checks, path, holes);
   countsBlocks(checks, path, countsHoles);
+  listsUnderReusedNumber(checks, root + "/shared-files");
   locksAlone(checks, path);
   locksDescriptions(checks, path);
   locksBetweenProcesses(checks, path);

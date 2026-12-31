@@ -2366,11 +2366,8 @@ void Volume::State::record(File &file, const Entry &updated) {
     return;
   }
 
-  for (auto &directory : directories) {
-    if (directory->inode != file.parent) {
-      continue;
-    }
-
+  // Not a removed directory's record, whose number the directory may have been given since.
+  if (auto *directory = heldDirectory(file.parent)) {
     for (auto &entry : directory->entries) {
       if (entry.name == file.name) {
         entry.inode = updated.inode;
@@ -2381,8 +2378,6 @@ void Volume::State::record(File &file, const Entry &updated) {
         break;
       }
     }
-
-    break;
   }
 }
 
@@ -2397,17 +2392,13 @@ void Volume::State::recount(File &file) {
     return;
   }
 
-  for (auto &directory : directories) {
-    if (directory->inode != file.parent) {
-      continue;
-    }
+  if (auto *directory = heldDirectory(file.parent)) {
     for (auto &entry : directory->entries) {
       if (entry.name == file.name) {
         entry.allocated = *taken;
         break;
       }
     }
-    break;
   }
 }
 
