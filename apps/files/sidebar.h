@@ -39,7 +39,8 @@ public:
 
   struct Volume {
     std::string path;
-    bool share = false; // Another machine serves it.
+    bool share = false;     // Another machine serves it.
+    bool ejectable = false; // It is on a disk that can be ejected.
     bool operator==(const Volume &) const = default;
   };
 
@@ -64,7 +65,8 @@ public:
     // before they are dropped among the favorites.
     std::function<bool(const std::string &path)> folder;
 
-    // What a volume's context menu has after its own items, as a share's Disconnect, or nothing.
+    // What a volume's context menu has after its own items, as a share's Disconnect or a disk's
+    // Eject, or nothing.
     std::function<std::vector<ui::Element>(const Volume &)> volumeMenu;
 
     // Dragging the splitter changed the width (width()).

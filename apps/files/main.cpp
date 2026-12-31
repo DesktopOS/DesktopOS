@@ -1,6 +1,7 @@
 #include "shares.h"
 #include "sidebar.h"
 #include "trashview.h"
+#include "volumes.h"
 #include <algorithm>
 #include <base/executor.h>
 #include <base/log.h>
@@ -85,9 +86,10 @@ public:
                                const std::string &name) { return organizer_.rename(path, name); },
              .icon =
                  [this](const ui::files::Item &item) {
-                   return shares_.isShare(item.path) ? ui::Icon::Share : ui::Icon::None;
+                   const auto *volume = volumes_.at(item.path);
+                   return volume && volume->share ? ui::Icon::Share : ui::Icon::None;
                  },
-             .notice = [this] { return organizer_.notice(); },
+             .notice = [this] { return notice(); },
              .beside = [this] { return sidebar(); }}),
         host(
             executor, [this] { return view(); }, fonts_, pictures_, appearance_.current().colors,
@@ -147,10 +149,10 @@ public:
     focusEntries();
     browser_.go(start_);
     organizer_.readClipboard();
-    // Which volumes there are, and which are shares, is learned now and again each time a name in
+    // Which volumes there are is learned now and again each time a name in
     // /Volumes changes.
-    volumes_ = std::make_unique<vfs::PathWatch>(
-        executor_, "/Volumes", [this] { shares_.refresh(); }, ui::files::FolderWatch::kSettle,
+    volumesWatch_ = std::make_unique<vfs::PathWatch>(
+        executor_, "/Volumes", [this] { volumes_.refresh(); }, ui::files::FolderWatch::kSettle,
         vfs::PathWatch::Scope::kContents);
   }
 
@@ -163,7 +165,7 @@ public:
     previewer_.stop();
     media_.stop();
     folders_.stop();
-    volumes_.reset();
+    volumesWatch_.reset();
     menu_.stop();
     // Following the settings keeps a directory watch waiting.
     region_.reset();
@@ -260,16 +262,15 @@ private:
   }
 
   // The window's commands: the browser's going back, forward and up and listing again; the view the
-  // folder is shown in; previewing
-  // the selected entry, and cutting, copying, pasting, renaming and deleting the selected entries
-  // while the table has focus, and making a folder, as its context menu does; connecting to and
-  // disconnecting from shares; and whether hidden files show. While the Trash is shown, putting
-  // back and deleting what is selected in it take the place of the folder's. See
-  // apps/files/README.md#commands.
+  // folder is shown in; previewing the selected entry, and cutting, copying, pasting, renaming and
+  // deleting the selected entries while the table has focus, and making a folder, as its context
+  // menu does; connecting to and disconnecting from shares, and ejecting disks; and whether hidden
+  // files show. While the Trash is shown, putting back and deleting what is selected in it take the
+  // place of the folder's. See apps/files/README.md#commands.
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
     bool table = ui::names(host.tree().focus(), contents());
-    bool asked = choosing_ || shares_.asking();
+    bool asked = choosing_ || shares_.asking() || volumes_.asking();
     if (trash_.shown()) {
       for (auto &command : commands) {
         command.enabled = command.id == "back" || command.id == "refresh";
@@ -335,15 +336,21 @@ private:
                         .chord = chord("Super+K"),
                         .enabled = !shares_.asking(),
                         .run = [this] { shares_.ask(); }});
-    auto disconnecting = disconnectable();
+    const auto *disconnecting = onVolume(&files::Sidebar::Volume::share);
     commands.push_back({.id = "disconnect",
                         .title = "Disconnect",
                         .keywords = {"smb", "share", "network", "unmount", "eject"},
-                        .enabled = disconnecting.has_value(),
-                        .run = [this, disconnecting] {
-                          if (disconnecting) {
-                            shares_.disconnect(*disconnecting);
-                          }
+                        .enabled = disconnecting != nullptr,
+                        .run = [this, path = disconnecting ? disconnecting->path : std::string()] {
+                          shares_.disconnect(path);
+                        }});
+    const auto *ejecting = onVolume(&files::Sidebar::Volume::ejectable);
+    commands.push_back({.id = "eject",
+                        .title = "Eject",
+                        .keywords = {"usb", "disk", "remove", "unmount", "unplug"},
+                        .enabled = ejecting && !asked,
+                        .run = [this, path = ejecting ? ejecting->path : std::string()] {
+                          volumes_.eject(path);
                         }});
     bool shown = settings_.showHidden();
     commands.push_back({.id = "hidden",
@@ -426,10 +433,24 @@ private:
     if (shares_.asking()) {
       root.popups.push_back(shares_.dialog(fonts_.growth()));
     }
+    if (volumes_.asking()) {
+      root.popups.push_back(volumes_.question());
+    }
     if (organizer_.asking()) {
       root.popups.push_back(organizer_.question());
     }
     return root;
+  }
+
+  // Between what is shown and the status line: how far copying files has come, and how ejecting a
+  // disk went.
+  std::optional<ui::Element> notice() {
+    auto ejecting = volumes_.notice();
+    auto files = organizer_.notice();
+    if (!ejecting || !files) {
+      return ejecting ? std::move(ejecting) : std::move(files);
+    }
+    return ui::column("notices", {std::move(*ejecting), std::move(*files)});
   }
 
   // The sidebar and its splitter, left of the table.
@@ -451,8 +472,8 @@ private:
     auto body = ui::row("body", std::move(across), {.gap = 0});
     body.height = ui::fill();
     std::vector<ui::Element> parts{trash_.toolbar("toolbar", lifetime_), std::move(body)};
-    if (auto notice = organizer_.notice()) {
-      parts.push_back(std::move(*notice));
+    if (auto said = notice()) {
+      parts.push_back(std::move(*said));
     }
     parts.push_back(ui::label("status", trash_.status(), ui::LabelStyle::Secondary));
     return ui::column(std::move(key), std::move(parts));
@@ -524,11 +545,7 @@ private:
     host.invalidate();
   }
   void placeVolumes() {
-    std::vector<files::Sidebar::Volume> volumes;
-    for (const auto &path : shares_.volumes()) {
-      volumes.push_back({path, shares_.isShare(path)});
-    }
-    sidebar_.volumes(std::move(volumes), browser_.conventions());
+    sidebar_.volumes(volumes_.all(), browser_.conventions());
     host.invalidate();
   }
   // Shows a place opened from the sidebar, with the keyboard in its contents.
@@ -635,13 +652,35 @@ private:
                            : ui::menuItem("add-favorite", "Add " + what + "to Favorites",
                                           act([this, folders] { keep(folders); })));
     }
-    if (item && !many && shares_.isShare(item->path)) {
-      items.push_back(ui::separator("share"));
-      items.push_back(ui::menuItem("disconnect", "Disconnect",
-                                   act([this, path = item->path] { shares_.disconnect(path); })));
+    if (const auto *volume = item && !many ? volumes_.at(item->path) : nullptr) {
+      auto leaving = volumeMenu(*volume);
+      if (!leaving.empty()) {
+        items.push_back(ui::separator("volume"));
+        std::ranges::move(leaving, std::back_inserter(items));
+      }
     }
     return items;
   }
+
+  // What the context menu of a volume has, in the table as in the sidebar.
+  std::vector<ui::Element> volumeMenu(const files::Sidebar::Volume &volume) {
+    std::vector<ui::Element> items;
+    auto act = [&](void (Files::*leave)(const std::string &)) {
+      return ui::Action{lifetime_.token(), [this, leave, path = volume.path] {
+                          (this->*leave)(path);
+                          host.invalidate();
+                        }};
+    };
+    if (volume.share) {
+      items.push_back(ui::menuItem("disconnect", "Disconnect", act(&Files::disconnect)));
+    }
+    if (volume.ejectable) {
+      items.push_back(ui::menuItem("eject", "Eject", act(&Files::eject)));
+    }
+    return items;
+  }
+  void disconnect(const std::string &path) { shares_.disconnect(path); }
+  void eject(const std::string &path) { volumes_.eject(path); }
 
   // Adds folders after the last favorite, leaving those already kept where they are.
   void keep(std::vector<std::string> folders) {
@@ -649,20 +688,30 @@ private:
     sidebar_.add(folders);
   }
 
-  // The share Disconnect disconnects: the one selected, or the one the folder shown is on.
-  std::optional<std::string> disconnectable() const {
-    if (const auto *item = browser_.selection(); item && shares_.isShare(item->path)) {
-      return item->path;
+  // The volume of a kind that a command is about, a share for Disconnect and one that can be
+  // ejected for Eject: the one selected, or the one the folder shown is on.
+  const files::Sidebar::Volume *onVolume(bool files::Sidebar::Volume::*kind) const {
+    const auto *item = browser_.selection();
+    const auto *chosen = item ? volumes_.at(item->path) : nullptr;
+    if (!chosen || !(chosen->*kind)) {
+      chosen = volumes_.holding(browser_.folder());
     }
-    return shares_.shareOf(browser_.folder());
+    return chosen && chosen->*kind ? chosen : nullptr;
   }
 
-  // Shows a share once Connect to Server connected it, and leaves one disconnected.
+  // Shows a share once Connect to Server connected it, and leaves one disconnected and a disk
+  // ejected.
   void connected(const std::string &target) { visit(target); }
   void disconnected(const std::string &target, const std::string &failure) {
-    if (!failure.empty()) {
+    if (failure.empty()) {
+      left(target);
+    } else {
       browser_.report(failure);
-    } else if (ui::files::within(browser_.folder(), target)) {
+      host.invalidate();
+    }
+  }
+  void left(const std::string &target) {
+    if (ui::files::within(browser_.folder(), target)) {
       browser_.go("/Volumes");
     } else {
       browser_.refresh();
@@ -954,7 +1003,7 @@ private:
   std::unique_ptr<locale::Follower> region_;
   ui::files::Shortcuts shortcuts_;
   ui::files::FolderWatch folders_{executor_};
-  std::unique_ptr<vfs::PathWatch> volumes_;
+  std::unique_ptr<vfs::PathWatch> volumesWatch_;
   // Decodes the pictures the preview window shows, in a helper rather than here.
   ui::files::Previewer previewer_{executor_};
   // The file Open With is choosing an application for, while its dialog is shown.
@@ -993,18 +1042,7 @@ private:
              auto item = std::ranges::find(browser_.shown(), path, &ui::files::Item::path);
              return item != browser_.shown().end() && item->folder;
            },
-       .volumeMenu =
-           [this](const files::Sidebar::Volume &volume) {
-             std::vector<ui::Element> items;
-             if (volume.share) {
-               items.push_back(ui::menuItem("disconnect", "Disconnect",
-                                            {lifetime_.token(), [this, path = volume.path] {
-                                               shares_.disconnect(path);
-                                               host.invalidate();
-                                             }}));
-             }
-             return items;
-           },
+       .volumeMenu = [this](const files::Sidebar::Volume &volume) { return volumeMenu(volume); },
        .resized = [this] { saveSidebar(); }}};
   ui::files::Browser browser_;
   // What is in the Trash, in place of the folder while it is shown; the thread listing and
@@ -1050,11 +1088,17 @@ private:
                                   lifetime_,
                                   [this](window::Status status) { host.setStatus(status); },
                                   [this] { readTrash(); }};
+  files::Volumes volumes_{executor_,
+                          host,
+                          lifetime_,
+                          {.changed = [this] { placeVolumes(); },
+                           .ejected = [this](const std::string &target) { left(target); }}};
   files::Shares shares_{
       executor_,
       host,
       lifetime_,
-      {.changed = [this] { placeVolumes(); },
+      volumes_,
+      {.changed = [this] { host.invalidate(); },
        .connected = [this](const std::string &target) { connected(target); },
        .disconnected = [this](const std::string &target,
                               const std::string &failure) { disconnected(target, failure); }}};

@@ -61,8 +61,21 @@ and the status line says so when it is clicked. The favorites are the setting `a
 ([settings.json](settings.json)), a list of paths that every Files window follows.
 
 The volumes are the namespace's mounts (`Vfs.mounts`) directly under `/Volumes`, learned as the
-window opens and again whenever a name in `/Volumes` changes. **Disconnect** in a share's context
-menu disconnects it ([Shares](#shares)).
+window opens and again whenever a name in `/Volumes` changes ([volumes.h](volumes.h)).
+**Disconnect** in a share's context menu disconnects it ([Shares](#shares)), and **Eject** in a USB
+disk's [ejects it](#ejecting-a-disk).
+
+### Ejecting a disk
+
+**Eject**, in the window's menu and in the context menu of a USB disk's volume in the sidebar or in
+`/Volumes`, writes everything back to the disk and unmounts all of its volumes
+([`Vfs.eject`](../../services/storage.md#ejecting-a-disk)). A notice under the folder says when the
+disk can be removed, and stays until it is closed. The volumes are mounted again when the disk is
+next plugged in. A window showing one of them leaves it for `/Volumes`.
+
+Where a file on the disk is still being written, a question names it first, since ejecting leaves it
+incomplete. When something cannot be written back, the notice says so and the volume stays mounted.
+The disk holding the running system or the user volume has no Eject.
 
 ## The Trash
 
@@ -105,6 +118,7 @@ Super+M, lists in this order and its keys run:
 | Empty Trash… | `empty-trash` | | In the Trash, ask to delete everything in it for good |
 | Connect to Server… | `connect` | Super+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
+| Eject | `eject` | | [Eject](#ejecting-a-disk) the USB disk selected, or the one the folder shown is on |
 | Show Hidden Files | `hidden` | | Checked while on; saves `system.files.showHidden` for every Files window and file dialog |
 
 While the Trash is shown, the commands that act on a folder are disabled or left out, and Back leaves

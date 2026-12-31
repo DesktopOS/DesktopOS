@@ -2242,7 +2242,8 @@ it back, so a disk pulled just after a save can lose the save. `Vfs.eject`
 ([vfs.capnp](vfs/vfs.capnp)) makes a disk ready to be removed: it writes back every volume
 on it, withdraws their mounts, and answers once the device has confirmed it holds
 everything. The volumes are not mounted again until the disk is unplugged and plugged back
-in, since the namespace mounts only volumes that are new to it.
+in, since the namespace mounts only volumes that are new to it. Files does it from its
+[sidebar](../apps/files/README.md#ejecting-a-disk).
 
 What is open on the disk answers `kCanceled` afterward, as when it is pulled, so eject
 first asks each volume's service what is being written (`FileSystem.writing`). If

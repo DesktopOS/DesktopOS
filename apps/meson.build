@@ -1580,6 +1580,7 @@ program_sources += {
     'files/shares.cpp',
     'files/sidebar.cpp',
     'files/trashview.cpp',
+    'files/volumes.cpp',
   ),
 }
 program_libraries += {'Files': ['settings', 'ui', 'window', 'skia', 'drawing', 'locale', 'open']}

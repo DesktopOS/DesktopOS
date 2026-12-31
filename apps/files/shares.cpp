@@ -7,6 +7,7 @@
  *   Desktop Files
  **********************************************************/
 #include "shares.h"
+#include "volumes.h"
 
 #include <algorithm>
 #include <base/channel.h>
@@ -17,10 +18,7 @@
 #include <smbfs.capnp.h>
 #include <smbfs.rpc.h>
 #include <stdio.h>
-#include <ui/files/browser.h>
 #include <ui/host.h>
-#include <vfs.capnp.h>
-#include <vfs.rpc.h>
 
 namespace desktop::files {
 namespace {
@@ -76,8 +74,9 @@ Shares::Dialog::~Dialog() {
 }
 
 Shares::Shares(base::Executor &executor, ui::WindowHost &host, const ui::Lifetime &lifetime,
-               Options options)
-    : executor_(executor), host_(host), lifetime_(lifetime), options_(std::move(options)) {}
+               Volumes &volumes, Options options)
+    : executor_(executor), host_(host), lifetime_(lifetime), volumes_(volumes),
+      options_(std::move(options)) {}
 
 Shares::~Shares() = default;
 
@@ -421,7 +420,7 @@ base::Async<bool> Shares::proceed() {
     co_return true;
   }
   dialog_.reset();
-  (void)co_await listMounts();
+  (void)co_await volumes_.list();
   if (alive(token)) {
     if (options_.connected) {
       options_.connected(target);
@@ -468,57 +467,6 @@ base::Async<bool> Shares::logOn() {
   co_return co_await proceed();
 }
 
-void Shares::refresh() {
-  host_.perform([this] { return listMounts(); });
-}
-
-base::Async<bool> Shares::listMounts() {
-  auto token = lifetime_.token();
-  auto opened = co_await base::openService(executor_, "vfs");
-  if (!alive(token) || !opened.ok()) {
-    co_return false;
-  }
-  base::rpc::Client transport(executor_, opened.handles.service.take(), rpc::Vfs::kInterfaceId);
-  rpc::Vfs::Client vfs(transport);
-  transport.start();
-  auto answered = co_await vfs.mountsRequest().send();
-  transport.stop();
-  if (!alive(token) || !answered.ok()) {
-    co_return false;
-  }
-  std::vector<std::string> volumes, mounted;
-  for (auto mount : answered.results().getMounts()) {
-    std::string target = mount.getTarget().cStr();
-    if (std::string_view(mount.getSource().cStr()).starts_with("smb://")) {
-      mounted.push_back(target);
-    }
-    if (ui::files::parent(target) == "/Volumes") {
-      volumes.push_back(std::move(target));
-    }
-  }
-  if (volumes != volumes_ || mounted != mounted_) {
-    volumes_ = std::move(volumes);
-    mounted_ = std::move(mounted);
-    changed();
-  }
-  co_return true;
-}
-
-std::optional<std::string> Shares::shareOf(std::string_view path) const {
-  for (const auto &target : mounted_) {
-    if (ui::files::within(path, target)) {
-      return target;
-    }
-  }
-  return std::nullopt;
-}
-
-bool Shares::isShare(std::string_view path) const {
-  return std::any_of(mounted_.begin(), mounted_.end(), [&](const std::string &target) {
-    return ui::files::within(path, target) && ui::files::within(target, path);
-  });
-}
-
 void Shares::disconnect(std::string target) {
   host_.perform([this, target = std::move(target)] { return disconnecting(target); });
 }
@@ -545,7 +493,7 @@ base::Async<bool> Shares::disconnecting(std::string target) {
                     : "The share could not be disconnected.";
     }
   }
-  (void)co_await listMounts();
+  (void)co_await volumes_.list();
   if (alive(token) && options_.disconnected) {
     options_.disconnected(target, failure);
   }
