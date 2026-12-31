@@ -174,6 +174,9 @@ struct Pending {
   uint32_t interruptNumber = 0;
   uint32_t interruptFlags = 0;
   bool hasInterrupt = false;
+
+  // The lines after that one, which its driver asks for (DeviceManager.interrupt).
+  std::vector<desktop::DeviceInterrupt> moreInterrupts;
   uint32_t messageRequester = 0xffffffffu;
   uint16_t pciSegment = 0;
   uint8_t pciStartBus = 0;
@@ -323,6 +326,7 @@ public:
   // Set once a bus reports it has published everything; see Bound::enumerated.
   const std::shared_ptr<bool> &enumeratedFlag() const { return enumerated_; }
   desktop::base::rpc::Handled region(RegionContext context) override;
+  desktop::base::rpc::Handled interrupt(InterruptContext context) override;
   desktop::base::rpc::Handled remove(RemoveContext context) override;
 
 private:
@@ -600,6 +604,8 @@ public:
         pending.hasInterrupt = true;
         pending.interruptNumber = device.interrupts[0].number;
         pending.interruptFlags = device.interrupts[0].flags;
+        pending.moreInterrupts.assign(device.interrupts + 1,
+                                      device.interrupts + device.interruptCount);
       }
 
       pending.id = nextDeviceId_++;
@@ -1194,6 +1200,34 @@ public:
       co_return;
     }
 
+    context.reply();
+    co_return;
+  }
+
+  // Claims a line of a device beyond its first for the driver asking. The kernel gives a line to
+  // one object, which goes with the driver's handle.
+  desktop::base::rpc::Handled interruptOf(const Pending &device, uint32_t index,
+                                          desktop::rpc::DeviceManager::InterruptContext context) {
+    if (!index || (index > device.moreInterrupts.size())) {
+      context.fail(desktop::SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    const auto &line = device.moreInterrupts[index - 1];
+    try {
+      context.handles.interrupt =
+          desktop::base::InterruptRef::create(system_, line.number, line.flags);
+    } catch (const desktop::AlreadyExistsException &) {
+      desktop::base::logWarning("%s's interrupt %u is held already.", device.name.c_str(),
+                                line.number);
+      context.fail(desktop::SystemCallError::kExists);
+      co_return;
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("%s's interrupt %u could not be claimed: %s.", device.name.c_str(),
+                              line.number, thrown.what());
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
     context.reply();
     co_return;
   }
@@ -1896,7 +1930,7 @@ private:
   }
 
   // The firmware device's Acpi interface, connected on first use and kept. Null on a machine with
-  // no firmware device, such as every aarch64 board.
+  // no firmware device, such as the virt board.
   desktop::base::Async<desktop::rpc::Acpi::Client *> reachFirmware() {
     if (firmware_) {
       co_return firmware_.get();
@@ -2323,6 +2357,9 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
     published.interruptNumber = number;
     published.interruptFlags = context.params().getInterruptFlags();
   }
+  for (auto line : context.params().getMoreInterrupts()) {
+    published.moreInterrupts.push_back({line.getNumber(), line.getFlags()});
+  }
 
   for (auto range : context.params().getPorts()) {
     published.ports.push_back({range.getBase(), range.getCount()});
@@ -2404,6 +2441,11 @@ desktop::base::rpc::Handled DeviceChannel::region(RegionContext context) {
   // Read before the context is passed on, since argument evaluation order is unspecified.
   auto index = context.params().getIndex();
   return manager_.regionOf(device_, index, std::move(context));
+}
+
+desktop::base::rpc::Handled DeviceChannel::interrupt(InterruptContext context) {
+  auto index = context.params().getIndex();
+  return manager_.interruptOf(device_, index, std::move(context));
 }
 
 desktop::base::rpc::Handled DeviceChannel::remove(RemoveContext context) {

@@ -83,6 +83,13 @@ struct PortRange {
   count @1 :UInt32;
 }
 
+# One interrupt line of a device a bus driver found, with the flags of
+# common-include/desktop/device_table.h.
+struct InterruptLine {
+  number @0 :UInt32;
+  flags @1 :UInt32;
+}
+
 # One device, as reported to programs asking what the machine has.
 #
 # Unlike Device above, which comes with handles (a register pageset, an interrupt, contiguous
@@ -132,6 +139,11 @@ interface DeviceManager {
   # way to ask about another.
   region @1 (index :UInt32) -> (pages :UInt32 $Rpc.handle(pageset), offset :UInt64, size :UInt64);
 
+  # An interrupt line of this channel's device other than its first, which bind carries. Counted from
+  # 1, whether or not bind carried one. A line is one process's: kExists while anything holds it, this
+  # driver included. kOutOfBounds for an index the device lacks.
+  interrupt @4 (index :UInt32) -> (interrupt :UInt32 $Rpc.handle(interrupt));
+
   publish @0 (parent          :UInt32,
               name            :Text,
               identifiers     :List(Text),
@@ -168,7 +180,9 @@ interface DeviceManager {
               # its bus bound. A class the bus's manifest does not present is logged and given no
               # name. The HID transports present `hid` for each function they publish, so programs
               # reach a HID device beside its class driver (drivers/i2c.md#programs).
-              presents        :List(Text))
+              presents        :List(Text),
+              # The device's lines after `interruptNumber`, in the order `interrupt` counts them.
+              moreInterrupts  :List(InterruptLine))
           -> (deviceId :UInt64);
 
   # Called once by a bus that has published everything.

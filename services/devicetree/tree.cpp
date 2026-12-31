@@ -99,6 +99,65 @@ bool taken(const DevicetreeNode &node) {
          node.compatible("apple,pmgr");
 }
 
+// The parts that go to the device they serve rather than being devices themselves: the mailbox of
+// one of Apple's coprocessors, and the filter that says which memory the SSD's may reach. A device
+// has at most one of each.
+struct CompanionKind {
+  const char *property;
+  const char *compatible;
+
+  // The name of the one of its interrupts the device needs, or null for none.
+  const char *interrupt;
+};
+constexpr CompanionKind kCompanions[] = {
+    {"mboxes", "apple,asc-mailbox-v4", "recv-not-empty"},
+    {"apple,sart", "apple,t6000-sart", nullptr},
+};
+
+bool isCompanion(const DevicetreeNode &node) {
+  return std::any_of(std::begin(kCompanions), std::end(kCompanions),
+                     [&](const CompanionKind &kind) { return node.compatible(kind.compatible); });
+}
+
+// Calls `visit` with each companion of a device and its kind.
+template <typename Visit>
+void forEachCompanion(const FdtHeader *fdt, const DevicetreeNode &node, Visit &&visit) {
+  for (const auto &kind : kCompanions) {
+    withPhandle(fdt, node.cell(kind.property, 0), [&](const DevicetreeNode &companion) {
+      if (companion.compatible(kind.compatible)) {
+        visit(kind, companion);
+      }
+    });
+  }
+}
+
+// The place of `name` in a property that lists text, if it is there.
+std::optional<uint32_t> placeOf(const DevicetreeProperty &list, const char *name) {
+  uint32_t place = 0;
+  for (auto entry = list ? list.next(nullptr) : nullptr; entry; entry = list.next(entry)) {
+    if (!std::strcmp(entry, name)) {
+      return place;
+    }
+    ++place;
+  }
+  return std::nullopt;
+}
+
+// The register of a power domain, if the node is one this service drives.
+std::optional<PowerDomain> domainAt(const DevicetreeNode &domain) {
+  uint64_t block = 0;
+  uint64_t blockSize = 0;
+  uint64_t offset = 0;
+  uint64_t size = 0;
+  if (!domain.compatible("apple,pmgr-pwrstate") || !domain.parent() ||
+      !domain.parent()->compatible("apple,pmgr") ||
+      !domain.parent()->registers(0, block, blockSize) || !domain.range(0, offset, size) ||
+      (size != kDomainSize) || (offset % kDomainSize) || (offset >= blockSize)) {
+    return std::nullopt;
+  }
+  return PowerDomain{block + offset, domain.property("label").text()};
+}
+
 // Calls `visit` with each device a processor reaches the registers of.
 template <typename Visit> void forEachDevice(const FdtHeader *fdt, Visit &&visit) {
   forEachNode(fdt, [&](const DevicetreeNode &node) {
@@ -113,36 +172,72 @@ template <typename Visit> void forEachDevice(const FdtHeader *fdt, Visit &&visit
 }
 } // namespace
 
-std::vector<Description> Tree::devices() const {
-  std::vector<Description> found;
+Description Tree::describe(const DevicetreeNode &node) const {
+  Description device;
+  device.path = pathOf(node);
+  device.identifiers = identifiersOf(node);
+  uint64_t address = 0;
+  uint64_t size = 0;
+  for (uint32_t i = 0; node.registers(i, address, size); ++i) {
+    device.registers.push_back({address, size, address});
+  }
+
+  // A PCI host bridge's ranges are both its resource apertures and its address translation.
+  if (node.compatible("pci-host-ecam-generic")) {
+    forEachPciWindow(node, [&](uint64_t start, uint64_t length, uint64_t bus) {
+      device.registers.push_back({start, length, bus});
+    });
+  }
+
   DevicetreeInterrupts interrupts(fdt_);
-  forEachDevice(fdt_, [&](const DevicetreeNode &node) {
-    if (taken(node) || withheld(fdt_, node)) {
+  interrupts.forEach(node, [&](uint32_t, const DevicetreeInterrupt &interrupt) {
+    if (device.interrupt) {
+      device.moreInterrupts.push_back(interrupt);
+    } else {
+      device.interrupt = interrupt;
+    }
+  });
+
+  forEachCompanion(fdt_, node, [&](const CompanionKind &kind, const DevicetreeNode &companion) {
+    if (!companion.registers(0, address, size)) {
       return;
     }
+    Companion each{kind.property, static_cast<uint32_t>(device.registers.size()), std::nullopt};
+    device.registers.push_back({address, size, address});
 
-    Description device;
-    device.path = pathOf(node);
-    device.identifiers = identifiersOf(node);
-    uint64_t address = 0;
-    uint64_t size = 0;
-    for (uint32_t i = 0; node.registers(i, address, size); ++i) {
-      device.registers.push_back({address, size, address});
-    }
-
-    // A PCI host bridge's ranges are both its resource apertures and its address translation.
-    if (node.compatible("pci-host-ecam-generic")) {
-      forEachPciWindow(node, [&](uint64_t start, uint64_t length, uint64_t bus) {
-        device.registers.push_back({start, length, bus});
+    auto wanted = kind.interrupt ? placeOf(companion.property("interrupt-names"), kind.interrupt)
+                                 : std::nullopt;
+    if (wanted) {
+      interrupts.forEach(companion, [&](uint32_t place, const DevicetreeInterrupt &interrupt) {
+        if (place == *wanted) {
+          device.moreInterrupts.push_back(interrupt);
+          each.interrupt = static_cast<uint32_t>(device.moreInterrupts.size());
+        }
       });
     }
+    device.companions.push_back(std::move(each));
+  });
+  return device;
+}
 
-    interrupts.forEach(node, [&](uint32_t, const DevicetreeInterrupt &interrupt) {
-      if (!device.interrupt) {
-        device.interrupt = interrupt;
+std::vector<Description> Tree::devices() const {
+  std::vector<Description> found;
+  forEachDevice(fdt_, [&](const DevicetreeNode &node) {
+    if (!taken(node) && !isCompanion(node) && !withheld(fdt_, node)) {
+      found.push_back(describe(node));
+    }
+  });
+  return found;
+}
+
+std::optional<Companion> Tree::companion(const std::string &path, const char *property) const {
+  std::optional<Companion> found;
+  withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    for (auto &companion : describe(node).companions) {
+      if (companion.property == property) {
+        found = std::move(companion);
       }
-    });
-    found.push_back(std::move(device));
+    }
   });
   return found;
 }
@@ -195,20 +290,11 @@ std::optional<std::vector<PowerDomain>> Tree::powerDomains(const std::string &pa
                        pending.push_back(phandle);
                        withPhandle(fdt_, phandle, [&](const DevicetreeNode &domain) {
                          self(self, domain);
-
-                         uint64_t block = 0;
-                         uint64_t blockSize = 0;
-                         uint64_t offset = 0;
-                         uint64_t size = 0;
-                         if (!domain.compatible("apple,pmgr-pwrstate") || !domain.parent() ||
-                             !domain.parent()->compatible("apple,pmgr") ||
-                             !domain.parent()->registers(0, block, blockSize) ||
-                             !domain.range(0, offset, size) || (size != kDomainSize) ||
-                             (offset % kDomainSize) || (offset >= blockSize)) {
+                         if (auto found = domainAt(domain)) {
+                           domains.push_back(std::move(*found));
+                         } else {
                            usable = false;
-                           return;
                          }
-                         domains.push_back({block + offset, domain.property("label").text()});
                        });
                        pending.pop_back();
                        done.push_back(phandle);
@@ -218,10 +304,39 @@ std::optional<std::vector<PowerDomain>> Tree::powerDomains(const std::string &pa
     }
   };
 
-  if (!withPath(fdt_, path, [&](const DevicetreeNode &node) { visit(visit, node); }) || !usable) {
+  auto found = withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    visit(visit, node);
+    forEachCompanion(fdt_, node, [&](const CompanionKind &, const DevicetreeNode &companion) {
+      visit(visit, companion);
+    });
+  });
+  if (!found || !usable) {
     return std::nullopt;
   }
   return domains;
+}
+
+std::optional<std::vector<PowerDomain>> Tree::resets(const std::string &path) const {
+  std::vector<PowerDomain> domains;
+  auto usable = false;
+  withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    auto list = node.property("resets");
+    uint32_t read = 0;
+    usable = list.cells() != 0;
+    forEachReference(fdt_, list, "#reset-cells",
+                     [&](uint32_t, uint32_t phandle, uint32_t at, uint32_t cells) {
+                       read = at + cells;
+                       withPhandle(fdt_, phandle, [&](const DevicetreeNode &domain) {
+                         if (auto found = domainAt(domain)) {
+                           domains.push_back(std::move(*found));
+                         } else {
+                           usable = false;
+                         }
+                       });
+                     });
+    usable = usable && (read == list.cells());
+  });
+  return usable ? std::optional(std::move(domains)) : std::nullopt;
 }
 
 std::optional<Pin> Tree::pin(const std::string &path, const char *property, uint32_t index) const {

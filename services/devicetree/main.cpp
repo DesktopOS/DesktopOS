@@ -51,6 +51,12 @@ constexpr uint32_t kLostPower = 1u << 8;
 constexpr uint32_t kAutomatic = 1u << 28;
 constexpr uint32_t kOn = 0xf;
 
+// Two more of its bits reset the device: one keeps others from reaching it and the other is the
+// reset, held this long, in nanoseconds.
+constexpr uint32_t kDisabled = 1u << 10;
+constexpr uint32_t kReset = 1u << 31;
+constexpr uint64_t kResetHold = 10 * 1000;
+
 // How long a domain is given to come on, in nanoseconds. It takes a few microseconds.
 constexpr uint64_t kPowerPatience = 1000 * 1000;
 
@@ -84,6 +90,32 @@ public:
         }
       }
       base::logInfo("Turned on power domain %s.", domain.label.c_str());
+    }
+    return SystemCallError::kSuccess;
+  }
+
+  // Resets what is behind each domain. All have to be on, since a device without power would only
+  // be reset by what turns it on.
+  SystemCallError reset(const std::vector<PowerDomain> &domains) {
+    for (const auto &domain : domains) {
+      auto state = registerAt(domain.address);
+      if (!state) {
+        return SystemCallError::kAccessDenied;
+      }
+      if (((*state & kActualMask) >> kActualShift) != kOn) {
+        base::logError("Power domain %s is not on to be reset: %08x.", domain.label.c_str(),
+                       *state);
+        return SystemCallError::kInvalid;
+      }
+
+      auto kept = *state & ~(kLostClock | kLostPower | kDisabled | kReset);
+      *state = kept | kDisabled;
+      *state = kept | kDisabled | kReset;
+      for (auto held = now() + kResetHold; now() < held;) {
+      }
+      *state = kept | kDisabled;
+      *state = kept;
+      base::logDebug("Reset power domain %s.", domain.label.c_str());
     }
     return SystemCallError::kSuccess;
   }
@@ -132,6 +164,8 @@ public:
   base::rpc::Handled pin(PinContext context) override;
   base::rpc::Handled interrupt(InterruptContext context) override;
   base::rpc::Handled clock(ClockContext context) override;
+  base::rpc::Handled companion(CompanionContext context) override;
+  base::rpc::Handled reset(ResetContext context) override;
   base::rpc::Handled children(ChildrenContext context) override;
   base::rpc::Handled child(ChildContext context) override;
 
@@ -258,6 +292,30 @@ base::rpc::Handled NodeService::clock(ClockContext context) {
   co_return;
 }
 
+base::rpc::Handled NodeService::companion(CompanionContext context) {
+  auto found = nodes_.tree().companion(path_, context.params().getProperty().cStr());
+  if (!found) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+  context.results().setRegion(found->registers);
+  context.results().setHasInterrupt(found->interrupt.has_value());
+  context.results().setInterrupt(found->interrupt.value_or(0));
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NodeService::reset(ResetContext context) {
+  auto domains = nodes_.tree().resets(path_);
+  auto status = domains ? nodes_.power().reset(*domains) : SystemCallError::kNotFound;
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
+
 base::rpc::Handled NodeService::children(ChildrenContext context) {
   auto found = nodes_.tree().children(path_);
   auto children = context.results().initChildren(static_cast<unsigned>(found.size()));
@@ -378,10 +436,18 @@ private:
         registers[i].setBusAddress(device.registers[i].busAddress);
       }
 
+      auto flagsOf = [](const DevicetreeInterrupt &interrupt) {
+        return (interrupt.level ? kInterruptLevel : 0) |
+               (interrupt.activeLow ? kInterruptActiveLow : 0);
+      };
       if (device.interrupt) {
         request.setInterruptNumber(device.interrupt->line);
-        request.setInterruptFlags((device.interrupt->level ? kInterruptLevel : 0) |
-                                  (device.interrupt->activeLow ? kInterruptActiveLow : 0));
+        request.setInterruptFlags(flagsOf(*device.interrupt));
+      }
+      auto more = request.initMoreInterrupts(static_cast<unsigned>(device.moreInterrupts.size()));
+      for (unsigned i = 0; i < more.size(); ++i) {
+        more[i].setNumber(device.moreInterrupts[i].line);
+        more[i].setFlags(flagsOf(device.moreInterrupts[i]));
       }
       request.setMessageRequester(kNoRequester);
       request.handles.transport = nodes_->open(device.path);

@@ -25,11 +25,26 @@ struct Window {
   uint64_t busAddress = 0;
 };
 
+// A part of the machine that serves one device alone and is described by a node of its own, such as
+// the mailbox a coprocessor is spoken to through: where its registers and its interrupt are among
+// that device's.
+struct Companion {
+  // The device's property that names it.
+  std::string property;
+  uint32_t registers = 0;
+  std::optional<uint32_t> interrupt;
+};
+
+// A device, whose registers and interrupts are its own first and then those of its companions.
+// `interrupt` is the first of its own, which its driver is bound with, and `moreInterrupts` those
+// the driver asks for, counted from 1.
 struct Description {
   std::string path;
   std::vector<std::string> identifiers;
   std::vector<Window> registers;
   std::optional<DevicetreeInterrupt> interrupt;
+  std::vector<DevicetreeInterrupt> moreInterrupts;
+  std::vector<Companion> companions;
 };
 
 struct Pin {
@@ -58,8 +73,12 @@ public:
   explicit Tree(const FdtHeader *fdt) : fdt_(fdt) {}
 
   // Every device whose registers a processor reaches, in the tree's order. Left out are those the
-  // kernel or the service has itself, and those nothing may drive.
+  // kernel or the service has itself, those that are another's companions, and those nothing may
+  // drive.
   std::vector<Description> devices() const;
+
+  // The companion of the device at `path` that its property `property` names.
+  std::optional<Companion> companion(const std::string &path, const char *property) const;
 
   // The paths of the devices nothing may drive that the tree has, for the log.
   std::vector<std::string> withheldDevices() const;
@@ -67,9 +86,13 @@ public:
   // A property's bytes, or nothing if the node does not have it.
   std::optional<std::vector<uint8_t>> property(const std::string &path, const char *name) const;
 
-  // The power domains a node needs, in the order to turn them on: each after the ones it depends
-  // on. Nothing if one is of a kind the service does not drive.
+  // The power domains a node and its companions need, in the order to turn them on: each after the
+  // ones it depends on. Nothing if one is of a kind the service does not drive.
   std::optional<std::vector<PowerDomain>> powerDomains(const std::string &path) const;
+
+  // The power domains whose registers reset a node (`resets`). Nothing if it names none, or one of
+  // a kind the service does not drive.
+  std::optional<std::vector<PowerDomain>> resets(const std::string &path) const;
 
   // Entry `index` of a property listing pins as a controller and a specifier of two cells.
   std::optional<Pin> pin(const std::string &path, const char *property, uint32_t index) const;
@@ -84,6 +107,8 @@ public:
   std::vector<Child> children(const std::string &path) const;
 
 private:
+  Description describe(const DevicetreeNode &node) const;
+
   const FdtHeader *fdt_;
 };
 } // namespace desktop::devicetree

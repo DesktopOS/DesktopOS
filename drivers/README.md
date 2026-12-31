@@ -557,6 +557,9 @@ every GPIO community of the XPS 13's processor raises line 14, and
 another driver holds is not shared: the device is offered with neither, a warning names the
 line, and its driver polls or declines.
 
+A device can have several lines. `bind` carries the first, and its driver asks for the others by
+their place (`DeviceManager.interrupt`, [device.capnp](../services/devicemanager/device.capnp)).
+
 ### Acknowledging
 
 `interruptAck` discards every arrival counted so far, including any for work the

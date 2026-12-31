@@ -60,6 +60,17 @@ interface DevicetreeNode {
   # not fixed.
   clock @5 (index :UInt32) -> (hertz :UInt32);
 
+  # A part of the machine that serves this device alone and has a node of its own, by the property
+  # that names it: the mailbox of its coprocessor (`mboxes`), or the filter that says which memory
+  # the coprocessor may reach (`apple,sart`). Its registers are window `region` of this device's
+  # and its interrupt, if it has one a driver needs, is number `interrupt`, both to ask the device
+  # manager for (DeviceManager.region and interrupt). kNotFound if there is none.
+  companion @8 (property :Text) -> (region :UInt32, hasInterrupt :Bool, interrupt :UInt32);
+
+  # Resets the device, which has to be powered: everything in its registers is lost, and a
+  # coprocessor in it stops. kNotFound for a node that names nothing to reset it with.
+  reset @9 () -> ();
+
   # The devices under this one, and the node of one of them, for the driver to pass on to its own.
   children @6 () -> (children :List(DevicetreeChild));
   child @7 (name :Text) -> (node :UInt32 $Rpc.handle(channel));

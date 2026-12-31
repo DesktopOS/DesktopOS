@@ -28,13 +28,29 @@ void check(const char *what, bool passed) {
   }
 }
 
-enum : uint32_t { kAic = 1, kNub, kPins, kKeyPins, kFabric, kBus, kSpi, kLoop, kClock, kDart };
+enum : uint32_t {
+  kAic = 1,
+  kNub,
+  kPins,
+  kKeyPins,
+  kFabric,
+  kBus,
+  kSpi,
+  kLoop,
+  kClock,
+  kDart,
+  kDisk,
+  kMailbox,
+  kFilter,
+  kPowerMailbox
+};
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
             const std::vector<uint32_t> &needs) {
   tree.begin(name).text("compatible",
                         std::string("apple,t6000-pmgr-pwrstate\0apple,pmgr-pwrstate", 45));
   tree.cells("reg", {offset, 4}).cells("#power-domain-cells", {0}).cells("phandle", {phandle});
+  tree.cells("#reset-cells", {0});
   tree.text("label", name);
   if (!needs.empty()) {
     tree.cells("power-domains", needs);
@@ -63,6 +79,7 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   domain(tree, "bus", kBus, 0x1e8, {kFabric});
   domain(tree, "fabric", kFabric, 0x148, {});
   domain(tree, "loop", kLoop, 0x300, {kLoop});
+  domain(tree, "disk", kDisk, 0x3b8, {});
   tree.end();
 
   for (auto [name, phandle] :
@@ -97,6 +114,27 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.begin("dart@1").text("compatible", "apple,t6000-dart").cells("#iommu-cells", {1});
   tree.cells("reg", {0, 0x1000, 0, 0x4000}).cells("phandle", {kDart}).end();
 
+  tree.begin("mbox@38f408000");
+  tree.text("compatible", std::string("apple,t6000-asc-mailbox\0apple,asc-mailbox-v4", 44));
+  tree.cells("reg", {3, 0x8f408000, 0, 0x4000}).cells("phandle", {kMailbox});
+  tree.cells("interrupts", {0, 0, 1069, 4, 0, 0, 1070, 4, 0, 0, 1071, 4, 0, 0, 1072, 4});
+  tree.text("interrupt-names",
+            std::string("send-empty\0send-not-empty\0recv-empty\0recv-not-empty", 51));
+  tree.cells("#mbox-cells", {0}).cells("power-domains", {kFabric}).end();
+  tree.begin("sart@393c50000").text("compatible", "apple,t6000-sart");
+  tree.cells("reg", {3, 0x93c50000, 0, 0x10000}).cells("phandle", {kFilter}).end();
+  tree.begin("nvme@393cc0000").text("compatible", "apple,nvme-ans2");
+  tree.cells("reg", {3, 0x93cc0000, 0, 0x40000, 3, 0x8f400000, 0, 0x4000});
+  tree.cells("interrupts", {0, 0, 1613, 4}).cells("mboxes", {kMailbox});
+  tree.cells("apple,sart", {kFilter}).cells("power-domains", {kDisk}).cells("resets", {kDisk});
+  tree.end();
+
+  tree.begin("mbox@290408000").text("compatible", "apple,asc-mailbox-v4");
+  tree.cells("reg", {2, 0x90408000, 0, 0x4000}).cells("phandle", {kPowerMailbox});
+  tree.cells("interrupts", {0, 0, 754, 4}).text("interrupt-names", "recv-not-empty").end();
+  tree.begin("smc@290400000").text("compatible", "apple,smc");
+  tree.cells("reg", {2, 0x90400000, 0, 0x4000}).cells("mboxes", {kPowerMailbox}).end();
+
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
   tree.begin("dangling@3").text("compatible", "test,dangling").cells("reg", {0, 0x3000, 0, 4});
@@ -119,7 +157,8 @@ void devices(const Tree &tree) {
     if (device.path == "/soc/spi@39b10c000") {
       check("a device's identifiers, in order",
             device.identifiers == std::vector<std::string>{"dt:apple,t6000-spi", "dt:apple,spi"});
-      check("its interrupt", device.interrupt && (device.interrupt->line == 32 + 1109));
+      check("its interrupt", device.interrupt && (device.interrupt->line == 32 + 1109) &&
+                                 device.moreInterrupts.empty());
       check("its registers",
             (device.registers.size() == 1) && (device.registers[0].address == 0x39b10c000));
     }
@@ -138,10 +177,55 @@ void devices(const Tree &tree) {
   check("nor what has no registers", !has("/clock-ref"));
   check("nor what the kernel or the service has",
         !has("/chosen/framebuffer@0") && !has("/soc/dart@1") && !has("/soc/power@28e580000"));
+  check("nor what only serves another device",
+        !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000"));
   check("the flash chip's controller is no device", !has("/soc/spi@39b104000"));
   check("nor the power chips' bus or the Secure Enclave",
         !has("/soc/spmi@2920a1300") && !has("/soc/sep@25e400000"));
   check("and the log says so", tree.withheldDevices().size() == 3);
+}
+
+void companions(const Tree &tree) {
+  std::string disk = "/soc/nvme@393cc0000";
+  for (const auto &device : tree.devices()) {
+    if (device.path == disk) {
+      check("a device's registers, then its companions'",
+            (device.registers.size() == 4) && (device.registers[1].address == 0x38f400000) &&
+                (device.registers[2].address == 0x38f408000) &&
+                (device.registers[3].address == 0x393c50000));
+      check("and its interrupts, with the one of its mailbox's that is needed",
+            device.interrupt && (device.interrupt->line == 32 + 1613) &&
+                (device.moreInterrupts.size() == 1) &&
+                (device.moreInterrupts[0].line == 32 + 1072));
+    }
+  }
+  std::string power = "/soc/smc@290400000";
+  for (const auto &device : tree.devices()) {
+    if (device.path == power) {
+      check("a mailbox's interrupt is not its device's own",
+            !device.interrupt && (device.moreInterrupts.size() == 1) &&
+                (device.moreInterrupts[0].line == 32 + 754));
+    }
+  }
+  auto powerMailbox = tree.companion(power, "mboxes");
+  check("and is the first to ask for", powerMailbox && (powerMailbox->interrupt == 1));
+
+  auto mailbox = tree.companion(disk, "mboxes");
+  check("where its mailbox is among them",
+        mailbox && (mailbox->registers == 2) && (mailbox->interrupt == 1));
+  auto filter = tree.companion(disk, "apple,sart");
+  check("and its filter, which has no interrupt",
+        filter && (filter->registers == 3) && !filter->interrupt);
+  check("a device with no mailbox", !tree.companion("/soc/spi@39b10c000", "mboxes"));
+  check("a property that names something else", !tree.companion(disk, "power-domains"));
+
+  auto domains = tree.powerDomains(disk);
+  check("a device's domains and its companions'", domains && (domains->size() == 2) &&
+                                                      ((*domains)[0].label == "disk") &&
+                                                      ((*domains)[1].label == "fabric"));
+  auto resets = tree.resets(disk);
+  check("what resets it", resets && (resets->size() == 1) && ((*resets)[0].address == 0x28e5803b8));
+  check("a device nothing resets", !tree.resets("/soc/spi@39b10c000"));
 }
 
 void power(const Tree &tree) {
@@ -192,6 +276,7 @@ int main() {
   desktop::DevicetreeBuilder builder;
   Tree tree(build(builder));
   devices(tree);
+  companions(tree);
   power(tree);
   wiring(tree);
   if (!failures) {

@@ -32,7 +32,10 @@ the system volume is on is behind a device it publishes. It publishes every enab
 - its path as its name (`/soc/spi@39b10c000`), which the log and other nodes' references use;
 - each `compatible` string as an identifier with the prefix `dt:`, in the node's order;
 - its register windows, or a PCI host's configuration space and memory windows;
-- its first interrupt, if that goes to the interrupt controller rather than to a pin.
+- its interrupts, if they go to the interrupt controller rather than to a pin.
+
+A device's driver is bound with the first of its windows and of its own interrupts, and asks the
+Device Manager for the others (`DeviceManager.region` and `interrupt`).
 
 A device on a bus of its own kind, such as SPI, has only an address on that bus. Its parent's
 `children` returns it, for the parent's driver to publish.
@@ -53,13 +56,27 @@ refers to it. It gets the frequency, or the path of the pin's controller, whose 
 by that path among the `gpio` class's devices ([gpio.h](../../drivers/gpio.h)). A bus's driver
 passes a child's node on to that child's driver.
 
+### Companions
+
+Some parts of an Apple processor have a node of their own and serve one device alone. The service
+publishes no device for them. It adds their registers, and the interrupt a driver needs, to the
+device that names them, and `companion` says which window and which interrupt they became:
+
+| Property | Compatible | What it is |
+| --- | --- | --- |
+| `mboxes` | `apple,asc-mailbox-v4` | the mailbox of the device's coprocessor, with its `recv-not-empty` interrupt |
+| `apple,sart` | `apple,t6000-sart` | the filter that says which memory the SSD's coprocessor may reach |
+
 ### Power domains
 
 On Apple's processors every device is in a power domain, a register of the power manager, and most
 domains need others. A processor that reads the registers of a device without power stops, so a
-driver calls `powerOn` before it touches its device. The service turns on the domains the node
-names, those each needs before it, and replies once all are on. It writes nothing to a domain that
-is already on.
+driver calls `powerOn` before it touches its device. The service turns on the domains the node and
+its companions name, those each needs before it, and replies once all are on. It writes nothing to a
+domain that is already on.
 
 Nothing turns a domain off. The boot loader leaves on those it used, and a domain may have users no
 driver here knows of.
+
+The same registers reset a device. `reset` resets what is behind the domains a node's `resets` names,
+which have to be on, and leaves them on.
