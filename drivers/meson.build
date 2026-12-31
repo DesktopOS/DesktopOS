@@ -16,7 +16,7 @@ program_sources += {
   # drivers/block.capnp. AtaDisk lends what Ahci allocates, so only the controller maps them.
   'Ahci': files('ahci/ahci.cpp', 'block/buffers.cpp'),
   'AtaDisk': files('ahci/atadisk.cpp'),
-  'Nvme': files('nvme/nvme.cpp', 'block/buffers.cpp'),
+  'Nvme': files('nvme/nvme.cpp', 'nvme/controller.cpp', 'block/buffers.cpp'),
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp', 'xhci/configuration.cpp'),
   'UsbStorage': files('usbstorage/usbstorage.cpp', 'block/buffers.cpp'),

@@ -7,6 +7,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <atomic>
 #include <base/error.h>
 #include <base/object.h>
 #include <base/pageset.h>
@@ -15,6 +16,18 @@
 #include <stdint.h>
 
 namespace desktop::base {
+
+// Orders what this processor reads and writes before it with what it does after, as a device that
+// shares its memory sees them: a command is written before the register that hands it over, and an
+// answer is read after what says it is there. A fence between threads may reach only the
+// processors.
+inline void deviceFence() {
+#if defined(__aarch64__)
+  asm volatile("dmb osh" ::: "memory");
+#else
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+#endif
+}
 
 class DeviceRef;
 

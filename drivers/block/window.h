@@ -27,6 +27,13 @@ public:
   // The whole device.
   Window() = default;
 
+  // The whole of a device nothing may be written to.
+  static Window readOnlyDevice() {
+    Window whole;
+    whole.readOnly_ = true;
+    return whole;
+  }
+
   // `count` blocks from `first` of the device, read-only if `readOnly`.
   Window(uint64_t first, uint64_t count, bool readOnly)
       : first_(first), count_(count), readOnly_(readOnly),
