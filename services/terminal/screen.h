@@ -22,6 +22,11 @@ namespace desktop::terminal {
 // A mode's bit in a set of them.
 constexpr uint32_t bitOf(Mode mode) { return 1u << static_cast<unsigned>(mode); }
 
+// How light a color is, from 0 to 255.
+constexpr uint32_t luminance(uint32_t color) {
+  return (((color >> 16) & 0xff) * 299 + ((color >> 8) & 0xff) * 587 + (color & 0xff) * 114) / 1000;
+}
+
 // The time presses, output and commands are timed by.
 uint64_t monotonicMicroseconds();
 
@@ -49,10 +54,7 @@ public:
     static Scheme from(const settings::Value &entry);
 
     // Whether the background is nearer black than white.
-    bool isDark() const {
-      return (((background >> 16) & 0xff) * 299 + ((background >> 8) & 0xff) * 587 +
-              (background & 0xff) * 114) < (128 * 1000);
-    }
+    bool isDark() const { return luminance(background) < 128; }
 
     bool operator==(const Scheme &) const = default;
   };
@@ -186,7 +188,8 @@ public:
 
   // The program's working directory, as it last told it with OSC 7, or empty.
   const std::string &directory() const { return directory_; }
-  void commandMark(CommandMark mark, std::optional<int> status) override;
+  void commandMark(CommandMark mark, std::optional<int> status,
+                   std::optional<uint64_t> milliseconds) override;
 
   // The scrollback and the screen as a program would write them again, in a window of any width:
   // the text with its colors, links and the shell's marks, but not the prompt a shell waits at. Of
@@ -250,6 +253,22 @@ public:
 
   // Forgets which prompt was moved to, as returning to live output does.
   void clearJump();
+
+  // Takes the finished command whose mark was pressed, by a number no other has, and where the mark
+  // is, in logical units. See services/terminal.md#shell-integration.
+  struct AskedMark {
+    uint64_t command = 0;
+    window::Rectangle area;
+  };
+  std::optional<AskedMark> takeAskedMark() { return std::exchange(askedMark_, std::nullopt); }
+
+  // What was typed for a command, and what it wrote, or empty once it is no longer kept.
+  std::string typedFor(uint64_t command) const;
+  std::string outputOf(uint64_t command) const;
+
+  // Takes how many characters on, or back where negative, a click asked for the cursor to be moved
+  // at the prompt the shell waits at, or zero. See services/terminal.md#shell-integration.
+  int64_t takeCursorMove() { return std::exchange(cursorMove_, 0); }
 
   // Finds every occurrence of `text` in the scrollback and the screen, ignoring case unless it
   // holds a capital, and moves to the nearest at or above the bottom of the view. Empty ends the
@@ -399,13 +418,18 @@ private:
   // where its prompt began and `input` where what was typed began; `output` is where its output
   // began once it ran; and `end` and `status` are where it finished and what it exited with, once
   // it did. A command begins with a prompt, so `prompt` is always there; the prompt it runs from is
-  // the last. Sorted by place, as a screen only writes marks where the cursor is.
+  // the last. Sorted by place, as a screen only writes marks where the cursor is. `serial` tells it
+  // from every other, `began` is when it ran, in monotonic microseconds, and `milliseconds` how
+  // long it took.
   struct Command {
     Point prompt;
     Point input;
     std::optional<Point> output;
     std::optional<Point> end;
     std::optional<int> status;
+    uint64_t serial = 0;
+    uint64_t began = 0;
+    uint64_t milliseconds = 0;
   };
 
   // A table a command described and the lines it is drawn over, which are blank: `lines` of them
@@ -433,12 +457,17 @@ private:
     bool operator==(const PaintedTable &) const = default;
   };
 
-  // What a row shows of a finished command's exit status in the blanks at its right: where it
-  // starts, the text, and its ink.
+  // What a row shows of a finished command in the blanks at its right, its mark: where it starts,
+  // the text, of which the first `quiet` characters are how long it took and the rest its exit
+  // status, which is in `ink`, and whether the pointer is over it. `command` is the command's
+  // serial.
   struct Badge {
     uint32_t first = 0;
     std::u32string text;
+    size_t quiet = 0;
     uint32_t ink = 0;
+    bool pointed = false;
+    uint64_t command = 0;
   };
 
   // What a press selects, and a drag from it extends by: characters, words or whole lines.
@@ -508,11 +537,36 @@ private:
   // A viewport cell as it is shown: viewCellAt, or a character of `badge` over a blank.
   Cell shownCell(uint32_t column, uint32_t row, const std::optional<Badge> &badge) const;
 
-  // The last command begun at or before a line, or null.
+  // The last command begun at or before a line, or null, and the one with a serial.
   const Command *commandAtOrBefore(uint64_t line) const;
+  const Command *commandNamed(uint64_t serial) const;
 
-  // The exit status a viewport row shows, if any fits in its blanks.
+  // The last row of what was typed for a command that ran: the one above where its output began,
+  // past any wrapping.
+  static uint64_t lastTyped(const Command &command);
+
+  // What was typed for a command, and where its output is, if it has written any.
+  std::string typedFor(const Command &command) const;
+  std::optional<std::pair<Point, Point>> outputOf(const Command &command) const;
+
+  // What the mark of a finished command says, and what a viewport row shows of it, if it fits in
+  // the row's blanks.
+  static Badge badgeOf(const Command &command);
   std::optional<Badge> badgeFor(uint32_t row) const;
+
+  // The mark under a pointer position, if any.
+  std::optional<Badge> badgeUnder(float x, float y) const;
+
+  // The command that wrote what is at the top of the view, when what was typed for it is above:
+  // the one pinned there. Null in the live view.
+  const Command *pinnedCommand() const;
+
+  // Shows the pinned command over the first row, or nothing, when what it shows has changed.
+  void showPinned();
+  bool overPinned(float x, float y) const;
+
+  // Notes where a click asks for the cursor at the prompt, as takeCursorMove gives it.
+  void moveCursorTo(Point target);
 
   // The link cell under a pointer position, zero for none.
   uint16_t linkUnder(float x, float y) const;
@@ -522,6 +576,10 @@ private:
 
   // Shows the URI of the link under the pointer over the corner of the text, or nothing.
   void showLinkTarget();
+
+  // Text cut to `available` columns, the last an ellipsis where it did not fit, and the columns it
+  // takes.
+  static std::pair<std::string, uint32_t> fitted(std::string_view text, uint32_t available);
 
   // A length in pixels as logical units.
   float unitsOf(uint32_t pixels) const;
@@ -567,7 +625,7 @@ private:
   void dropCommands(Point from, Point to);
   void expireCommands();
 
-  // Brings a line into view if it is not in view.
+  // Brings a line into view if it is not in view, clear of a command pinned over it.
   void reveal(uint64_t line);
   void remember(uint32_t row);
   void repaint();
@@ -895,6 +953,25 @@ private:
   // Marked commands, oldest first, and the line of the prompt last moved to.
   std::deque<Command> commands_;
   std::optional<uint64_t> jumped_;
+
+  // The serial the next command gets, the one whose mark the pointer is over, or zero, and the one
+  // whose mark was pressed.
+  uint64_t nextCommand_ = 1;
+  uint64_t pointedMark_ = 0;
+  std::optional<AskedMark> askedMark_;
+  int64_t cursorMove_ = 0;
+
+  // The pinned command's pixels, and what they show: which one, whether it has finished, and
+  // whether the pointer is over it.
+  struct Pinned {
+    uint64_t command = 0;
+    bool finished = false;
+    bool pointed = false;
+
+    bool operator==(const Pinned &) const = default;
+  };
+  Overlay pinnedRow_;
+  Pinned pinned_;
 
   // Tables, by their first lines, none over another; the pieces of those still arriving; what they
   // are drawn with, opened for the first; the one the pointer is over and the one a press holds;

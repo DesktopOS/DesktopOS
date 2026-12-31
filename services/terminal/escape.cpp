@@ -9,6 +9,7 @@
 #include "escape.h"
 #include "reports.h"
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <iterator>
 #include <text/utf8.h>
@@ -607,17 +608,28 @@ void Escape::dispatchString(std::string_view terminator) {
     }
     switch (string_[4]) {
     case 'A':
-      surface_.commandMark(CommandMark::kPrompt, std::nullopt);
+      surface_.commandMark(CommandMark::kPrompt, std::nullopt, std::nullopt);
       break;
     case 'B':
-      surface_.commandMark(CommandMark::kInput, std::nullopt);
+      surface_.commandMark(CommandMark::kInput, std::nullopt, std::nullopt);
       break;
     case 'C':
-      surface_.commandMark(CommandMark::kOutput, std::nullopt);
+      surface_.commandMark(CommandMark::kOutput, std::nullopt, std::nullopt);
       break;
-    case 'D':
-      surface_.commandMark(CommandMark::kFinished, status);
+    case 'D': {
+      // How long it took, which only what the Terminal keeps of its text says.
+      std::optional<uint64_t> milliseconds;
+      constexpr std::string_view kTook = ";duration=";
+      if (auto at = string_.find(kTook); at != std::string::npos) {
+        uint64_t value = 0;
+        auto from = string_.data() + at + kTook.size(), to = string_.data() + string_.size();
+        if (std::from_chars(from, to, value).ec == std::errc()) {
+          milliseconds = value;
+        }
+      }
+      surface_.commandMark(CommandMark::kFinished, status, milliseconds);
       break;
+    }
     default:
       break;
     }

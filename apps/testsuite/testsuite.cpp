@@ -14517,7 +14517,8 @@ public:
   void answerScheme() override { reports.emplace_back("scheme"); }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
   void setDirectory(std::string_view path) override { directories.emplace_back(path); }
-  void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status) override {
+  void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status,
+                   std::optional<uint64_t>) override {
     marks.emplace_back(mark, status);
   }
   void setLink(std::string_view uri) override { links.emplace_back(uri); }

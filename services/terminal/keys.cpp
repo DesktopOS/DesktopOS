@@ -316,11 +316,11 @@ std::string Keys::encoded(::Key key, ::KeyAction action, std::string_view text) 
   return bytes + final;
 }
 
-std::string Keys::arrows(bool up, uint32_t count) const {
+std::string Keys::arrows(::Key key, uint32_t count) const {
   std::string bytes;
   for (uint32_t index = 0; index < count; ++index) {
     bytes += applicationCursor_ && !keyboard_ ? "\33O" : "\33[";
-    bytes += up ? 'A' : 'B';
+    bytes += numberOf(key).final;
   }
   return bytes;
 }

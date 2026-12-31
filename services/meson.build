@@ -56,6 +56,8 @@ program_sources += {
     'terminal/tables.cpp',
     'terminal/transcript.cpp',
     'terminal/findbar.cpp',
+    'terminal/outputs.cpp',
+    'terminal/popupmenu.cpp',
   ) + terminal_input_source + terminal_discipline_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
   # tested on the build machine, like the terminal's line discipline.

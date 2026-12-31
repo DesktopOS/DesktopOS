@@ -203,7 +203,8 @@ public:
   // A completed OSC 133 marks the cursor's place in a shell's command, as a shell tells it around
   // each prompt and command. `status` is what kFinished reports the command exited with, when it
   // says. See services/terminal.md#shell-integration.
-  virtual void commandMark(CommandMark mark, std::optional<int> status) = 0;
+  virtual void commandMark(CommandMark mark, std::optional<int> status,
+                           std::optional<uint64_t> milliseconds) = 0;
 
   // A completed OSC 8 makes the text written after it a link to `uri` until one with an empty URI
   // ends it. See services/terminal.md#links.

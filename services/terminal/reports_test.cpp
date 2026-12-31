@@ -90,6 +90,25 @@ void names() {
   }
 }
 
+void durations() {
+  using desktop::terminal::durationText;
+  struct Case {
+    uint64_t milliseconds;
+    const char *text;
+  };
+  for (auto [milliseconds, text] : {
+           Case{999, ""},
+           Case{1000, "1.0s"},
+           Case{2399, "2.3s"},
+           Case{42'900, "42s"},
+           Case{184'000, "3m 04s"},
+           Case{3'720'000, "1h 02m"},
+           Case{100'000'000, "27h 46m"},
+       }) {
+    check(durationText(milliseconds) == text, text);
+  }
+}
+
 void endings() {
   Reports reports;
   check(says(reports, State::kNone, ""), "a Terminal says nothing to begin with");
@@ -192,6 +211,7 @@ void progress() {
 int main() {
   parsing();
   names();
+  durations();
   endings();
   records();
   progress();

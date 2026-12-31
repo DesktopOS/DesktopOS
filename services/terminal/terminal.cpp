@@ -10,6 +10,8 @@
 #include "escape.h"
 #include "findbar.h"
 #include "keys.h"
+#include "outputs.h"
+#include "popupmenu.h"
 #include "screen.h"
 
 #include <algorithm>
@@ -28,6 +30,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/worker.h>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -82,6 +85,31 @@ constexpr uint64_t kOutputHeld = 25000;
 // computer stopping writes it at once, so this is what a crash loses.
 constexpr auto kSavedAfter = std::chrono::seconds(30);
 
+// Whether a command can be typed for a person to run again: one line of text, and not what stopped
+// the computer.
+bool offerable(const std::string &command) {
+  auto name = desktop::terminal::commandName(command);
+  return !command.empty() && command.size() <= desktop::base::kTerminalLine &&
+         std::ranges::none_of(command,
+                              [](char character) {
+                                auto byte = static_cast<unsigned char>(character);
+                                return byte < 0x20 || byte == 0x7f;
+                              }) &&
+         name != "shutdown" && name != "sysinstall";
+}
+
+// Text cut to the clipboard's bound, back to its last whole character.
+std::string clipped(std::string text) {
+  if (text.size() > desktop::window::kMaximumClipboardBytes) {
+    auto end = desktop::window::kMaximumClipboardBytes;
+    while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) {
+      --end;
+    }
+    text.resize(end);
+  }
+  return text;
+}
+
 // The master end of the pseudoterminal the program runs on, and what is drawn from it. Keys become
 // bytes and are typed at the master end, whose line discipline echoes them; whatever the program,
 // its descendants and the discipline write is read back and drawn. See
@@ -94,7 +122,8 @@ public:
         appearance_(appearance), findBar_({.changed = [this] { findChanged(); },
                                            .older = [this] { findStep(true); },
                                            .newer = [this] { findStep(false); },
-                                           .closed = [this] { closeFind(); }}) {}
+                                           .closed = [this] { closeFind(); }}),
+        menu_(executor, window, appearance), files_(executor, "outputs") {}
 
   // Starts reading output, and tells the slave end the window's size.
   void start() {
@@ -205,6 +234,12 @@ public:
       if (auto command = screen_.takeTyped(); !command.empty()) {
         typeCommand(command);
       }
+      if (auto asked = screen_.takeAskedMark()) {
+        openMarkMenu(*asked);
+      }
+      if (auto move = screen_.takeCursorMove()) {
+        moveCursor(move);
+      }
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
@@ -225,7 +260,8 @@ public:
         if (screen_.alternate()) {
           // A program's own screen has no scrollback, so the wheel moves in the program.
           auto rows = screen_.wheelRows(event.scrollVertical);
-          auto bytes = keys_.arrows(rows > 0, static_cast<uint32_t>(std::abs(rows)));
+          auto bytes = keys_.arrows(rows > 0 ? ::Key::UP : ::Key::DOWN,
+                                    static_cast<uint32_t>(std::abs(rows)));
           if (!terminal_.mode().canonical) {
             (void)send(bytes);
           }
@@ -336,8 +372,9 @@ public:
     }
   }
 
-  // The bar's colors and font follow the appearance, as the screen's do.
-  void restyleFindBar() {
+  // The colors and font of what is over the text follow the appearance, as the screen's do.
+  void restyleControls() {
+    menu_.restyle();
     if (findBar_.shown()) {
       findBar_.restyle(appearance_, window_.configuration().scale);
       paintFindBar();
@@ -350,6 +387,7 @@ public:
   void stop() {
     stopped_ = true;
     pacing_ = false;
+    menu_.stop();
     screen_.cancelPointer();
     terminal_.event().signal(0, desktop::base::kTerminalReading);
   }
@@ -737,15 +775,82 @@ private:
     if (text.empty()) {
       co_return false;
     }
-    // The clipboard's bound, cut back to the last whole character.
-    if (text.size() > desktop::window::kMaximumClipboardBytes) {
-      auto end = desktop::window::kMaximumClipboardBytes;
-      while (end && (static_cast<unsigned char>(text[end]) & 0xc0) == 0x80) {
-        --end;
-      }
-      text.resize(end);
+    co_return co_await window_.writeClipboard(clipped(std::move(text)));
+  }
+
+  // The same with any text.
+  desktop::base::Task copyText(std::string text) {
+    (void)co_await window_.writeClipboard(clipped(std::move(text)));
+  }
+
+  // Opens the menu of a finished command, below its mark. See
+  // services/terminal.md#shell-integration.
+  void openMarkMenu(const Screen::AskedMark &asked) {
+    auto typed = screen_.typedFor(asked.command);
+    auto wrote = !screen_.outputOf(asked.command).empty();
+    auto command = asked.command;
+    const auto &area = asked.area;
+    menu_.open(
+        {area.x, area.y, area.width, area.height},
+        {{"Copy Command", !typed.empty(), [this, typed] { executor_.spawn(copyText(typed)); }},
+         {"Copy Output", wrote,
+          [this, command] { executor_.spawn(copyText(screen_.outputOf(command))); }},
+         {"Open Output in Editor", wrote,
+          [this, command, typed] {
+            executor_.spawn(
+                editOutput(desktop::terminal::commandName(typed), screen_.outputOf(command)));
+          }},
+         {"Run Again", !ended_ && screen_.prompted() && offerable(typed), [this, typed] {
+            typeCommand(typed);
+            queuePresent();
+          }}});
+  }
+
+  // Opens what a command wrote, as a file, in the application chosen for text.
+  desktop::base::Task editOutput(std::string name, std::string text) {
+    if (text.empty()) {
+      co_return;
     }
-    co_return co_await window_.writeClipboard(text);
+    auto [path, error] = co_await files_.run([name = std::move(name), text = std::move(text)] {
+      auto kept = desktop::terminal::keepOutput(name, text + "\n");
+      return std::pair{kept, kept.empty() ? errno : 0};
+    });
+    if (stopped_) {
+      co_return;
+    }
+    if (path.empty()) {
+      desktop::base::logWarning("The output could not be written to a file: %s.",
+                                std::strerror(error));
+      co_return;
+    }
+    auto opened = co_await desktop::base::openService(executor_, "open");
+    if (!opened.ok() || stopped_) {
+      co_return;
+    }
+    desktop::base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                         desktop::rpc::Open::kInterfaceId);
+    desktop::rpc::Open::Client broker(transport);
+    transport.start();
+    auto request = broker.filesRequest();
+    auto files = request.initFiles(1);
+    files[0].setPath(path.c_str());
+    files[0].setWrite(true);
+    auto answer = co_await request.send();
+    transport.stop();
+    if (!answer.ok()) {
+      desktop::base::logInfo("The output was not opened: %ld.", static_cast<long>(answer.status()));
+    }
+  }
+
+  // Moves the cursor of what a person is typing to where they clicked, as the arrow keys would.
+  void moveCursor(int64_t characters) {
+    if (terminal_.mode().canonical || keys_.control() || keys_.alt()) {
+      return;
+    }
+    keys_.setApplicationCursor(screen_.mode(Mode::kApplicationCursor));
+    keys_.setKeyboard(screen_.keyboard());
+    (void)send(keys_.arrows(characters > 0 ? ::Key::RIGHT : ::Key::LEFT,
+                            static_cast<uint32_t>(std::abs(characters))));
   }
 
   // Types the clipboard's text, as typePasted does.
@@ -1093,6 +1198,9 @@ private:
   desktop::terminal::FindBar findBar_;
   bool findBarPressed_ = false;
   bool findBarHover_ = false;
+  // The menu of a finished command, and what writes its output to a file.
+  desktop::terminal::PopupMenu menu_;
+  desktop::base::Worker files_;
 };
 
 // Follows the window's configuration while the terminal runs.
@@ -1214,19 +1322,6 @@ desktop::settings::drafts::Draft keptOf(std::string directory, std::string comma
 std::string textIn(const desktop::settings::Value &about, std::string_view key) {
   const auto *value = about.find(key);
   return value && value->isString() ? value->asString() : std::string();
-}
-
-// Whether a command can be typed for a person to run again: one line of text, and not what stopped
-// the computer.
-bool offerable(const std::string &command) {
-  auto name = desktop::terminal::commandName(command);
-  return !command.empty() && command.size() <= desktop::base::kTerminalLine &&
-         std::ranges::none_of(command,
-                              [](char character) {
-                                auto byte = static_cast<unsigned char>(character);
-                                return byte < 0x20 || byte == 0x7f;
-                              }) &&
-         name != "shutdown" && name != "sysinstall";
 }
 
 // Reads this window's events while the terminal runs.
@@ -1869,7 +1964,7 @@ int main(int argc, char *argv[], char *envp[]) {
     } else {
       session.appearanceChanged();
     }
-    session.restyleFindBar();
+    session.restyleControls();
   });
   // Followed while the terminal runs, so a scheme chosen in the settings window recolors it.
   std::unique_ptr<desktop::settings::Watcher> watcher;

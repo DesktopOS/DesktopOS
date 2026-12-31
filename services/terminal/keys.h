@@ -49,9 +49,10 @@ public:
   // services/terminal.md#the-keyboard-protocol.
   void setKeyboard(unsigned flags) { keyboard_ = flags; }
 
-  // What an arrow pressed alone `count` times sends, as the wheel does on a screen of a program's
-  // own, which has nothing else for it to scroll. See services/terminal.md#the-alternate-screen.
-  std::string arrows(bool up, uint32_t count) const;
+  // What an arrow key pressed alone `count` times sends, as the wheel does on a screen of a
+  // program's own, which has nothing else for it to scroll, and a click in a shell's prompt does.
+  // See services/terminal.md#the-alternate-screen.
+  std::string arrows(::Key key, uint32_t count) const;
 
   // Pasted UTF-8 text as the bytes typing it would send. Its line breaks (CR, LF or CRLF) become
   // Enter's carriage return and its tabs Tab; other control characters, Escape among them, are

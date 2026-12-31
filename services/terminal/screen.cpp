@@ -272,52 +272,199 @@ const Screen::Command *Screen::commandAtOrBefore(uint64_t line) const {
   return after == commands_.begin() ? nullptr : &*std::prev(after);
 }
 
+const Screen::Command *Screen::commandNamed(uint64_t serial) const {
+  auto found = std::ranges::find(commands_, serial, &Command::serial);
+  return found == commands_.end() ? nullptr : &*found;
+}
+
+uint64_t Screen::lastTyped(const Command &command) {
+  return command.output->line > command.input.line ? command.output->line - 1 : command.input.line;
+}
+
+std::string Screen::typedFor(const Command &command) const {
+  if (!command.output || *command.output <= command.input) {
+    return {};
+  }
+  auto typed = textOf(command.input, *command.output);
+  typed.erase(typed.find_last_not_of('\n') + 1);
+  return typed;
+}
+
+std::string Screen::typedFor(uint64_t command) const {
+  const auto *found = commandNamed(command);
+  return found ? typedFor(*found) : std::string();
+}
+
+std::optional<std::pair<Screen::Point, Screen::Point>>
+Screen::outputOf(const Command &command) const {
+  if (!command.output) {
+    return std::nullopt;
+  }
+  auto start = std::max(*command.output, Point{oldestLine(), 0});
+  // Where a command still running has got to.
+  auto end = command.end ? *command.end : Point{retired_ + y_, x_};
+  if (end <= start) {
+    return std::nullopt;
+  }
+  // The newline that ended the output is not part of it.
+  if (end.column == 0 && end.line > start.line) {
+    end = {end.line - 1, lineWidth(end.line - 1)};
+  }
+  return std::pair{start, end};
+}
+
+std::string Screen::outputOf(uint64_t command) const {
+  const auto *found = commandNamed(command);
+  auto range = found ? outputOf(*found) : std::nullopt;
+  return range ? textOf(range->first, range->second) : std::string();
+}
+
+Screen::Badge Screen::badgeOf(const Command &command) {
+  Badge badge;
+  badge.command = command.serial;
+  auto add = [&badge](std::string_view text) {
+    for (size_t offset = 0; offset < text.size();) {
+      badge.text.push_back(desktop::text::next(text, offset));
+    }
+  };
+  if (auto took = durationText(command.milliseconds); !took.empty()) {
+    add(took + " ");
+  }
+  badge.quiet = badge.text.size();
+  if (*command.status == 0) {
+    add("\u2713");
+    badge.ink = kPaletteInk | 8;
+  } else {
+    add("\u2717 " + std::to_string(*command.status));
+    badge.ink = kPaletteInk | 9;
+  }
+  return badge;
+}
+
 std::optional<Screen::Badge> Screen::badgeFor(uint32_t row) const {
   auto line = retired_ - viewOffset_ + row;
   const auto *command = commandAtOrBefore(line);
-  if (!command || !command->end || !command->status) {
+  if (!command || !command->end || !command->status || lastTyped(*command) != line) {
     return std::nullopt;
   }
-  // The last row of what was typed: the one above where the output began, past any wrapping.
-  auto typed =
-      command->output->line > command->input.line ? command->output->line - 1 : command->input.line;
-  if (typed != line) {
-    return std::nullopt;
-  }
-  Badge badge;
-  if (*command->status == 0) {
-    badge.text = U"\u2713";
-    badge.ink = kPaletteInk | 8;
-  } else {
-    badge.text = U"\u2717 ";
-    for (auto digit : std::to_string(*command->status)) {
-      badge.text.push_back(static_cast<char32_t>(digit));
-    }
-    badge.ink = kPaletteInk | 9;
-  }
+  auto badge = badgeOf(*command);
+  badge.pointed = command->serial == pointedMark_;
 
   // At the right edge with a column clear before it, or not at all, so it never touches the row's
-  // own text.
-  auto length = static_cast<uint32_t>(badge.text.size());
-  if (columns_ < length + 2) {
-    return std::nullopt;
-  }
-  badge.first = columns_ - length - 1;
-  for (auto column = badge.first - 1; column < columns_; ++column) {
-    const auto &cell = viewCellAt(column, row);
+  // own text. The time goes first where there is no room for both.
+  uint32_t blank = 0;
+  for (; blank < columns_; ++blank) {
+    const auto &cell = viewCellAt(columns_ - 1 - blank, row);
     if (cell.character != U' ' || cell.marks) {
-      return std::nullopt;
+      break;
     }
   }
+  if (blank < badge.text.size() + 2) {
+    badge.text.erase(0, std::exchange(badge.quiet, 0));
+  }
+  if (blank < badge.text.size() + 2) {
+    return std::nullopt;
+  }
+  badge.first = columns_ - static_cast<uint32_t>(badge.text.size()) - 1;
   return badge;
+}
+
+std::optional<Screen::Badge> Screen::badgeUnder(float x, float y) const {
+  auto point = pointAt(x, y, true);
+  auto top = retired_ - viewOffset_;
+  if (blockAt(point.line)) {
+    return std::nullopt;
+  }
+  auto badge = badgeFor(static_cast<uint32_t>(point.line - top));
+  // With the clear column before it, as a check mark alone is a small thing to point at. The one
+  // after it is left for a selection from the end of the row.
+  return badge && point.column + 1 >= badge->first &&
+                 point.column < badge->first + badge->text.size()
+             ? badge
+             : std::nullopt;
+}
+
+const Screen::Command *Screen::pinnedCommand() const {
+  if (!viewOffset_) {
+    return nullptr;
+  }
+  auto top = retired_ - viewOffset_;
+  const auto *command = commandAtOrBefore(top);
+  if (!command || !command->output || lastTyped(*command) >= top ||
+      (command->end && *command->end <= Point{top, 0})) {
+    return nullptr;
+  }
+  return command;
+}
+
+bool Screen::overPinned(float x, float y) const {
+  if (!pinnedRow_.width) {
+    return false;
+  }
+  return x >= 0 && x < unitsOf(pinnedRow_.width) && y >= 0 && y < unitsOf(pinnedRow_.height);
+}
+
+void Screen::moveCursorTo(Point target) {
+  cursorMove_ = 0;
+  if (!prompted_ || primary_ || viewOffset_ || commands_.empty()) {
+    return;
+  }
+  const auto &input = commands_.back().input;
+  Point cursor{retired_ + y_, pending_ ? columns_ : x_};
+  if (cursor < input || target.line < input.line) {
+    return;
+  }
+  // Below the cursor's row, only what wrapped from it is known to be the same text, and not a list
+  // the shell shows under it.
+  for (auto line = cursor.line; line < target.line; ++line) {
+    if (!lineWrapped(line)) {
+      return;
+    }
+  }
+  target = std::max(target, input);
+  // To the end of a row's text at most, which is at least where the cursor is.
+  if (!lineWrapped(target.line)) {
+    auto end = lineWidth(target.line);
+    while (end && lineCell(target.line, end - 1)->character == U' ' &&
+           !lineCell(target.line, end - 1)->tail) {
+      --end;
+    }
+    if (target.line == cursor.line) {
+      end = std::max(end, cursor.column);
+    }
+    target.column = std::min(target.column, end);
+    target = std::max(target, input);
+  }
+  // A key press for each character between them, and for each line break in what was typed.
+  auto [from, to] = std::minmax(cursor, target);
+  int64_t count = 0;
+  for (auto line = from.line; line <= to.line; ++line) {
+    auto first = line == from.line ? from.column : 0;
+    auto last = line == to.line ? to.column : lineWidth(line);
+    auto wrapped = lineWrapped(line);
+    if (line != to.line && !wrapped) {
+      while (last > first && lineCell(line, last - 1)->character == U' ' &&
+             !lineCell(line, last - 1)->tail) {
+        --last;
+      }
+      ++count;
+    }
+    for (auto column = first; column < last; ++column) {
+      const auto *cell = lineCell(line, column);
+      count += cell && !cell->tail && !cell->spare ? 1 : 0;
+    }
+  }
+  cursorMove_ = target < cursor ? -count : count;
 }
 
 Screen::Cell Screen::shownCell(uint32_t column, uint32_t row,
                                const std::optional<Badge> &badge) const {
   auto cell = viewCellAt(column, row);
   if (badge && column >= badge->first && column - badge->first < badge->text.size()) {
-    cell.character = badge->text[column - badge->first];
-    cell.foreground = badge->ink;
+    auto index = column - badge->first;
+    cell.character = badge->text[index];
+    cell.foreground = index < badge->quiet ? kPaletteInk | 8 : badge->ink;
+    cell.underline = badge->pointed ? Underline::kSingle : Underline::kNone;
   }
   return cell;
 }
@@ -383,6 +530,9 @@ void Screen::collectLinks() {
 }
 
 uint16_t Screen::linkUnder(float x, float y) const {
+  if (overPinned(x, y)) {
+    return 0;
+  }
   auto point = pointAt(x, y, true);
   const auto *cell = lineCell(point.line, point.column);
   return cell ? cell->link : 0;
@@ -612,7 +762,9 @@ void Screen::selectMatch(const Match &match) {
   // The rows the panel covers do not count as in view. Half a screen of what is around a match is
   // shown when it has to move.
   auto top = retired_ - viewOffset_;
-  auto covered = panel_.width ? (panel_.y + panel_.height + cellHeight() - 1) / cellHeight() : 0;
+  auto covered = panel_.width      ? (panel_.y + panel_.height + cellHeight() - 1) / cellHeight()
+                 : pinnedCommand() ? 1
+                                   : 0;
   if (match.start.line >= top + covered && match.start.line < top + rows_) {
     return;
   }
@@ -675,7 +827,8 @@ bool Screen::jumpedRow(uint32_t row) const {
   return jumped_ && *jumped_ == retired_ - viewOffset_ + row;
 }
 
-void Screen::commandMark(CommandMark kind, std::optional<int> status) {
+void Screen::commandMark(CommandMark kind, std::optional<int> status,
+                         std::optional<uint64_t> milliseconds) {
   Point here{retired_ + y_, x_};
   auto *last = commands_.empty() ? nullptr : &commands_.back();
   prompted_ = kind == CommandMark::kInput;
@@ -716,7 +869,7 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
       }
       commands_.pop_back();
     }
-    commands_.push_back({here, here});
+    commands_.push_back({.prompt = here, .input = here, .serial = nextCommand_++});
     // Output that never ends a line, repeated at one place, cannot make more than the screen holds.
     if (commands_.size() > scrollback_ + rows_) {
       commands_.pop_front();
@@ -730,6 +883,7 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
   case CommandMark::kOutput:
     if (last && !last->output) {
       last->output = here;
+      last->began = monotonicMicroseconds();
     }
     return;
   case CommandMark::kFinished: {
@@ -738,6 +892,10 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
     }
     last->end = here;
     last->status = status;
+    last->milliseconds = milliseconds.value_or((monotonicMicroseconds() - last->began) / 1000);
+    if (status && commandFailed(*status)) {
+      damageBar();
+    }
     // What a command that was cut off, such as a dropped ssh, asked for and never gave back would
     // have the shell typed at by the pointer.
     constexpr auto kCommands = bitOf(Mode::kMousePresses) | bitOf(Mode::kMouseDrags) |
@@ -746,7 +904,7 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
     modes_ &= ~kCommands;
     keyboard_.clear();
     // The row its status is shown on; badgeFor decides from the marks, which just changed.
-    auto typed = last->output->line > last->input.line ? last->output->line - 1 : last->input.line;
+    auto typed = lastTyped(*last);
     auto top = retired_ - viewOffset_;
     if (typed >= top && typed < top + rows_) {
       mark(static_cast<uint32_t>(typed - top));
@@ -760,6 +918,9 @@ void Screen::dropCommands(Point from, Point to) {
   auto dropped = std::erase_if(commands_, [&](const Command &command) {
     return command.prompt >= from && command.prompt <= to;
   });
+  if (dropped) {
+    damageBar();
+  }
   if (dropped && jumped_ &&
       !(commandAtOrBefore(*jumped_) && commandAtOrBefore(*jumped_)->prompt.line == *jumped_)) {
     clearJump();
@@ -784,11 +945,13 @@ void Screen::clearJump() {
 
 void Screen::reveal(uint64_t line) {
   auto top = retired_ - viewOffset_;
-  if (line >= top && line < top + rows_) {
-    return;
+  if (line < top || line >= top + rows_) {
+    scrollView(static_cast<int64_t>(retired_) - static_cast<int64_t>(line) -
+               static_cast<int64_t>(viewOffset_));
   }
-  scrollView(static_cast<int64_t>(retired_) - static_cast<int64_t>(line) -
-             static_cast<int64_t>(viewOffset_));
+  if (line == retired_ - viewOffset_ && pinnedCommand()) {
+    scrollView(1);
+  }
 }
 
 bool Screen::jumpPrompt(bool older) {
@@ -844,20 +1007,11 @@ bool Screen::selectOutput() {
       }
     }
   }
-  if (!command || !command->output) {
+  auto range = command ? outputOf(*command) : std::nullopt;
+  if (!range) {
     return false;
   }
-
-  auto start = std::max(*command->output, Point{oldestLine(), 0});
-  // Where a command still running has got to.
-  auto end = command->end ? *command->end : Point{retired_ + y_, x_};
-  if (end <= start) {
-    return false;
-  }
-  // The newline that ended the output is not part of it.
-  if (end.column == 0 && end.line > start.line) {
-    end = {end.line - 1, lineWidth(end.line - 1)};
-  }
+  auto [start, end] = *range;
   unit_ = Unit::kCharacter;
   anchorStart_ = start;
   anchorEnd_ = end;
@@ -964,6 +1118,7 @@ void Screen::setScheme(const Scheme &scheme) {
   // what is beside a table.
   std::fill(painted_.begin(), painted_.end(), Painted{});
   std::fill(paintedTables_.begin(), paintedTables_.end(), PaintedTable{});
+  pinned_ = {};
   repaint();
 }
 
@@ -1050,8 +1205,9 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     pointed_ = false;
     pointerX_ = pointerY_ = -1;
     damageBar();
-    if (hovered_) {
+    if (hovered_ || pointedMark_) {
       hovered_ = 0;
+      pointedMark_ = 0;
       repaint();
       showLinkTarget();
     }
@@ -1071,6 +1227,41 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
     hovered_ = link;
     repaint();
     showLinkTarget();
+  }
+  // The mark of a finished command, whose menu a press opens, and the command pinned at the top,
+  // which a press goes to.
+  auto busy =
+      dragging_ || heldPart_ != ui::ScrollPart::None || bar.bar.contains(pointerX_, pointerY_);
+  auto pinned = !busy && overPinned(pointerX_, pointerY_);
+  auto badge = busy || pinned || heldTable_ ? std::nullopt : badgeUnder(pointerX_, pointerY_);
+  if (auto over = badge ? badge->command : 0; over != pointedMark_) {
+    pointedMark_ = over;
+    repaint();
+  }
+  auto press = event.kind == Input::kButton && event.button == 1 && event.buttonAction == 1;
+  if (press && badge) {
+    clicks_ = 0;
+    // One that closed the menu does not open it again.
+    if (!event.dismissedPopup) {
+      auto row = static_cast<uint32_t>(pointAt(pointerX_, pointerY_, true).line -
+                                       (retired_ - viewOffset_));
+      auto left = unitsOf(badge->first * cellWidth()), top = unitsOf(row * cellHeight());
+      askedMark_ = {
+          badge->command,
+          {static_cast<int32_t>(left), static_cast<int32_t>(top),
+           static_cast<uint32_t>(unitsOf(static_cast<uint32_t>(badge->text.size()) * cellWidth())),
+           static_cast<uint32_t>(std::ceil(unitsOf(cellHeight())))}};
+    }
+    return;
+  }
+  if (pinned) {
+    if (const auto *command = pinnedCommand(); press && command) {
+      clicks_ = 0;
+      jumped_ = command->prompt.line;
+      reveal(*jumped_);
+      repaint();
+    }
+    return;
   }
   auto part = partAt(bar, pointerX_, pointerY_);
   bool pointed = part != ui::ScrollPart::None;
@@ -1110,6 +1301,12 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
   }
   if (event.kind == Input::kButton && event.button == 1) {
     if (event.buttonAction != 1) {
+      // A click that selected nothing puts the cursor there, at a prompt.
+      if (dragging_ && !extend && clicks_ == 1 && !selecting() &&
+          std::abs(pointerX_ - clickX_) <= kClickSlop &&
+          std::abs(pointerY_ - clickY_) <= kClickSlop) {
+        moveCursorTo(pointAt(clickX_, clickY_, false));
+      }
       dragging_ = false;
     }
     heldPart_ = event.buttonAction == 1 ? part : ui::ScrollPart::None;
@@ -1298,13 +1495,17 @@ void Screen::paint(uint32_t row) {
 }
 
 namespace {
-// Dim text, a way from its own color toward what is behind it.
-uint32_t dimmed(uint32_t ink, uint32_t paper) {
+// A color `percent` of the way to another.
+uint32_t mixed(uint32_t from, uint32_t to, uint32_t percent) {
   auto part = [&](unsigned shift) {
-    return (((ink >> shift) & 0xff) * 3 + ((paper >> shift) & 0xff) * 2) / 5 << shift;
+    return (((from >> shift) & 0xff) * (100 - percent) + ((to >> shift) & 0xff) * percent) / 100
+           << shift;
   };
   return part(16) | part(8) | part(0);
 }
+
+// Dim text, a way from its own color toward what is behind it.
+uint32_t dimmed(uint32_t ink, uint32_t paper) { return mixed(ink, paper, 40); }
 } // namespace
 
 // Clipped to the character's cells by the caller. A line that repeats does so where the cells
@@ -1542,8 +1743,27 @@ void Screen::render() {
     canvas.clear(drawing::opaque(colors_.face));
     auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
     canvas.scale(scale, scale);
-    ui::paintScrollBar(canvas, scrollBar(), colors_, pointed_, heldPart_, arrowSunk());
+    auto bar = scrollBar();
+    ui::paintScrollBar(canvas, bar, colors_, pointed_, heldPart_, arrowSunk());
+    // Where the commands that failed are in what the bar scrolls through.
+    if (bar.shown) {
+      constexpr float kTall = 2, kInset = 2;
+      constexpr uint32_t kOnLight = 0xc00000, kOnDark = 0xff6060;
+      SkPaint paint;
+      paint.setColor(drawing::opaque(luminance(colors_.face) < 128 ? kOnDark : kOnLight));
+      auto lines = static_cast<float>(endLine() - oldestLine());
+      for (const auto &command : commands_) {
+        if (command.end && command.status && commandFailed(*command.status)) {
+          auto along = static_cast<float>(command.prompt.line - oldestLine()) / lines;
+          auto y = std::round(bar.channel.y + along * (bar.channel.height - kTall));
+          canvas.drawRect(
+              SkRect::MakeXYWH(bar.channel.x + kInset, y, bar.channel.width - 2 * kInset, kTall),
+              paint);
+        }
+      }
+    }
   }
+  showPinned();
 }
 
 void Screen::mark(uint32_t row) { staleRows_[row] = true; }
@@ -2435,7 +2655,7 @@ void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle
 }
 
 void Screen::placeOverlays(const window::Surface &surface) {
-  for (const auto *overlay : {&linkTarget_, &panel_}) {
+  for (const auto *overlay : {&linkTarget_, &pinnedRow_, &panel_}) {
     if (!overlay->width || overlay->x >= width_ || overlay->y >= height_) {
       continue;
     }
@@ -2477,6 +2697,91 @@ void Screen::removeOverlay(Overlay &overlay) {
   overlay.pixels.clear();
 }
 
+std::pair<std::string, uint32_t> Screen::fitted(std::string_view text, uint32_t available) {
+  std::string shown;
+  uint32_t columns = 0;
+  // Where it is cut to leave a column for the ellipsis.
+  size_t cut = 0;
+  uint32_t kept = 0;
+  for (size_t offset = 0; available && offset < text.size();) {
+    auto character = desktop::text::next(text, offset);
+    auto width = wcwidth(static_cast<wchar_t>(character));
+    auto takes = width < 0 ? 1u : static_cast<uint32_t>(width);
+    if (columns + takes > available) {
+      shown.resize(cut);
+      desktop::text::append(shown, U'\u2026');
+      return {std::move(shown), kept + 1};
+    }
+    desktop::text::append(shown, character);
+    columns += takes;
+    if (columns < available) {
+      cut = shown.size();
+      kept = columns;
+    }
+  }
+  return {std::move(shown), columns};
+}
+
+// In the text's own colors, a little toward the text's from what is behind it, over a rule.
+void Screen::showPinned() {
+  const auto *command = pinnedCommand();
+  Pinned wanted;
+  if (command) {
+    wanted = {command->serial, command->end.has_value(), overPinned(pointerX_, pointerY_)};
+  }
+  if (wanted == pinned_ && (wanted.command != 0) == (pinnedRow_.width != 0)) {
+    return;
+  }
+  pinned_ = wanted;
+  removeOverlay(pinnedRow_);
+  if (!command) {
+    return;
+  }
+  auto *canvas = placeOverlay(pinnedRow_, 0, 0, textWidth_, cellHeight() + 1);
+  if (!canvas) {
+    return;
+  }
+  canvas->clear(drawing::opaque(mixed(scheme_.background, scheme_.foreground, 15)));
+  SkPaint rule;
+  rule.setColor(drawing::opaque(mixed(scheme_.background, scheme_.foreground, 40)));
+  canvas->drawRect(SkRect::MakeXYWH(0, cellHeight(), textWidth_, 1), rule);
+
+  auto draw = [&](uint32_t column, std::u32string_view characters, uint32_t color) {
+    std::string text;
+    for (auto character : characters) {
+      desktop::text::append(text, character);
+    }
+    text_->draw(*canvas, std::string_view(text), column * cellWidth(), cell_.baseline,
+                drawing::opaque(color));
+  };
+  auto room = columns_;
+  if (command->end && command->status) {
+    auto badge = badgeOf(*command);
+    auto length = static_cast<uint32_t>(badge.text.size());
+    if (columns_ > length + 2) {
+      room = columns_ - length - 1;
+      std::u32string_view text = badge.text;
+      draw(room, text.substr(0, badge.quiet), scheme_.palette[8]);
+      draw(room + static_cast<uint32_t>(badge.quiet), text.substr(badge.quiet),
+           pixelFor(badge.ink, scheme_.foreground));
+    }
+  }
+  // Its first line, a column clear of either.
+  auto typed = typedFor(*command);
+  auto line = typed.substr(0, typed.find('\n'));
+  if (line.size() < typed.size()) {
+    line += " \u2026";
+  }
+  auto [shown, across] = fitted(line, room > 1 ? room - 1 : 0);
+  text_->draw(*canvas, std::string_view(shown), 0, cell_.baseline,
+              drawing::opaque(scheme_.foreground));
+  if (wanted.pointed) {
+    SkPaint under;
+    under.setColor(drawing::opaque(scheme_.foreground));
+    canvas->drawRect(SkRect::MakeXYWH(0, cellHeight() - 1, across * cellWidth(), 1), under);
+  }
+}
+
 void Screen::showLinkTarget() {
   removeOverlay(linkTarget_);
   const auto &uri = links_[hovered_];
@@ -2485,17 +2790,7 @@ void Screen::showLinkTarget() {
   }
   auto pad = cellWidth() / 2;
   auto available = (textWidth_ > 2 * pad ? textWidth_ - 2 * pad : 0) / cellWidth();
-  std::string shown;
-  uint32_t characters = 0;
-  for (size_t offset = 0; offset < uri.size() && characters < available;) {
-    desktop::text::append(shown, desktop::text::next(uri, offset));
-    ++characters;
-    if (offset < uri.size() && characters + 1 == available) {
-      desktop::text::append(shown, U'\u2026');
-      ++characters;
-      break;
-    }
-  }
+  auto [shown, characters] = fitted(uri, available);
   auto height = cellHeight() + 2;
   auto *canvas = placeOverlay(linkTarget_, 0, height_ > height ? height_ - height : 0,
                               characters * cellWidth() + 2 * pad, height);
@@ -2630,6 +2925,9 @@ bool Screen::resize() {
   cancelPointer();
   hovered_ = 0;
   removeOverlay(linkTarget_);
+  pointedMark_ = 0;
+  pinned_ = {};
+  removeOverlay(pinnedRow_);
   // Lines may have moved, so what was found is searched for again, and the panel placed anew.
   findFrom_ = needle_.empty() ? kNoLine : oldestLine();
   removeOverlay(panel_);

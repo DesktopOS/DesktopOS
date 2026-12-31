@@ -254,6 +254,33 @@ inline std::string commandName(std::string_view typed) {
   return "Command";
 }
 
+// What a shell reports for a command ended with Control+C and one stopped with Control+Z.
+inline constexpr int kInterrupted = 130;
+inline constexpr int kStopped = 148;
+
+// Whether a command failed by its status, which one a person ended or stopped from the keyboard did
+// not.
+constexpr bool commandFailed(int status) {
+  return status != 0 && status != kInterrupted && status != kStopped;
+}
+
+// How long a command took, as "2.3s", "42s", "3m 04s" or "1h 02m", or empty for less than a second.
+inline std::string durationText(uint64_t milliseconds) {
+  auto padded = [](uint64_t value) { return (value < 10 ? "0" : "") + std::to_string(value); };
+  auto seconds = milliseconds / 1000, minutes = seconds / 60;
+  if (!seconds) {
+    return {};
+  }
+  if (seconds < 10) {
+    return std::to_string(seconds) + "." + std::to_string(milliseconds / 100 % 10) + "s";
+  }
+  if (!minutes) {
+    return std::to_string(seconds) + "s";
+  }
+  return minutes < 60 ? std::to_string(minutes) + "m " + padded(seconds % 60) + "s"
+                      : std::to_string(minutes / 60) + "h " + padded(minutes % 60) + "m";
+}
+
 // Keeps what the programs in a Terminal have reported and the command its shell is running, and
 // gives the window's status for them.
 class Reports {
@@ -399,10 +426,6 @@ public:
   }
 
 private:
-  // What a shell reports for a command ended with Control+C and one stopped with Control+Z.
-  static constexpr int kInterrupted = 130;
-  static constexpr int kStopped = 148;
-
   struct Record {
     Report report;
     uint64_t updated = 0;

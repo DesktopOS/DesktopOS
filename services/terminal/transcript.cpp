@@ -79,10 +79,14 @@ std::string Screen::transcript() const {
       marks.emplace_back(*command.output, "\33]133;C\33\\");
     }
     if (command.end) {
-      marks.emplace_back(
-          *command.end,
-          "\33]133;D" + (command.status ? ";" + std::to_string(*command.status) : std::string()) +
-              "\33\\");
+      auto finished = std::string("\33]133;D");
+      if (command.status) {
+        finished += ";" + std::to_string(*command.status);
+        if (!durationText(command.milliseconds).empty()) {
+          finished += ";duration=" + std::to_string(command.milliseconds);
+        }
+      }
+      marks.emplace_back(*command.end, finished + "\33\\");
     }
   }
 

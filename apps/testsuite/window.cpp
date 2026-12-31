@@ -2837,11 +2837,70 @@ base::Task terminalSelectionTests(Harness &test) {
   test.check(co_await screen.show(false) && test.pixels != withStatus,
              "a prompt redrawn over the row takes the finished command's status away");
 
+  // The mark of a finished command is pressed for its menu, which goes by the command.
+  auto forget = [&] {
+    screen.setScrollback(0);
+    screen.setScrollback(terminal::Screen::kDefaultScrollback);
+    write("\33[H\33[2J");
+  };
+  forget();
+  std::string lines;
+  for (uint32_t line = 0; line < screen.rows() + 5; ++line) {
+    lines += std::to_string(line) + "\r\n";
+  }
+  run("m", lines, "1;duration=2300");
+  run("few", "x\r\n", "0");
+  write("\33]133;A\7$ \33]133;B\7");
+  auto end = screen.columns() - 2;
+  click(in(end), screen.rows() - 3, 1);
+  auto asked = screen.takeAskedMark();
+  test.check(asked && !screen.takeAskedMark() && screen.typedFor(asked->command) == "few" &&
+                 screen.outputOf(asked->command) == "x",
+             "a press on a mark asks for the menu of its command");
+  click(in(end - 2), screen.rows() - 3, 1);
+  test.check(!screen.takeAskedMark(), "and beside it does not");
+
+  // The command whose output is scrolled through is pinned to the top, over a row of it.
+  test.check(co_await screen.show(false), "present the live view");
+  screen.scrollView(2);
+  test.check(co_await screen.show(false), "present a view of long output");
+  auto offset = screen.viewOffset();
+  click(at(0), 0, 1);
+  test.check(screen.viewOffset() == screen.scrollbackRows() && screen.viewOffset() > offset,
+             "a press on the pinned command goes to it");
+  test.check(co_await screen.show(false), "present the command itself");
+  click(in(end), 0, 1);
+  asked = screen.takeAskedMark();
+  test.check(asked && screen.typedFor(asked->command) == "m", "its mark is a menu's too");
+  click(in(end - 6), 0, 1);
+  test.check(screen.takeAskedMark().has_value(), "the time is part of the mark");
+  screen.clearJump();
+  screen.scrollView(-static_cast<int64_t>(screen.scrollbackRows()));
+  test.check(screen.transcript().contains("\33]133;D;1;duration=2300\33\\"),
+             "a transcript keeps how long a command took");
+
+  // A click where a person is typing asks for the arrow keys that go there.
+  auto typing = screen.rows() - 1;
+  write("hello \xe6\x97\xa5"
+        "a");
+  click(at(4), typing, 1);
+  test.check(screen.takeCursorMove() == -6, "a click in the prompt moves back by characters");
+  write("\33[3G");
+  click(at(end), typing, 1);
+  test.check(screen.takeCursorMove() == 8, "and past the end, to the end");
+  click(at(0), typing, 1);
+  test.check(screen.takeCursorMove() == 0, "the prompt itself is where typing begins");
+  drag(at(2), typing, at(4), typing);
+  click(at(4), typing - 1, 1);
+  test.check(screen.takeCursorMove() == 0, "selecting, and a click elsewhere, move nothing");
+  write("\r\n\33]133;C\7");
+  click(at(4), typing - 1, 1);
+  test.check(screen.takeCursorMove() == 0, "nor does a click while a command runs");
+  write("\33]133;D;0\7");
+
   // A command never run is not a stop, and erasing the screen forgets those on it. Those above it
   // in history are not erased, so this starts from none.
-  screen.setScrollback(0);
-  screen.setScrollback(terminal::Screen::kDefaultScrollback);
-  write("\33[H\33[2J");
+  forget();
   run("kept", "output\r\n", "0");
   write("\33]133;A\7$ \33]133;A\7$ \33]133;B\7");
   test.check(screen.jumpPrompt(true) && !screen.jumpPrompt(true),

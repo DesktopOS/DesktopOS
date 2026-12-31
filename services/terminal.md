@@ -117,7 +117,8 @@ A shell tells its terminal where its commands are with OSC 133, `ESC ] 133 ; ` a
 | `C` | The command began running; its output starts here. |
 | `D ; status` | The command finished with this exit status, which may be left out. |
 
-Other letters are ignored, as is what follows the letter or the status. The system's zsh startup
+Other letters are ignored, as is what follows the letter or the status, but for the time a command
+took, which the Terminal writes for itself [to come back with](#after-a-restart). The system's zsh startup
 file ([zshrc](../ports/zsh/zshrc)) writes them, the prompt's marks inside its `PROMPT`.
 
 A prompt that ran no command is forgotten when the next prompt begins, so pressing Enter on an empty
@@ -138,10 +139,38 @@ command the view returns to live output; so does typing.
 moved to wrote, or with none moved to, what the last command to write anything wrote. A command
 still running is selected to the cursor. The selection leaves out the line break ending the output.
 
-The cells past a finished command's last typed row show how it ended: a check mark for 0 in the
-scheme's `brightBlack`, or a cross and the status in its `brightRed`. It is in blank cells only, at
-the right edge with a clear column before it, so on a row whose text reaches there nothing is shown.
-It is not part of the row's text and is neither copied nor selected.
+The cells past a finished command's last typed row show its mark, which says how it ended: a check
+mark for 0 in the scheme's `brightBlack`, or a cross and the status in its `brightRed`. Before that,
+in `brightBlack`, is how long it took, from a second up: `2.3s`, `42s`, `3m 04s` or `1h 02m`. The mark is
+in blank cells only, at the right edge with a clear column before it. Where the row's text leaves too
+little room the time goes, and then the mark. It is not part of the row's text and is neither copied
+nor selected.
+
+Clicking a mark opens a menu for its command:
+
+| Item | Does |
+|---|---|
+| Copy Command | Copies what was typed. |
+| Copy Output | Copies what Select Output selects. |
+| Open Output in Editor | Writes the output to a file and opens it in the application for text. |
+| Run Again | Types the command at the prompt and leaves Enter to the person, as [a table's buttons](#tables) do. Off while a command runs, and for one that is more than a line, `shutdown` or `sysinstall`. |
+
+The file is in `/User/State/Terminal/Output`, named for the command. One a day old is removed when
+another is written ([outputs.cpp](terminal/outputs.cpp)).
+
+While the top of the view is in a command's output and the command itself is above it, the command is
+pinned over the first row: the first line typed, and its mark. Clicking it goes to the command, as
+Previous Prompt does. Moving to a line keeps it clear of the pinned one.
+
+The [scrollbar](#scrollback-and-view-navigation) has a red tick for each command that failed, where
+its prompt is in what the bar scrolls through. One ended with Control+C or stopped with Control+Z did
+not fail.
+
+A click in what is being typed at a prompt moves the cursor there: the Terminal types Left or Right
+once for each character between. It does so where the program reads keys one at a time and has not
+asked for the [mouse](#mouse-reporting), in the live view, for a single click that selects nothing
+and without Control, Shift or Alt. A click on a row below the cursor's counts only where the text wraps
+onto it, since a shell may show a list there.
 
 The directory a program names with OSC 7 ([Opening files](#opening-files)) is where
 **Control+Shift+N** (**New Terminal Here** in the menu) starts another Terminal, its shell having the
