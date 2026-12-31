@@ -8,6 +8,8 @@
  **********************************************************/
 #include "escape.h"
 #include "reports.h"
+#include <algorithm>
+#include <cstdio>
 #include <iterator>
 #include <text/utf8.h>
 
@@ -62,6 +64,41 @@ Color indexedColor(unsigned index) {
   auto level = static_cast<uint8_t>(8 + (index - 232) * 10);
   return {level, level, level};
 }
+
+// The mode a DEC private mode's number stands for, if a screen has it. Those of the alternate
+// screen also keep the cursor, or do not.
+std::optional<Mode> modeFor(unsigned number) {
+  switch (number) {
+  case 1:
+    return Mode::kApplicationCursor;
+  case 7:
+    return Mode::kWrap;
+  case 25:
+    return Mode::kCursorVisible;
+  case 47:
+  case 1047:
+  case 1049:
+    return Mode::kAlternateScreen;
+  case 1004:
+    return Mode::kFocusEvents;
+  case 2004:
+    return Mode::kBracketedPaste;
+  case 2026:
+    return Mode::kSynchronized;
+  case 2031:
+    return Mode::kSchemeEvents;
+  default:
+    return std::nullopt;
+  }
+}
+
+// A color as X names one, each component as sixteen bits: `rgb:RRRR/GGGG/BBBB`.
+std::string nameOf(Color color) {
+  char name[24];
+  snprintf(name, sizeof(name), "rgb:%02x%02x/%02x%02x/%02x%02x", color.red, color.red, color.green,
+           color.green, color.blue, color.blue);
+  return name;
+}
 } // namespace
 
 std::optional<std::string> pathOfFileUrl(std::string_view url, std::string *host) {
@@ -104,6 +141,15 @@ unsigned Escape::parameter(size_t index, unsigned fallback) const {
     return fallback;
   }
   return parameters_[index];
+}
+
+void Escape::beginParameter() {
+  if (count_ == kMaximumParameters) {
+    understood_ = false;
+    return;
+  }
+  parameters_[count_] = 0;
+  joined_[count_++] = colon_;
 }
 
 void Escape::saveCursor() {
@@ -154,39 +200,50 @@ void Escape::dispatchEscape(char final) {
 }
 
 // DECSET and DECRST.
-void Escape::dispatchMode(unsigned mode, bool enabled) {
-  switch (mode) {
-  case 1:
-    surface_.setMode(Mode::kApplicationCursor, enabled);
-    return;
-  case 7:
-    surface_.setMode(Mode::kWrap, enabled);
-    return;
-  case 25:
-    surface_.setMode(Mode::kCursorVisible, enabled);
-    return;
-  case 47:
-  case 1047:
-    surface_.setMode(Mode::kAlternateScreen, enabled);
-    return;
-  case 1048:
-    enabled ? saveCursor() : restoreCursor();
-    return;
-  case 1049:
-    // The cursor is saved on the screen left and restored on it.
-    if (enabled) {
-      saveCursor();
+void Escape::dispatchMode(unsigned number, bool enabled) {
+  // Alone or with the alternate screen, the cursor is kept, and returned to on the screen it was
+  // kept on.
+  auto cursor = number == 1048 || number == 1049;
+  if (cursor && enabled) {
+    saveCursor();
+  }
+  if (auto mode = modeFor(number)) {
+    surface_.setMode(*mode, enabled);
+  }
+  if (cursor && !enabled) {
+    restoreCursor();
+  }
+}
+
+// DECRQM: whether a mode is set (1) or reset (2), or not one there is (0).
+void Escape::answerMode(unsigned number) {
+  auto mode = modeFor(number);
+  auto state = !mode ? "0" : surface_.mode(*mode) ? "1" : "2";
+  surface_.answer("\33[?" + std::to_string(number) + ";" + state + "$y");
+}
+
+// A sequence with a private marker, an intermediate byte or both, which are part of what it is.
+void Escape::dispatchMarked(char final) {
+  if (marker_ == '?' && !intermediate_) {
+    if (final == 'h' || final == 'l') {
+      for (size_t index = 0; index < count_; ++index) {
+        dispatchMode(parameters_[index], final == 'h');
+      }
+    } else if (final == 'n' && parameter(0, 0) == 996) {
+      surface_.answerScheme();
     }
-    surface_.setMode(Mode::kAlternateScreen, enabled);
-    if (!enabled) {
-      restoreCursor();
+  } else if (marker_ == '?' && intermediate_ == '$') {
+    if (final == 'p') {
+      answerMode(parameter(0, 0));
     }
-    return;
-  case 2004:
-    surface_.setMode(Mode::kBracketedPaste, enabled);
-    return;
-  default:
-    return;
+  } else if (!marker_ && intermediate_ == ' ' && final == 'q') {
+    // DECSCUSR, in pairs whose first blinks, which nothing here does. Zero is the default.
+    auto shape = parameter(0, 1);
+    if (shape <= 6) {
+      surface_.setCursorShape(shape <= 2   ? CursorShape::kBlock
+                              : shape <= 4 ? CursorShape::kUnderline
+                                           : CursorShape::kBar);
+    }
   }
 }
 
@@ -194,14 +251,12 @@ void Escape::dispatch(char final) {
   if (!understood_) {
     return;
   }
-
-  // A sequence with a private marker is a DEC private mode's, each parameter a mode, or is ignored.
-  if (private_) {
-    if ((final == 'h') || (final == 'l')) {
-      for (size_t index = 0; index < count_; ++index) {
-        dispatchMode(parameters_[index], final == 'h');
-      }
-    }
+  if (marker_ || intermediate_) {
+    dispatchMarked(final);
+    return;
+  }
+  // Only a style's parameters have parts.
+  if (final != 'm' && std::find(joined_, joined_ + count_, true) != joined_ + count_) {
     return;
   }
 
@@ -280,6 +335,12 @@ void Escape::dispatch(char final) {
       surface_.put(last_);
     }
     return;
+  case 'c':
+    // DA1, what kind of terminal this is: a VT220, with color (22).
+    if (!parameter(0, 0)) {
+      surface_.answer("\33[?62;22c");
+    }
+    return;
   case 'd':
     surface_.moveToRow(count - 1);
     return;
@@ -320,70 +381,136 @@ void Escape::dispatch(char final) {
 
 void Escape::dispatchStyle() {
   // An empty SGR is reset. Unsupported attributes are ignored independently of supported ones.
-  auto total = count_ ? count_ : 1;
-  for (size_t index = 0; index < total; ++index) {
-    auto value = (index < count_) ? parameters_[index] : 0;
-    if (value == 0) {
-      surface_.resetForeground();
-      surface_.resetBackground();
-      for (auto style :
-           {Style::kBold, Style::kItalic, Style::kUnderline, Style::kReverse, Style::kStruck}) {
-        surface_.setStyle(style, false);
-      }
-    } else if ((value == 1) || (value == 22)) {
-      surface_.setStyle(Style::kBold, value == 1);
-    } else if ((value == 3) || (value == 23)) {
-      surface_.setStyle(Style::kItalic, value == 3);
-    } else if ((value == 4) || (value == 24)) {
-      surface_.setStyle(Style::kUnderline, value == 4);
-    } else if ((value == 7) || (value == 27)) {
-      surface_.setStyle(Style::kReverse, value == 7);
-    } else if ((value == 9) || (value == 29)) {
-      surface_.setStyle(Style::kStruck, value == 9);
-    } else if ((value >= 30) && (value <= 37)) {
-      surface_.setForeground(indexedColor(value - 30));
-    } else if ((value >= 40) && (value <= 47)) {
-      surface_.setBackground(indexedColor(value - 40));
-    } else if ((value >= 90) && (value <= 97)) {
-      surface_.setForeground(indexedColor(value - 90 + 8));
-    } else if ((value >= 100) && (value <= 107)) {
-      surface_.setBackground(indexedColor(value - 100 + 8));
-    } else if (value == 39) {
-      surface_.resetForeground();
-    } else if (value == 49) {
-      surface_.resetBackground();
-    } else if ((value == 38) || (value == 48)) {
-      auto foreground = value == 38;
-      if ((index + 2 < count_) && (parameters_[index + 1] == 5)) {
-        auto selected = parameters_[index + 2];
-        if (selected <= 255) {
-          if (foreground) {
-            surface_.setForeground(indexedColor(selected));
-          } else {
-            surface_.setBackground(indexedColor(selected));
-          }
-        }
-        index += 2;
-      } else if ((index + 4 < count_) && (parameters_[index + 1] == 2)) {
-        auto red = parameters_[index + 2];
-        auto green = parameters_[index + 3];
-        auto blue = parameters_[index + 4];
-        if ((red <= 255) && (green <= 255) && (blue <= 255)) {
-          Color color{static_cast<uint8_t>(red), static_cast<uint8_t>(green),
-                      static_cast<uint8_t>(blue)};
-          if (foreground) {
-            surface_.setForeground(color);
-          } else {
-            surface_.setBackground(color);
-          }
-        }
-        index += 4;
-      }
+  if (!count_) {
+    dispatchStyle(0);
+  }
+  for (size_t index = 0; index < count_;) {
+    // A parameter and the parts of it that follow colons.
+    auto value = parameters_[index];
+    auto next = index + 1;
+    while (next < count_ && joined_[next]) {
+      ++next;
     }
+    auto parts = next - index - 1;
+    if (value == 38 || value == 48 || value == 58) {
+      // Without colons, a color's parts are the parameters after it.
+      auto plain = next;
+      while (!parts && plain < count_ && !joined_[plain]) {
+        ++plain;
+      }
+      size_t taken = 0;
+      if (auto color = colorIn(index + 1, parts ? parts : plain - next, parts != 0, taken)) {
+        setColor(value, *color);
+      }
+      next += parts ? 0 : taken;
+    } else if (value == 4 && parts) {
+      auto line = parameters_[index + 1];
+      if (line <= static_cast<unsigned>(Underline::kDashed)) {
+        surface_.setUnderline(static_cast<Underline>(line));
+      }
+    } else if (!parts) {
+      dispatchStyle(value);
+    }
+    index = next;
   }
 }
 
-void Escape::dispatchString() {
+std::optional<Color> Escape::colorIn(size_t first, size_t count, bool colons, size_t &taken) const {
+  const auto *part = parameters_ + first;
+  if (count >= 2 && part[0] == 5) {
+    taken = 2;
+    return part[1] <= 255 ? std::optional(indexedColor(part[1])) : std::nullopt;
+  }
+  if (count < 4 || part[0] != 2) {
+    return std::nullopt;
+  }
+  taken = 4;
+  // Written as the standard has it, with colons, the color space comes before the components.
+  part += colons && count >= 5 ? 2 : 1;
+  if (part[0] > 255 || part[1] > 255 || part[2] > 255) {
+    return std::nullopt;
+  }
+  return Color{static_cast<uint8_t>(part[0]), static_cast<uint8_t>(part[1]),
+               static_cast<uint8_t>(part[2])};
+}
+
+void Escape::setColor(unsigned which, Color color) {
+  if (which == 38) {
+    surface_.setForeground(color);
+  } else if (which == 48) {
+    surface_.setBackground(color);
+  } else {
+    surface_.setUnderlineColor(color);
+  }
+}
+
+void Escape::dispatchStyle(unsigned value) {
+  switch (value) {
+  case 0:
+    surface_.resetForeground();
+    surface_.resetBackground();
+    surface_.resetUnderlineColor();
+    surface_.setUnderline(Underline::kNone);
+    for (auto style :
+         {Style::kBold, Style::kDim, Style::kItalic, Style::kReverse, Style::kStruck}) {
+      surface_.setStyle(style, false);
+    }
+    return;
+  case 1:
+    surface_.setStyle(Style::kBold, true);
+    return;
+  case 2:
+    surface_.setStyle(Style::kDim, true);
+    return;
+  case 22:
+    surface_.setStyle(Style::kBold, false);
+    surface_.setStyle(Style::kDim, false);
+    return;
+  case 3:
+  case 23:
+    surface_.setStyle(Style::kItalic, value == 3);
+    return;
+  case 4:
+    surface_.setUnderline(Underline::kSingle);
+    return;
+  case 21:
+    surface_.setUnderline(Underline::kDouble);
+    return;
+  case 24:
+    surface_.setUnderline(Underline::kNone);
+    return;
+  case 7:
+  case 27:
+    surface_.setStyle(Style::kReverse, value == 7);
+    return;
+  case 9:
+  case 29:
+    surface_.setStyle(Style::kStruck, value == 9);
+    return;
+  case 39:
+    surface_.resetForeground();
+    return;
+  case 49:
+    surface_.resetBackground();
+    return;
+  case 59:
+    surface_.resetUnderlineColor();
+    return;
+  default:
+    break;
+  }
+  if (value >= 30 && value <= 37) {
+    surface_.setForeground(indexedColor(value - 30));
+  } else if (value >= 40 && value <= 47) {
+    surface_.setBackground(indexedColor(value - 40));
+  } else if (value >= 90 && value <= 97) {
+    surface_.setForeground(indexedColor(value - 90 + 8));
+  } else if (value >= 100 && value <= 107) {
+    surface_.setBackground(indexedColor(value - 100 + 8));
+  }
+}
+
+void Escape::dispatchString(std::string_view terminator) {
   if (kind_ == String::kApplication) {
     if (string_.starts_with(description::kPiece)) {
       surface_.describe(std::string_view(string_).substr(description::kPiece.size()));
@@ -406,6 +533,10 @@ void Escape::dispatchString() {
     if (auto semicolon = uri.find(';'); semicolon != std::string_view::npos) {
       surface_.setLink(uri.substr(semicolon + 1));
     }
+  } else if (string_ == "10;?" || string_ == "11;?") {
+    // What the default colors are, which a program goes by to choose ones that can be read.
+    auto color = string_ == "10;?" ? surface_.defaultForeground() : surface_.defaultBackground();
+    surface_.answer("\33]" + string_.substr(0, 3) + nameOf(color) + std::string(terminator));
   } else if (string_.starts_with("7501;")) {
     auto report = std::string_view(string_).substr(5);
     if (report == "?") {
@@ -519,12 +650,9 @@ void Escape::write(char byte) {
     if (byte == '[') {
       state_ = State::kParameters;
       count_ = 0;
-      digits_ = false;
+      digits_ = colon_ = false;
       understood_ = true;
-      private_ = false;
-      for (auto &value : parameters_) {
-        value = 0;
-      }
+      marker_ = intermediate_ = 0;
       return;
     }
 
@@ -563,7 +691,7 @@ void Escape::write(char byte) {
     // ST (`ESC \`) ends any control string, and BEL ends one as xterm accepts it for OSC. CAN and
     // SUB cancel it.
     if (byte == '\7') {
-      dispatchString();
+      dispatchString("\7");
       state_ = State::kText;
       return;
     }
@@ -592,7 +720,7 @@ void Escape::write(char byte) {
   case State::kStringEscape:
     // Anything but the backslash of ST abandons the string and starts the escape sequence it began.
     if (byte == '\\') {
-      dispatchString();
+      dispatchString("\33\\");
       state_ = State::kText;
       return;
     }
@@ -602,42 +730,37 @@ void Escape::write(char byte) {
     return;
 
   case State::kParameters:
-    if ((byte >= '0') && (byte <= '9')) {
+    // Parameters come before any intermediate byte.
+    if ((byte >= '0') && (byte <= '9') && !intermediate_) {
       if (!digits_) {
         digits_ = true;
-        if (count_ < kMaximumParameters) {
-          ++count_;
-        } else {
-          understood_ = false;
-        }
+        beginParameter();
       }
-
-      if (count_ && (count_ <= kMaximumParameters)) {
-        auto &value = parameters_[count_ - 1];
-        value = value * 10 + static_cast<unsigned>(byte - '0');
-        if (value > kMaximumParameter) {
-          value = kMaximumParameter;
-        }
-      }
+      auto &value = parameters_[count_ - 1];
+      value = std::min(value * 10 + static_cast<unsigned>(byte - '0'), kMaximumParameter);
       return;
     }
 
-    if (byte == ';') {
-      if (!digits_ && (count_ < kMaximumParameters)) {
-        ++count_;
+    if ((byte == ';' || byte == ':') && !intermediate_) {
+      if (!digits_) {
+        beginParameter();
       }
       digits_ = false;
+      colon_ = byte == ':';
       return;
     }
 
-    // `?` before any parameter marks a DEC private mode.
-    if ((byte == '?') && !count_ && !digits_ && !private_) {
-      private_ = true;
+    if ((byte >= '<') && (byte <= '?') && !count_ && !marker_ && !intermediate_) {
+      marker_ = byte;
       return;
     }
 
-    // Another private marker or an intermediate byte. No supported sequence has one, so the
-    // sequence is consumed and ignored.
+    if ((byte >= 0x20) && (byte < 0x30) && !intermediate_) {
+      intermediate_ = byte;
+      return;
+    }
+
+    // Out of its place, or a second intermediate byte: the sequence is consumed and ignored.
     if ((byte >= 0x20) && (byte < 0x40)) {
       understood_ = false;
       return;

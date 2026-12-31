@@ -23,8 +23,15 @@ enum class Erase { kToEnd, kToStart, kAll };
 // and what is typed next is the command, the command's output began, and the command finished.
 enum class CommandMark { kPrompt, kInput, kOutput, kFinished };
 
-// How text is drawn, besides its colors. Reverse exchanges the two colors when the text is drawn.
-enum class Style { kBold, kItalic, kUnderline, kReverse, kStruck };
+// How text is drawn, besides its colors and the line under it. Reverse exchanges the two colors
+// when the text is drawn.
+enum class Style { kBold, kDim, kItalic, kReverse, kStruck };
+
+// The line under text.
+enum class Underline : uint8_t { kNone, kSingle, kDouble, kCurly, kDotted, kDashed };
+
+// What marks the cursor's cell: all of it, a line under it or a bar at its left.
+enum class CursorShape : uint8_t { kBlock, kUnderline, kBar };
 
 // What a program turns on and off for as long as it draws. See services/terminal.md#modes.
 enum class Mode {
@@ -41,6 +48,13 @@ enum class Mode {
   // The program draws on a screen of its own, without scrollback, and the one before comes back as
   // it was when this is reset.
   kAlternateScreen,
+  // The program is told when the window gains and loses the keyboard.
+  kFocusEvents,
+  // What is written is not shown until this is reset, or has been set too long, so that a screen
+  // drawn in several writes is seen whole.
+  kSynchronized,
+  // The program is told when the scheme changes, as answerScheme does.
+  kSchemeEvents,
 };
 
 // The absolute path a `file://host/path` URL names, decoding `%XX`, and in `host` the host if
@@ -128,7 +142,22 @@ public:
   virtual void resetBackground() = 0;
   virtual void setStyle(Style style, bool enabled) = 0;
 
+  // The line under text, and its color, which is the text's own once reset.
+  virtual void setUnderline(Underline underline) = 0;
+  virtual void setUnderlineColor(Color color) = 0;
+  virtual void resetUnderlineColor() = 0;
+
+  virtual void setCursorShape(CursorShape shape) = 0;
+
   virtual void setMode(Mode mode, bool enabled) = 0;
+  virtual bool mode(Mode mode) const = 0;
+
+  // The pixels text is drawn in, or on, where no color was set, for a program that asks for them;
+  // and to answer, as `answer` does, whether they are dark or light: `ESC [ ? 997 ; 1 n` for text
+  // on a dark background and 2 for text on a light one.
+  virtual Color defaultForeground() const = 0;
+  virtual Color defaultBackground() const = 0;
+  virtual void answerScheme() = 0;
 
   // Returns to a blank screen with every mode, margin and color as it began.
   virtual void reset() = 0;
@@ -181,12 +210,12 @@ private:
   // one choosing a character set, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 133 and 7501, and an APC that begins as a
-  // table's piece does, are dispatched; other control strings are dropped.
+  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 10, 11, 133 and 7501, and an APC that
+  // begins as a table's piece does, are dispatched; other control strings are dropped.
   enum class State { kText, kEscape, kIntermediate, kParameters, kString, kStringEscape };
 
-  // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
-  static constexpr size_t kMaximumParameters = 16;
+  // Three RGB colors, text, background and underline, and ordinary attributes around them.
+  static constexpr size_t kMaximumParameters = 32;
 
   // The longest control string acted on. A longer one, such as an image or copied text, is consumed
   // through its terminator and dropped, so none of it is drawn. Shell integration strings (a host
@@ -194,27 +223,41 @@ private:
   static constexpr size_t kMaximumString = 4096;
   static_assert(kMaximumString >= description::kMaximumPiece);
 
+  // The parameter at `index`, or `fallback` for one absent, empty or zero.
   unsigned parameter(size_t index, unsigned fallback) const;
+  void beginParameter();
   void text(char byte);
   void flushText();
   void put(char32_t character);
   void dispatchEscape(char final);
   void dispatch(char final);
-  void dispatchMode(unsigned mode, bool enabled);
+  void dispatchMarked(char final);
+  void dispatchMode(unsigned number, bool enabled);
+  void answerMode(unsigned number);
   void dispatchStyle();
-  void dispatchString();
+  void dispatchStyle(unsigned value);
+  // The color parameters [first, first + count) give after a 38, 48 or 58, separated by colons or
+  // not, and how many of them it took, zero for no color.
+  std::optional<Color> colorIn(size_t first, size_t count, bool colons, size_t &taken) const;
+  void setColor(unsigned which, Color color);
+  // `terminator` is how the string ended, which an answer to it ends the same way.
+  void dispatchString(std::string_view terminator);
   void saveCursor();
   void restoreCursor();
 
   Surface &surface_;
   State state_ = State::kText;
+  // A control sequence's parameters, and whether each follows a colon, which makes it part of the
+  // one before.
   unsigned parameters_[kMaximumParameters] = {};
+  bool joined_[kMaximumParameters] = {};
   size_t count_ = 0;
   bool digits_ = false;
+  bool colon_ = false;
   bool understood_ = true;
-  // The sequence began with `?`, a DEC private mode: only set and reset are dispatched.
-  bool private_ = false;
-  // An escape sequence's first intermediate byte.
+  // The private marker a control sequence began with, `<`, `=`, `>` or `?`, or zero.
+  char marker_ = 0;
+  // An escape or control sequence's first intermediate byte, or zero.
   char intermediate_ = 0;
   // Whether `_` to `~` are DEC's line drawing characters, and whether they were when the cursor was
   // last saved, since a saved cursor keeps its character set.

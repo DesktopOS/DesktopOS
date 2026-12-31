@@ -2889,7 +2889,8 @@ base::Task terminalSelectionTests(Harness &test) {
   write("\33[0m\33[H\33[2J");
   std::string wide(screen.columns() + 3, 'w');
   run("kept",
-      "\33[1;31mred\33[0m \33[38;2;1;2;3;44mown\33[0m \33]8;;https://example/k\7link\33]8;;\7\r\n",
+      "\33[1;31mred\33[0m \33[2;4:3;58:5:9;38;2;1;2;3;44mown\33[0m "
+      "\33]8;;https://example/k\7link\33]8;;\7\r\n",
       "3");
   run("wide", wide + "\r\n", "0");
   write("\33]133;A\7$ \33]133;B\7");
@@ -3214,10 +3215,14 @@ base::Task terminalEditingTests(Harness &test) {
     co_return test.pixels;
   };
   auto plain = co_await drawn("Style");
-  for (auto style : {"\33[3mStyle", "\33[4mStyle", "\33[7mStyle", "\33[9mStyle"}) {
-    test.check(co_await drawn(style) != plain, "a style changes how text is drawn");
+  std::vector<std::vector<uint32_t>> styled = {plain};
+  for (auto style : {"2", "3", "4", "4:2", "4:3", "4:4", "4:5", "4;58:5:9", "7", "9"}) {
+    auto pixels = co_await drawn("\33[" + std::string(style) + "mStyle");
+    test.check(std::ranges::find(styled, pixels) == styled.end(),
+               "each style changes how text is drawn");
+    styled.push_back(std::move(pixels));
   }
-  test.check(co_await drawn("\33[3;4;7;9m\33[23;24;27;29mStyle") == plain,
+  test.check(co_await drawn("\33[1;2;3;4:3;58;5;9;7;9m\33[22;23;24;27;29mStyle") == plain,
              "a style cleared leaves text as it was");
   test.check(co_await drawn("\33[7mStyle") ==
                  co_await drawn("\33[38;2;0;0;0;48;2;200;200;200mStyle"),
@@ -3266,6 +3271,45 @@ base::Task terminalEditingTests(Harness &test) {
   test.check(co_await screen.show(true) && test.pixels == hidden, "a hidden cursor is not shown");
   write("\33[?25h");
   test.check(co_await screen.show(true) && test.pixels != hidden, "a cursor shown again is");
+
+  // The cursor takes the shape asked for.
+  std::vector<std::vector<uint32_t>> shapes = {hidden};
+  for (auto shape : {"\33[2 q", "\33[4 q", "\33[6 q"}) {
+    write(shape);
+    test.check(co_await screen.show(true) && std::ranges::find(shapes, test.pixels) == shapes.end(),
+               "each cursor shape is drawn");
+    shapes.push_back(test.pixels);
+  }
+  write("\33[ q");
+  test.check(co_await screen.show(true) && test.pixels == shapes[1], "the first shape is a block");
+
+  // What a program holds is not shown until it says so, whoever asks, and all at once.
+  write("\33[?2026hy");
+  test.check(screen.heldUntil() > terminal::monotonicMicroseconds() && co_await screen.show(true) &&
+                 test.pixels == shapes[1],
+             "what a program holds is not shown");
+  write("z\33[?2026l");
+  test.check(!screen.heldUntil() && co_await screen.show(true) && test.pixels != shapes[1] &&
+                 contents() == "xyz",
+             "what a program held is shown once it is whole");
+
+  // A program is told the scheme as it changes, once it has asked to be.
+  terminal::Screen::Scheme light = {.foreground = 0x101010, .background = 0xf0f0f0};
+  auto dark = screen.scheme();
+  screen.setScheme(light);
+  test.check(screen.takeAnswer().empty(), "a program that did not ask is not told of a scheme");
+  write("\33[?2031h");
+  screen.setScheme(dark);
+  screen.setScheme(light);
+  write("\33]11;?\7");
+  test.check(screen.takeAnswer() == "\33[?997;1n\33[?997;2n\33]11;rgb:f0f0/f0f0/f0f0\7",
+             "a program is told of a scheme, and what its colors are");
+  screen.setScheme(dark);
+
+  // A newline alone keeps its column, as one from a program whose output is not processed.
+  std::string_view unprocessed = "\33[H\33[2Jab\ncd";
+  escape.write(unprocessed.data(), unprocessed.size());
+  test.check(contents() == "ab\n  cd", "a newline alone keeps the column");
 
   // A reset undoes all of it.
   holds("\33[?1049h\33[?25l\33[2;3r\33[4h\33[7m\33cabc\33[Gd", "dbc",

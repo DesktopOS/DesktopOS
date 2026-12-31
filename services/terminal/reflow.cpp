@@ -281,7 +281,7 @@ void Screen::reflow(uint32_t columns, uint32_t rows) {
             : 0;
   }
   // At the end of a full row, the next character begins the row after.
-  pending_ = wrap_ && cursor.column == columns_ && !cut;
+  pending_ = mode(Mode::kWrap) && cursor.column == columns_ && !cut;
   x_ = std::min(cursor.column, columns_ - 1);
   y_ = static_cast<uint32_t>(cursor.line - retired_);
   saved_.x = std::min(saved.column, columns_ - 1);

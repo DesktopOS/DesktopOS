@@ -68,6 +68,7 @@
 // Use Logger for diagnostics; printf would write to whatever started this terminal.
 namespace {
 
+using desktop::terminal::Mode;
 using desktop::terminal::monotonicMicroseconds;
 using desktop::terminal::Screen;
 
@@ -209,15 +210,14 @@ public:
         keys_.resetKeys();
         continue;
       }
-      keys_.setApplicationCursor(screen_.applicationCursor());
+      keys_.setApplicationCursor(screen_.mode(Mode::kApplicationCursor));
       if (event.kind == desktop::window::Input::kScroll) {
         if (screen_.alternate()) {
           // A program's own screen has no scrollback, so the wheel moves in the program.
           auto rows = screen_.wheelRows(event.scrollVertical);
           auto bytes = keys_.arrows(rows > 0, static_cast<uint32_t>(std::abs(rows)));
-          if (!ended_ && !bytes.empty() && !terminal_.mode().canonical &&
-              bytes.size() <= terminal_.room()) {
-            (void)terminal_.type(bytes.data(), bytes.size());
+          if (!terminal_.mode().canonical) {
+            (void)send(bytes);
           }
         } else {
           screen_.wheel(event.scrollVertical);
@@ -343,7 +343,12 @@ public:
     screen_.cancelPointer();
     terminal_.event().signal(0, desktop::base::kTerminalReading);
   }
-  void appearanceChanged() { queuePresent(); }
+
+  // The colors, the font of what is over the text or the settings are other ones.
+  void appearanceChanged() {
+    answer();
+    queuePresent();
+  }
 
   // The program this terminal runs has begun, and `name` is what its window's status calls it.
   void began(std::string name) {
@@ -423,18 +428,26 @@ private:
   }
 
   // Types what the program's questions were answered with, unless there is no room for it.
-  void answer() {
-    auto answer = screen_.takeAnswer();
-    if (!ended_ && !answer.empty() && answer.size() <= terminal_.room()) {
-      (void)terminal_.type(answer.data(), answer.size());
+  void answer() { (void)send(screen_.takeAnswer()); }
+
+  // Types bytes a person did not, all of them or none. Whether they were typed.
+  bool send(std::string_view bytes) {
+    if (ended_ || bytes.empty() || bytes.size() > terminal_.room()) {
+      return false;
     }
+    (void)terminal_.type(bytes.data(), bytes.size());
+    return true;
   }
 
   // What input says of the window's status: a person looking at it ends the news in it.
   void heardStatus(const desktop::window::Event &event) {
     using desktop::window::Input;
     if (event.kind == Input::kFocused || event.kind == Input::kUnfocused) {
-      focused_ = event.kind == Input::kFocused;
+      auto focused = event.kind == Input::kFocused;
+      if (focused != focused_ && screen_.mode(Mode::kFocusEvents)) {
+        (void)send(focused ? "\33[I" : "\33[O");
+      }
+      focused_ = focused;
     } else if (event.kind == Input::kStatusSeen) {
       // The compositor has taken it away.
       if (desktop::window::endsOnceSeen(told_.state)) {
@@ -718,7 +731,7 @@ private:
   // The same, marked as a paste only where `pasted`.
   bool typeText(std::string_view text, bool pasted) {
     auto canonical = terminal_.mode().canonical;
-    auto bytes = keys_.paste(text, pasted && screen_.bracketedPaste() && !canonical,
+    auto bytes = keys_.paste(text, pasted && screen_.mode(Mode::kBracketedPaste) && !canonical,
                              canonical ? desktop::base::kTerminalLine : 0);
     moveView();
     if (!canonical && (bytes.size() > terminal_.room())) {
@@ -912,7 +925,9 @@ private:
   // a burst costs one timer setting rather than one each.
   void pace() {
     lastOutput_ = monotonicMicroseconds();
-    if (pacing_) {
+    // Waiting for a program to say what it writes is whole, which it may just have.
+    auto held = std::exchange(held_, false);
+    if (pacing_ && !held) {
       return;
     }
     pacing_ = true;
@@ -941,6 +956,15 @@ private:
       auto now = monotonicMicroseconds();
       auto quiet = lastOutput_ + kOutputQuiet;
       auto held = firstOutput_ + kOutputHeld;
+      // A program that has it held is waited for, up to a point. See services/terminal.md#modes.
+      if (auto until = screen_.heldUntil(); until && now >= until) {
+        screen_.setMode(Mode::kSynchronized, false);
+      } else if (until && now >= quiet) {
+        held_ = true;
+        paceTimer_.set(desktop::base::Deadline(std::chrono::microseconds(until)),
+                       std::chrono::microseconds(kPaceSlack));
+        continue;
+      }
       if (now >= quiet) {
         pacing_ = false;
         (void)co_await screen_.show(true);
@@ -974,6 +998,10 @@ private:
   // Presents at once with the cursor shown, ending any held output.
   desktop::base::Async<bool> settle() {
     offer();
+    if (screen_.heldUntil()) {
+      pace();
+      co_return true;
+    }
     if (pacing_) {
       pacing_ = false;
       (void)paceTimer_.cancel();
@@ -998,6 +1026,7 @@ private:
   // Output pacing; see pace(). Times are monotonic microseconds.
   static constexpr uint64_t kPaceSlack = 1000;
   bool pacing_ = false;
+  bool held_ = false; // Whether paceTimer_ waits for heldUntil().
   uint64_t firstOutput_ = 0;
   uint64_t lastOutput_ = 0;
   desktop::base::Timer paceTimer_ = desktop::base::Timer::create();

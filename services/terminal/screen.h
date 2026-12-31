@@ -19,6 +19,9 @@
 
 namespace desktop::terminal {
 
+// A mode's bit in a set of them.
+constexpr uint32_t bitOf(Mode mode) { return 1u << static_cast<unsigned>(mode); }
+
 // The time presses, output and commands are timed by.
 uint64_t monotonicMicroseconds();
 
@@ -80,9 +83,13 @@ private:
     // The link it is part of: an index into links_, zero for none.
     uint16_t link = 0;
 
+    // The line under it, and its color: an index into underlineInks_, zero for the text's own.
+    uint8_t underlineInk = 0;
+    Underline underline : 3 = Underline::kNone;
+
     bool bold : 1 = false;
+    bool dim : 1 = false;
     bool italic : 1 = false;
-    bool underline : 1 = false;
     bool struck : 1 = false;
 
     // Drawn with its two colors exchanged.
@@ -98,13 +105,14 @@ private:
 
     bool operator==(const Cell &) const = default;
   };
+  static_assert(sizeof(Cell) == 20);
 
   // What the image shows in one viewport cell. A glyph is clipped to its cell, so a cell's pixels
-  // depend only on it and whether the cursor inverts it; a cell showing what it should is left
-  // alone. Invalid entries describe pixels that show no cell, as in a new image.
+  // depend only on it and the cursor that is over it, if any; a cell showing what it should is
+  // left alone. Invalid entries describe pixels that show no cell, as in a new image.
   struct Painted {
     Cell cell;
-    bool cursor = false;
+    std::optional<CursorShape> cursor;
     bool selected = false;
     bool valid = false;
 
@@ -157,7 +165,17 @@ public:
   void resetForeground() override;
   void resetBackground() override;
   void setStyle(Style style, bool enabled) override;
+  void setUnderline(Underline underline) override { pen_.underline = underline; }
+  void setUnderlineColor(desktop::terminal::Color color) override;
+  void resetUnderlineColor() override { pen_.underlineInk = 0; }
+  void setCursorShape(CursorShape shape) override;
   void setMode(Mode mode, bool enabled) override;
+  bool mode(Mode mode) const override {
+    return mode == Mode::kAlternateScreen ? alternate() : (modes_ & bitOf(mode)) != 0;
+  }
+  desktop::terminal::Color defaultForeground() const override;
+  desktop::terminal::Color defaultBackground() const override;
+  void answerScheme() override;
   void reset() override;
   void setTitle(std::string_view title) override;
   void setDirectory(std::string_view path) override { directory_ = path; }
@@ -252,11 +270,9 @@ public:
   float panelX() const;
   float panelY() const;
 
-  // Whether the program has asked for pasted text to be marked; see Keys::paste.
-  bool bracketedPaste() const { return bracketedPaste_; }
-
-  // Whether the arrows, Home and End send their application sequences; see Keys::accept.
-  bool applicationCursor() const { return applicationCursor_; }
+  // When what is written is shown even though a program has asked for it to be held
+  // (Mode::kSynchronized), in monotonic microseconds, or zero with nothing held.
+  uint64_t heldUntil() const { return mode(Mode::kSynchronized) ? heldUntil_ : 0; }
 
   // Whether the program draws on a screen of its own. It has no scrollback to view.
   bool alternate() const { return primary_.has_value(); }
@@ -277,6 +293,7 @@ public:
   // Sends a pending title and presents changed cells. `cursor` shows the cursor where writing left
   // it; otherwise it is hidden. The terminal shows it only once output pauses, since a program
   // draws a screen in several writes and the cursor would mark wherever each one happened to end.
+  // Shows nothing while a program holds what it writes; see heldUntil().
   desktop::base::Async<bool> show(bool cursor);
 
   // Where the caret of what is shown over the text, as the Find bar, is while it has the keyboard,
@@ -319,7 +336,8 @@ public:
   void cancelPointer();
   void setColors(const ui::Colors &colors);
 
-  // The colors cells are drawn in. A different scheme repaints every row.
+  // The colors cells are drawn in. A different scheme repaints every row, and a program that asked
+  // to be told of it is.
   void setScheme(const Scheme &scheme);
   const Scheme &scheme() const { return scheme_; }
 
@@ -560,9 +578,11 @@ private:
   struct Pen {
     uint32_t foreground = kDefaultInk;
     uint32_t background = kDefaultInk;
+    uint8_t underlineInk = 0;
+    Underline underline = Underline::kNone;
     bool bold = false;
+    bool dim = false;
     bool italic = false;
-    bool underline = false;
     bool struck = false;
     bool reverse = false;
   };
@@ -645,7 +665,12 @@ private:
   // dirty(), for a row whose text a program wrote or erased, which is no longer a table's.
   void written(uint32_t row);
 
-  // The cursor is an inverted cell, painted with its row. It is shown once output pauses and lifted
+  // Draws the line under a character `span` cells wide, from `left`, in the cell row at `top`.
+  void paintUnderline(SkCanvas &canvas, Underline underline, uint32_t left, float top,
+                      uint32_t span, const SkPaint &paint) const;
+
+  // The cursor inverts its cell, or the part its shape takes, and is painted with its row. It is
+  // shown once output pauses and lifted
   // before anything else changes, so it is never visible while the screen changes.
   void lift();
   void place();
@@ -717,6 +742,11 @@ private:
   std::vector<std::u32string> marks_ = {{}};
   std::unordered_map<std::u32string, uint16_t> markIndices_;
 
+  // The colors underlines have been given, which cells name by index. Index zero stands for the
+  // text's own, which every color past the last there is room for is drawn in.
+  static constexpr size_t kMaximumUnderlineInks = 256;
+  std::vector<uint32_t> underlineInks_ = {kDefaultInk};
+
   // Oldest first. A row can be shorter than the screen is wide, with blanks past its end.
   // viewOffset_ is measured backwards from the live grid's first row.
   std::deque<Line> history_;
@@ -766,11 +796,15 @@ private:
   float clickX_ = 0, clickY_ = 0;
   unsigned clicks_ = 0;
 
-  bool bracketedPaste_ = false;
-  bool applicationCursor_ = false;
-  bool cursorVisible_ = true;
-  bool wrap_ = true;
-  bool insert_ = false;
+  // The modes programs turn on and off, a bit each, but for the alternate screen's, which is
+  // whether primary_ is held.
+  static constexpr uint32_t kModesAtFirst = bitOf(Mode::kWrap) | bitOf(Mode::kCursorVisible);
+  uint32_t modes_ = kModesAtFirst;
+  CursorShape cursorShape_ = CursorShape::kBlock;
+
+  // How long a program can hold what it writes, in microseconds; see heldUntil().
+  static constexpr uint64_t kHeldAtMost = 1000000;
+  uint64_t heldUntil_ = 0;
 
   // The rows that scroll, [marginTop_, marginBottom_): all of them unless a program limits them.
   uint32_t marginTop_ = 0;

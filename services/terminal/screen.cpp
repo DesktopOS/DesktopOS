@@ -3,6 +3,7 @@
 #define _DEFAULT_SOURCE 1
 
 #include "screen.h"
+#include "include/core/SkPathBuilder.h"
 #include <algorithm>
 #include <base/clock.h>
 #include <base/log.h>
@@ -949,6 +950,9 @@ void Screen::setScheme(const Scheme &scheme) {
     return;
   }
   scheme_ = scheme;
+  if (mode(Mode::kSchemeEvents)) {
+    answerScheme();
+  }
   // Cells name their colors, so every painted cell is now out of date though none changed, as is
   // what is beside a table.
   std::fill(painted_.begin(), painted_.end(), Painted{});
@@ -1178,7 +1182,9 @@ void Screen::paint(uint32_t row) {
   matchRow(row);
   auto wanted = [&](uint32_t column) {
     return Painted{shownCell(column, row, badge),
-                   cursorShown_ && (cursorY_ == row) && (cursorX_ == column),
+                   cursorShown_ && (cursorY_ == row) && (cursorX_ == column)
+                       ? std::optional(cursorShape_)
+                       : std::nullopt,
                    column >= selectedFrom && column < selectedTo,
                    true,
                    jumped && column == 0,
@@ -1197,6 +1203,68 @@ void Screen::paint(uint32_t row) {
     }
     paintCells(row, first, column);
     dirtyRows_[row] = true;
+  }
+}
+
+namespace {
+// Dim text, a way from its own color toward what is behind it.
+uint32_t dimmed(uint32_t ink, uint32_t paper) {
+  auto part = [&](unsigned shift) {
+    return (((ink >> shift) & 0xff) * 3 + ((paper >> shift) & 0xff) * 2) / 5 << shift;
+  };
+  return part(16) | part(8) | part(0);
+}
+} // namespace
+
+// Clipped to the character's cells by the caller. A line that repeats does so where the cells
+// beside it leave off.
+void Screen::paintUnderline(SkCanvas &canvas, Underline underline, uint32_t left, float top,
+                            uint32_t span, const SkPaint &paint) const {
+  auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+  auto thickness = std::max(1.0f, std::round(scale));
+  auto bottom = top + cellHeight();
+  auto right = static_cast<float>(left + span * cellWidth());
+  auto width = static_cast<float>(cellWidth());
+  auto line = [&](float from, float to, float below) {
+    canvas.drawRect(SkRect::MakeLTRB(from, below - thickness, to, below), paint);
+  };
+  switch (underline) {
+  case Underline::kNone:
+    return;
+  case Underline::kSingle:
+    line(left, right, bottom);
+    return;
+  case Underline::kDouble:
+    line(left, right, bottom);
+    line(left, right, bottom - 2 * thickness);
+    return;
+  case Underline::kCurly: {
+    // A wave to a cell. A curve reaches half as far as the point that bends it.
+    auto height = std::max(thickness, std::round(width / 6));
+    auto middle = bottom - height - thickness / 2;
+    SkPathBuilder wave;
+    wave.moveTo(left, middle);
+    for (float x = left; x < right; x += width) {
+      wave.quadTo(x + width / 4, middle - 2 * height, x + width / 2, middle);
+      wave.quadTo(x + width * 3 / 4, middle + 2 * height, x + width, middle);
+    }
+    auto stroke = paint;
+    stroke.setStyle(SkPaint::kStroke_Style);
+    stroke.setStrokeWidth(thickness);
+    stroke.setAntiAlias(true);
+    canvas.drawPath(wave.detach(), stroke);
+    return;
+  }
+  case Underline::kDotted:
+    for (float x = left - std::fmod(left, 2 * thickness); x < right; x += 2 * thickness) {
+      line(x, x + thickness, bottom);
+    }
+    return;
+  case Underline::kDashed:
+    for (float x = left; x < right; x += width) {
+      line(x, x + std::round(width * 0.6f), bottom);
+    }
+    return;
   }
 }
 
@@ -1228,8 +1296,9 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
                         : pixelFor(cell.background, scheme_.background);
   };
   auto ink = [&](const Cell &cell) {
-    return cell.reverse ? pixelFor(cell.background, scheme_.background)
-                        : pixelFor(cell.foreground, scheme_.foreground);
+    auto pixels = cell.reverse ? pixelFor(cell.background, scheme_.background)
+                               : pixelFor(cell.foreground, scheme_.foreground);
+    return cell.dim ? dimmed(pixels, paper(cell)) : pixels;
   };
   auto backgroundAt = [&](uint32_t column) {
     return selected(column)          ? colors_.selection
@@ -1252,7 +1321,7 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
 
   for (uint32_t column = first; column < last; ++column) {
     const auto cell = shownCell(column, row, badge);
-    auto lined = cell.underline || cell.struck;
+    auto lined = cell.underline != Underline::kNone || cell.struck;
     if ((cell.character == ' ' && !cell.marks && !lined) || cell.tail) {
       continue;
     }
@@ -1271,15 +1340,19 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     auto thickness = std::max(1.0f, std::round(scale));
     // A link is underlined, faintly until the pointer is over it or where the program underlines
     // it itself.
-    if (cell.link || cell.underline) {
-      SkPaint underline;
-      underline.setColor(color);
-      if (!cell.underline && cell.link != hovered_) {
-        underline.setAlphaf(0.5f);
+    if (cell.underline != Underline::kNone) {
+      SkPaint line;
+      line.setColor(cell.underlineInk && !selected(column) && !matchedColumns_[column]
+                        ? drawing::opaque(pixelFor(underlineInks_[cell.underlineInk], 0))
+                        : color);
+      paintUnderline(canvas, cell.underline, left, top, span, line);
+    } else if (cell.link) {
+      SkPaint line;
+      line.setColor(color);
+      if (cell.link != hovered_) {
+        line.setAlphaf(0.5f);
       }
-      canvas.drawRect(
-          SkRect::MakeXYWH(left, top + cellHeight() - thickness, span * cellWidth(), thickness),
-          underline);
+      paintUnderline(canvas, Underline::kSingle, left, top, span, line);
     }
     if (cell.struck) {
       // Through the middle of a lower-case letter, about a third of the ascent up.
@@ -1326,8 +1399,15 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     SkPaint inverse;
     inverse.setColor(SK_ColorWHITE);
     inverse.setBlendMode(SkBlendMode::kDifference);
-    canvas.drawRect(SkRect::MakeXYWH(cursorX_ * cellWidth(), top, cellWidth(), cellHeight()),
-                    inverse);
+    auto cell = SkRect::MakeXYWH(cursorX_ * cellWidth(), top, cellWidth(), cellHeight());
+    auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+    auto thickness = std::max(1.0f, std::round(2 * scale));
+    if (cursorShape_ == CursorShape::kUnderline) {
+      cell.fTop = cell.fBottom - thickness;
+    } else if (cursorShape_ == CursorShape::kBar) {
+      cell.fRight = cell.fLeft + thickness;
+    }
+    canvas.drawRect(cell, inverse);
   }
 }
 
@@ -1424,9 +1504,11 @@ Screen::Cell Screen::penCell(char32_t character) const {
           .foreground = pen_.foreground,
           .background = pen_.background,
           .link = link_,
-          .bold = pen_.bold,
-          .italic = pen_.italic,
+          .underlineInk = pen_.underlineInk,
           .underline = pen_.underline,
+          .bold = pen_.bold,
+          .dim = pen_.dim,
+          .italic = pen_.italic,
           .struck = pen_.struck,
           .reverse = pen_.reverse};
 }
@@ -1628,7 +1710,7 @@ void Screen::put(char32_t character) {
   // A wide character never straddles the edge: one that would starts the next line, as xterm does,
   // or takes the last two columns when lines do not wrap.
   if (columns == 2 && x_ + 1 >= columns_) {
-    if (wrap_) {
+    if (mode(Mode::kWrap)) {
       unsplit(y_, x_);
       cellAt(x_, y_) = blankCell();
       cellAt(x_, y_).spare = true;
@@ -1640,7 +1722,7 @@ void Screen::put(char32_t character) {
     }
   }
 
-  if (insert_) {
+  if (mode(Mode::kInsert)) {
     insertCells(static_cast<unsigned>(columns));
   }
   draw(character, columns);
@@ -1649,7 +1731,7 @@ void Screen::put(char32_t character) {
     x_ += columns;
   } else {
     x_ = columns_ - 1;
-    pending_ = wrap_;
+    pending_ = mode(Mode::kWrap);
   }
 }
 
@@ -1862,11 +1944,11 @@ void Screen::setStyle(Style style, bool enabled) {
   case Style::kBold:
     pen_.bold = enabled;
     return;
+  case Style::kDim:
+    pen_.dim = enabled;
+    return;
   case Style::kItalic:
     pen_.italic = enabled;
-    return;
-  case Style::kUnderline:
-    pen_.underline = enabled;
     return;
   case Style::kReverse:
     pen_.reverse = enabled;
@@ -1877,29 +1959,42 @@ void Screen::setStyle(Style style, bool enabled) {
   }
 }
 
-void Screen::setMode(Mode mode, bool enabled) {
-  switch (mode) {
-  case Mode::kInsert:
-    insert_ = enabled;
-    return;
-  case Mode::kApplicationCursor:
-    applicationCursor_ = enabled;
-    return;
-  case Mode::kWrap:
-    wrap_ = enabled;
-    pending_ = pending_ && enabled;
-    return;
-  case Mode::kCursorVisible:
-    // Shown again when output is next presented; see show().
-    cursorVisible_ = enabled;
-    if (!enabled) {
-      lift();
+void Screen::setUnderlineColor(desktop::terminal::Color color) {
+  auto ink = inkFor(color);
+  auto known = std::ranges::find(underlineInks_, ink);
+  if (known == underlineInks_.end()) {
+    if (underlineInks_.size() == kMaximumUnderlineInks) {
+      pen_.underlineInk = 0;
+      return;
     }
-    return;
-  case Mode::kBracketedPaste:
-    bracketedPaste_ = enabled;
-    return;
-  case Mode::kAlternateScreen:
+    known = underlineInks_.insert(known, ink);
+  }
+  pen_.underlineInk = static_cast<uint8_t>(known - underlineInks_.begin());
+}
+
+void Screen::setCursorShape(CursorShape shape) {
+  // Drawn in its new shape when output is next presented; see show().
+  if (shape != cursorShape_) {
+    lift();
+    cursorShape_ = shape;
+  }
+}
+
+namespace {
+desktop::terminal::Color colorOf(uint32_t pixels) {
+  return {static_cast<uint8_t>(pixels >> 16), static_cast<uint8_t>(pixels >> 8),
+          static_cast<uint8_t>(pixels)};
+}
+} // namespace
+
+desktop::terminal::Color Screen::defaultForeground() const { return colorOf(scheme_.foreground); }
+
+desktop::terminal::Color Screen::defaultBackground() const { return colorOf(scheme_.background); }
+
+void Screen::answerScheme() { answer(scheme_.isDark() ? "\33[?997;1n" : "\33[?997;2n"); }
+
+void Screen::setMode(Mode mode, bool enabled) {
+  if (mode == Mode::kAlternateScreen) {
     if (enabled && !primary_) {
       enterAlternate();
     } else if (!enabled && primary_) {
@@ -1907,12 +2002,21 @@ void Screen::setMode(Mode mode, bool enabled) {
     }
     return;
   }
+  modes_ = enabled ? modes_ | bitOf(mode) : modes_ & ~bitOf(mode);
+  if (mode == Mode::kWrap) {
+    pending_ = pending_ && enabled;
+  } else if (mode == Mode::kCursorVisible && !enabled) {
+    // Shown again when output is next presented; see show().
+    lift();
+  } else if (mode == Mode::kSynchronized) {
+    heldUntil_ = monotonicMicroseconds() + kHeldAtMost;
+  }
 }
 
 void Screen::reset() {
   setMode(Mode::kAlternateScreen, false);
-  insert_ = applicationCursor_ = bracketedPaste_ = false;
-  wrap_ = cursorVisible_ = true;
+  modes_ = kModesAtFirst;
+  setCursorShape(CursorShape::kBlock);
   marginTop_ = 0;
   marginBottom_ = rows_;
   pen_ = {};
@@ -1998,7 +2102,7 @@ void Screen::lift() {
 }
 
 void Screen::place() {
-  if (viewOffset_ || !cursorVisible_) {
+  if (viewOffset_ || !mode(Mode::kCursorVisible)) {
     lift();
     return;
   }
@@ -2054,6 +2158,10 @@ desktop::base::Async<bool> Screen::flush() {
     if (!everything) {
       break;
     }
+    // What a program holds back waits for the end of it, when the Terminal shows it again.
+    if (mode(Mode::kSynchronized)) {
+      break;
+    }
     // Painted before leasing a frame, so cells rewritten with what they already showed are found
     // to change nothing without taking a buffer and dropping it, which costs the buffer its age.
     render();
@@ -2076,8 +2184,11 @@ desktop::base::Async<bool> Screen::flush() {
         place();
       }
     }
-    // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards.
-    render();
+    // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards, but
+    // for cells a program has begun to hold back since, which are not whole.
+    if (!mode(Mode::kSynchronized)) {
+      render();
+    }
     const auto generation = imageGeneration_;
     const auto layout = layouts_;
 
@@ -2283,6 +2394,9 @@ void Screen::showLinkTarget() {
 
 desktop::base::Async<bool> Screen::show(bool cursor) {
   cursorWanted_ = cursor;
+  if (mode(Mode::kSynchronized)) {
+    co_return true;
+  }
   if (cursor) {
     place();
   } else {
@@ -2317,6 +2431,8 @@ bool Screen::resize() {
   if (!window_->valid() || !configuration.pixelWidth() || !configuration.pixelHeight()) {
     return false;
   }
+  // The new image has nothing in it to go on showing.
+  setMode(Mode::kSynchronized, false);
 
   // The faces first, since everything below is measured in cells and the scale determines a cell's
   // pixel size. A cell has a physical size: the same text on a denser screen uses more pixels, not

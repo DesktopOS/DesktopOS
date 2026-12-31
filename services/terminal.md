@@ -436,8 +436,7 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC [ n G`, `d` | Move to column n, or to row n |
 | `ESC [ n ; m H` or `f` | Move to row n, column m |
 | `ESC [ n I`, `Z` | Move n tab stops on or back, without drawing, as a tab moves one |
-| `ESC [ 6 n` | Answer with the cursor's place, `ESC [ row ; column R`, typed as input |
-| `ESC [ 5 n` | Answer `ESC [ 0 n` |
+| `ESC [ 6 n`, `5 n`, `c`, `ESC [ ? n $ p`, `ESC [ ? 996 n` | Answer a [question](#questions) |
 | `ESC 7`, `ESC 8`, or `ESC [ s`, `u` | Save the cursor's place, colors, style and character set, and return to them |
 | `ESC [ K`, `J` | Erase line or display, with the requested mode |
 | `ESC [ n X` | Erase n cells |
@@ -449,22 +448,28 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC [ n b` | Repeat the character before n times |
 | `ESC [ m` | Set graphic attributes |
 | `ESC [ ? n h`, `l`, and `ESC [ 4 h`, `l` | Set or reset a [mode](#modes) |
+| `ESC [ n SP q` | Draw the cursor as a block (`0` to `2`), a line under its cell (`3`, `4`) or a bar at its left (`5`, `6`). It never blinks |
 | `ESC ( 0`, `ESC ( B` | Draw `_` to `~` as DEC's line drawing characters, or as themselves |
 | `ESC c` | Reset: the screen blank, its modes, margins, colors and character set as they began |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
+| `ESC ] 10 ; ? ST`, `ESC ] 11 ; ? ST` | Answer with a default [color](#questions) |
 | `ESC ] 7501 ; key=value:… ST`, `ESC ] 9 ; 4 ; state ; percent ST` | Say what the program is [doing](#status) |
 | `ESC _ describe ; writer ; more ; base64 ST`, and `last` in place of `more` for the last | Give a piece of a [table](#tables) |
 
 An erase leaves blanks in the background color and no style. A newline moves down and keeps the
 column; the [pseudoterminal](#modes-and-reads) puts a carriage return before one a program ends a line
-with. No other question is answered but OSC 7501's: one such as `ESC [ c` for the kind of terminal is not.
+with.
 
-SGR supports reset, bold (`1`), italic (`3`), underline (`4`), reverse (`7`) and strikethrough
-(`9`), each of which its number from `22` to `29` ends, foreground/background defaults, basic and
-bright ANSI colors, 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`,
-`48;2;r;g;b`).
+SGR supports reset, bold (`1`), dim (`2`), italic (`3`), underline (`4`), reverse (`7`) and
+strikethrough (`9`), each of which its number from `22` to `29` ends, `22` ending both bold and dim;
+foreground/background defaults, basic and bright ANSI colors, 256-color indexing (`38;5;n`,
+`48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`). Colors may be written with colons too: `38:5:n`,
+`38:2:r:g:b`, and `38:2::r:g:b` with the place of a color space.
+`4:n` draws a line of another kind: none (`0`), single, double, curly, dotted or dashed (`5`); `21` is a
+double one. `58` colors the line, written as `38` is, and `59` gives it the text's color again. A
+screen has room for 255 colors of line, and draws any other in the text's color.
 See [escape.cpp](terminal/escape.cpp) for supported attributes and parsing limits.
-Unsupported attributes are ignored; colon-separated color syntax is unsupported.
+Unsupported attributes are ignored.
 The sixteen basic and bright colors and the two defaults are the color scheme's: a cell
 keeps which of them it was drawn in rather than its pixels, so a change of scheme
 recolors the screen and its scrollback. Indexed colors past the sixteen, the xterm
@@ -473,8 +478,8 @@ Bold (`1`) selects the same family's installed bold weight. Normal intensity (`2
 and reset (`0` or empty SGR) restore the configured monospace weight. Colors reset
 independently with `39` and `49`. Each cell retains its weight through scrollback,
 resizing and appearance changes; switching weight does not change grid dimensions.
-Italic text is the upright face slanted, since the monospace families installed have no italic the
-Terminal uses. Reverse exchanges the two colors, the defaults included, when a cell is drawn.
+Dim text is drawn part of the way from its color to the background's. Italic text is the upright face
+slanted, since the monospace families installed have no italic the Terminal uses. Reverse exchanges the two colors, the defaults included, when a cell is drawn.
 The grid uses the maximum advance and line metrics of both faces. If the bold file
 cannot be opened or sized, bold cells use the configured face. A monospace font
 configured as bold uses that face for both SGR weights.
@@ -497,6 +502,24 @@ and semicolon, is consumed through its end and ignored, so none of an image or a
 text a program sends this way is drawn. Where a terminator is lost, what follows is hidden
 until the next escape sequence, BEL, CAN or SUB.
 
+### Questions
+
+A program may ask the terminal about itself. The answer is typed as input, so it reaches whatever
+reads the terminal next.
+
+| Question | Answer |
+|---|---|
+| `ESC [ c`, the kind of terminal | `ESC [ ? 62 ; 22 c`, a VT220 with color |
+| `ESC [ 5 n`, whether it is well | `ESC [ 0 n` |
+| `ESC [ 6 n`, where the cursor is | `ESC [ row ; column R` |
+| `ESC [ ? n $ p`, whether [mode](#modes) n is set | `ESC [ ? n ; 1 $ y` for set, `2` for reset and `0` for a mode there is not |
+| `ESC [ ? 996 n`, whether the [scheme](#settings) is dark or light | `ESC [ ? 997 ; 1 n` for text on a dark background, `2` on a light one |
+| `ESC ] 10 ; ? ST`, `ESC ] 11 ; ? ST`, the default text and background colors | `ESC ] 11 ; rgb:RRRR/GGGG/BBBB`, ended as the question was |
+| `ESC ] 7501 ; ? ST`, which reports are understood | See [Program status](#program-status) |
+
+No other question is answered, `ESC [ > c` and `ESC [ > q` for the terminal's version and name among
+them, and a program cannot change the scheme's colors.
+
 ### Margins
 
 `ESC [ n ; m r` limits scrolling to rows n to m and moves the cursor to the top left; without
@@ -517,7 +540,10 @@ Others are consumed and ignored, mouse reporting among them.
 | `?7` | A character past the last column starts the next line, as it does to begin with; otherwise it replaces the last |
 | `?25` | The cursor is shown, as it is to begin with |
 | `?47`, `?1047`, `?1049` | The program draws on an [alternate screen](#the-alternate-screen); `?1049` also saves the cursor before and restores it after, and `?1048` does only that |
+| `?1004` | The program is told when the window gains the keyboard, `ESC [ I`, and loses it, `ESC [ O` |
 | `?2004` | Mark pastes; see [Copy and paste](#copy-and-paste) |
+| `?2026` | What the program writes is not shown until the mode is reset, or for one second, so a screen drawn in several writes is seen whole |
+| `?2031` | The program is told of a change of scheme as if it had asked `ESC [ ? 996 n` |
 
 A program that ends without resetting its modes leaves them set; `reset` sets them as they began.
 
@@ -540,8 +566,8 @@ only this subset. `COLORTERM=truecolor` advertises RGB support. `COLORFGBG` says
 zsh's local termcap table and [Vim's](../ports/vim/capabilities.h) must stay consistent with the parser.
 
 A glyph in the final column defers wrapping until the next glyph. This lets programs
-fill the bottom row without immediately scrolling. The cursor is an inverted cell,
-shown only when output is presented after a pause; see
+fill the bottom row without immediately scrolling. The cursor inverts its cell, or the part of it
+that its shape takes, and is shown only when output is presented after a pause; see
 [Resizing and presentation](#resizing-and-presentation).
 
 ## Scrollback and view navigation
@@ -729,8 +755,9 @@ for input has finished drawing; the reader raises `kTerminalReading` on the mast
 begins to wait. Programs draw a screen in several writes: an editor may clear the screen in a write
 of its own before redrawing it, so presenting each write would show a blank screen and then
 a redrawn one. Output that keeps arriving is presented at intervals (`kOutputHeld`) with
-the cursor hidden. The cursor is shown where output left it once output pauses or a read
-waits. Echoed keys, scrollbar movement and appearance changes are presented at once, with
+the cursor hidden. Nothing is presented while a program [holds](#modes) what it writes, until it ends
+that, the window changes size or a second has passed. The cursor is shown where output left it once
+output pauses or a read waits. Echoed keys, scrollbar movement and appearance changes are presented at once, with
 the cursor hidden if output is still being held.
 
 Presenting paints the cells that differ from what the image shows. Each glyph is

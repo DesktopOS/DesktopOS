@@ -14396,6 +14396,21 @@ public:
     }
     enabled ? (void)styles.insert(style) : (void)styles.erase(style);
   }
+  void setUnderline(desktop::terminal::Underline underline) override {
+    called("underline", static_cast<long>(underline));
+  }
+  void setUnderlineColor(desktop::terminal::Color color) override {
+    color.direct() ? called("underlineColor", color.red, color.green, color.blue)
+                   : called("underlineColor", color.entry);
+  }
+  void resetUnderlineColor() override { called("resetUnderlineColor"); }
+  void setCursorShape(desktop::terminal::CursorShape shape) override {
+    called("cursor", static_cast<long>(shape));
+  }
+  bool mode(desktop::terminal::Mode mode) const override { return modes.contains(mode); }
+  desktop::terminal::Color defaultForeground() const override { return kDefaultForeground; }
+  desktop::terminal::Color defaultBackground() const override { return kDefaultBackground; }
+  void answerScheme() override { reports.emplace_back("scheme"); }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
   void setDirectory(std::string_view path) override { directories.emplace_back(path); }
   void commandMark(desktop::terminal::CommandMark mark, std::optional<int> status) override {
@@ -14872,13 +14887,49 @@ static int useTerminalEscapes() {
            name(Mode::kWrap, false) + ", " + name(Mode::kAlternateScreen, false) + ", " +
            name(Mode::kInsert, true));
   asks("a reset", "\33c", "reset");
-  asks("sequences with other markers", "\33[>4;2m\33[>c\33[2 q\33[!p\33#8\33[4:3m", "");
+  asks("sequences with other markers", "\33[>4;2m\33[>c\33[!p\33#8\33[?2 q\33[1$ q", "");
+  asks("sequences whose parts are out of place", "\33[2:1A\33[1?h\33[ 1q\33[?1<h", "");
+  asks("cursor shapes", "\33[ q\33[2 q\33[3 q\33[6 q\33[7 q",
+       "cursor 0, cursor 0, cursor 1, cursor 2");
+  asks("modes with more of a screen to them", "\33[?1004;2026;2031h\33[?2026l",
+       name(Mode::kFocusEvents, true) + ", " + name(Mode::kSynchronized, true) + ", " +
+           name(Mode::kSchemeEvents, true) + ", " + name(Mode::kSynchronized, false));
 
-  modeWrite("\33[0m\33[3;4;7;9m");
+  // Underlines, alone and as the parts of a parameter, and colors in each way programs write them:
+  // with semicolons, with colons, and with the color space the standard puts before the components.
+  asks("underlines", "\33[4m\33[21m\33[24m\33[4:3m\33[4:0;4:5m\33[4:9m",
+       "underline 1, underline 2, underline 0, underline 3, underline 0, underline 5");
+  asks("underline colors",
+       "\33[58;5;9m\33[58:5:9m\33[58;2;1;2;3m\33[58:2:1:2:3m\33[58:2::1:2:3m\33[59m",
+       "underlineColor 9, underlineColor 9, underlineColor 1 2 3, underlineColor 1 2 3, "
+       "underlineColor 1 2 3, resetUnderlineColor");
+  asks("styles after a color", "\33[58;2;1;2;3;4m\33[58:2::1:2:3;4m\33[58;5;300;4m\33[58:9:1;4m",
+       "underlineColor 1 2 3, underline 1, underlineColor 1 2 3, underline 1, underline 1, "
+       "underline 1");
+  modeWrite("\33[H\33[38:2::18:52:86;48:5:196mC\33[m");
+  if (modes.foreground(0, 0) != desktop::terminal::Color{0x12, 0x34, 0x56} ||
+      modes.background(0, 0) != desktop::terminal::Color{255, 0, 0}) {
+    debugf("  Colors written with colons were not the text's.\n");
+    ++failures;
+  }
+
+  // Questions, each answered as it was asked.
+  modes.reports.clear();
+  modeWrite("\33[c\33[0c\33[1c\33[?2004$p\33[?2026$p\33[?1004$p\33[?1$p\33[?8888$p\33[?996n");
+  modeWrite("\33]10;?\7\33]11;?\33\\\33]11;#ffffff\7\33]12;?\7");
+  if (modes.reports !=
+      std::vector<std::string>{"\33[?62;22c", "\33[?62;22c", "\33[?2004;2$y", "\33[?2026;2$y",
+                               "\33[?1004;1$y", "\33[?1;1$y", "\33[?8888;0$y", "scheme",
+                               "\33]10;rgb:c8c8/c8c8/c8c8\7", "\33]11;rgb:0000/0000/0000\33\\"}) {
+    debugf("  A question about the terminal was not answered as it was asked.\n");
+    ++failures;
+  }
+
+  modeWrite("\33[0m\33[2;3;7;9m");
   auto styled =
-      modes.styles == std::set{Style::kItalic, Style::kUnderline, Style::kReverse, Style::kStruck};
-  modeWrite("\33[23;27m");
-  auto partly = modes.styles == std::set{Style::kUnderline, Style::kStruck};
+      modes.styles == std::set{Style::kDim, Style::kItalic, Style::kReverse, Style::kStruck};
+  modeWrite("\33[22;23;27m");
+  auto partly = modes.styles == std::set{Style::kStruck};
   modeWrite("\33[m");
   if (!styled || !partly || !modes.styles.empty()) {
     debugf("  SGR styles were not set, cleared one by one and reset.\n");

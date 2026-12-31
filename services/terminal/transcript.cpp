@@ -98,22 +98,36 @@ std::string Screen::transcript() const {
     into += ";" + std::to_string(plain + 8) + ";2;" + std::to_string((ink >> 16) & 0xff) + ";" +
             std::to_string((ink >> 8) & 0xff) + ";" + std::to_string(ink & 0xff);
   };
-  auto pen = [&colored](const Cell &cell) {
+  // An underline's color has no short form for a palette entry.
+  auto underlined = [&colored](std::string &into, uint32_t ink) {
+    if (ink & kPaletteInk) {
+      into += ";58;5;" + std::to_string(ink & 0xf);
+    } else {
+      colored(into, ink, 50, 50);
+    }
+  };
+  auto pen = [&](const Cell &cell) {
     std::string codes = "\33[0";
     codes += cell.bold ? ";1" : "";
+    codes += cell.dim ? ";2" : "";
     codes += cell.italic ? ";3" : "";
-    codes += cell.underline ? ";4" : "";
+    if (cell.underline != Underline::kNone) {
+      codes += ";4:" + std::to_string(static_cast<unsigned>(cell.underline));
+    }
     codes += cell.reverse ? ";7" : "";
     codes += cell.struck ? ";9" : "";
     colored(codes, cell.foreground, 30, 90);
     colored(codes, cell.background, 40, 100);
+    if (cell.underlineInk) {
+      underlined(codes, underlineInks_[cell.underlineInk]);
+    }
     return codes + "m";
   };
   auto alike = [](const Cell &one, const Cell &other) {
     return one.foreground == other.foreground && one.background == other.background &&
-           one.bold == other.bold && one.italic == other.italic &&
-           one.underline == other.underline && one.struck == other.struck &&
-           one.reverse == other.reverse;
+           one.underline == other.underline && one.underlineInk == other.underlineInk &&
+           one.bold == other.bold && one.dim == other.dim && one.italic == other.italic &&
+           one.struck == other.struck && one.reverse == other.reverse;
   };
 
   std::vector<std::string> lines;
