@@ -328,9 +328,14 @@ bool checkTarget(const Survey &survey, const Target &target, const Build &build,
                        slot.mount->format.c_str(), slot.mount->label.c_str());
   }
 
+  const auto &esp = *target.esp->mount;
+  if (target.installed.foreign && !overwrite) {
+    return report.fail(Problem::kHolds, "%s/%s holds another system's loader", esp.target.c_str(),
+                       kInstallDirectory);
+  }
+
   // The new boot files are written whole beside those there are, of which one set goes once they
   // are in place.
-  const auto &esp = *target.esp->mount;
   if (esp.free && (*esp.free < build.bootBytes())) {
     return report.fail(
         Problem::kNoSpace, "the EFI system partition at %s has %s free, and the boot files need %s",
@@ -402,7 +407,7 @@ base::Async<bool> install(Services &services, const Target &target, Build &build
   if (!writeBuild(root, kInstallDirectory, build.files(), settings, report)) {
     co_return false;
   }
-  if (removable) {
+  if (removable && kUsesBootEntries) {
     auto directory = root + "/" + kRemovableDirectory;
     if (build.source().empty() && (directory == build.location())) {
       report.done("%s already holds this build", directory.c_str());

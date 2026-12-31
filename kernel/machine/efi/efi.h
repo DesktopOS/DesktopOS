@@ -9,15 +9,15 @@
 #pragma once
 #include <stdint.h>
 
-// The subset of UEFI that kernel/machine/pc/efi/loader.cpp uses, transcribed from the UEFI
-// specification rather than taken from edk2.
+// The subset of UEFI that the loader uses, transcribed from the UEFI specification rather than
+// taken from edk2.
 //
 // Every table below is a firmware-owned structure with a fixed layout, so unused members must still
 // occupy their slots. They are declared `void *Unused<n>`, one per entry, so adding a call means
 // renaming a field rather than recounting offsets.
 //
-// Compiled for x86_64-unknown-windows-msvc, whose default calling convention is UEFI's, so function
-// pointers need no attribute.
+// Compiled for x86_64-unknown-windows-msvc or aarch64-unknown-windows-msvc, whose default calling
+// conventions are UEFI's, so function pointers need no attribute.
 namespace desktop::efi {
 
 using Status = uint64_t;

@@ -498,7 +498,7 @@ class Machine:
             command += ["-vnc", "unix:" + self.vnc_path]
             for head in range(1, self.outputs):
                 command += ["-vnc", f"unix:{self.vnc_for(head)},id=head{head},display={run.GPU_ID},head={head}"]
-        run.set_command_line(self.directory, self.architecture, command, arguments.command_line)
+        run.set_command_line(self.directory, command, arguments.command_line)
         if self.mac:
             memory = macmodel.megabytes(command[command.index("-m") + 1]) * 0x100000
             self.pixels = macmodel.screen_address(memory)

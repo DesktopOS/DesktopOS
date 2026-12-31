@@ -8,7 +8,7 @@
     tools/publish.py list  nas:/volume1/web/desktop/test          the builds a push kept
 
 Both start by building the network boot files, as tools/netboot.py does, unless --no-build is given: the directory
-the build's <mode>-netboot target fills, out/x86_64/<mode>/Netboot, holds everything an install takes, and Install.txt,
+the build's <mode>-netboot target fills, out/<arch>/<mode>/Netboot, holds everything an install takes, and Install.txt,
 the manifest sysinstall reads. The format is described in kernel/boot.md#installing-over-the-network.
 
 `serve` serves that directory over HTTP until stopped, and prints the sysinstall command that reaches it. It needs no
@@ -46,7 +46,7 @@ import time
 
 import buildlock
 import netboot
-from layout import ROOT, build_directory
+from layout import ARCHITECTURES, ROOT, build_directory
 
 HISTORY = "History.txt"
 BUILDS = "builds"
@@ -99,8 +99,8 @@ def commit() -> str:
 def prepare(arguments) -> str:
     """The build's Netboot directory, built first unless --no-build."""
     if not arguments.no_build:
-        netboot.build_netboot(arguments.mode)
-    files = netboot.netboot_directory(arguments.mode)
+        netboot.build_netboot(arguments.mode, architecture=arguments.architecture)
+    files = netboot.netboot_directory(arguments.mode, arguments.architecture)
     if not os.path.exists(os.path.join(files, netboot.MANIFEST)):
         raise SystemExit(f"{files} has no {netboot.MANIFEST}; build it with `tools/netboot.py build {arguments.mode}`.")
     return files
@@ -206,7 +206,7 @@ def push(arguments) -> int:
     target = destination(arguments.destination)
 
     # Under the build lock, so a build cannot replace the files between reading the manifest and copying them.
-    with buildlock.locked(build_directory("x86_64")):
+    with buildlock.locked(build_directory(arguments.architecture)):
         with open(os.path.join(files, netboot.MANIFEST), encoding="ascii") as reading:
             manifest = reading.read()
         seal, listed = read_manifest(manifest)
@@ -316,6 +316,9 @@ def main() -> int:
     serving = commands.add_parser("serve", help="build, then serve the build over HTTP until stopped")
     serving.add_argument("mode", choices=("test", "production"), help="which build to serve")
     serving.add_argument("--port", type=int, default=8080, help="the port to listen on (default: 8080)")
+    serving.add_argument(
+        "--architecture", default="x86_64", choices=ARCHITECTURES, help="which architecture's build (default: x86_64)"
+    )
     serving.add_argument("--no-build", action="store_true", help="serve what the last build staged")
     serving.set_defaults(run=serve)
 
@@ -323,6 +326,9 @@ def main() -> int:
     pushing.add_argument("mode", choices=("test", "production"), help="which build to push")
     pushing.add_argument("destination", help="a directory, or [user@]host:path reached over ssh")
     pushing.add_argument("--keep", type=int, default=5, help="how many builds to keep there (default: 5)")
+    pushing.add_argument(
+        "--architecture", default="x86_64", choices=ARCHITECTURES, help="which architecture's build (default: x86_64)"
+    )
     pushing.add_argument("--no-build", action="store_true", help="push what the last build staged")
     pushing.set_defaults(run=push)
 

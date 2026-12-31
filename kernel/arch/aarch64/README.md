@@ -4,7 +4,8 @@ The supported machine is QEMU `virt`. It runs the kernel, SMP scheduler, user-sp
 programs, dynamic linking and the same driver stack as x86-64. The same kernel has what an
 Apple silicon Mac's processors, interrupt controller, serial port and watchdog need, for
 an M1 Pro, and [the Mac model](../../../tools/macmodel/README.md) runs it on a stand-in for
-one. No physical ARM machine boots yet.
+one. Machines with UEFI firmware and a devicetree start it through the
+[EFI loader](../../boot.md#the-efi-loader).
 
 ```sh
 tools/run.py test aarch64 --headless

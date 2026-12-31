@@ -9,7 +9,7 @@ needs; it builds and serves as the user who ran sudo. It keeps serving across
 rebuilds: run `build test` or `build production` and restart the PC. Both commands
 wait for any other build in the directory; see tools/buildlock.py.
 Ctrl-C stops dnsmasq.
-stage is what the build runs to fill out/x86_64/<mode>/Netboot, including Install.txt, the manifest
+stage is what the build runs to fill out/<arch>/<mode>/Netboot, including Install.txt, the manifest
 sysinstall --from reads; tools/publish.py serves the same directory over HTTP.
 See kernel/boot.md."""
 
@@ -34,8 +34,8 @@ import hosttools
 from layout import build_directory, output_directory, target
 
 # What the EFI loader asks for when it was fetched over PXE: the leaf names of the files it reads off
-# an EFI system partition otherwise. See kernel/machine/pc/efi/loader.cpp.
-LOADER = "BOOTX64.EFI"
+# an EFI system partition otherwise. See kernel/machine/efi/loader.cpp.
+LOADERS = {"x86_64": "BOOTX64.EFI", "aarch64": "BOOTAA64.EFI"}
 COMMAND_LINE = "CommandLine.txt"
 
 # The manifest of what sysinstall --from installs, and the files it names by role: the loader, kernel
@@ -43,11 +43,11 @@ COMMAND_LINE = "CommandLine.txt"
 # format is described in kernel/boot.md#installing-over-the-network, and library/setup/fetched.cpp
 # reads it.
 MANIFEST = "Install.txt"
-INSTALL_FILES = (("loader", LOADER), ("kernel", "Kernel"), ("archive", "Boot.img"), ("system", "RamDisk0.img"))
+INSTALL_FILES = (("kernel", "Kernel"), ("archive", "Boot.img"), ("system", "RamDisk0.img"))
 
 
 # Where the loader sends its log after a network boot, having no EFI system partition to write it to.
-# See sendBootLog in kernel/machine/pc/efi/loader.cpp.
+# See writeBootLog in kernel/machine/efi/medium.cpp.
 LOADER_LOG_PORT = 6970
 
 
@@ -82,11 +82,17 @@ def file_digest(path: str) -> str:
     return digest.hexdigest()
 
 
+def install_files(directory: str) -> tuple[tuple[str, str], ...]:
+    """Each file of the build staged in `directory` that an install takes, by role. The loader is the architecture's."""
+    present = set(os.listdir(directory))
+    return (*(("loader", name) for name in LOADERS.values() if name in present), *INSTALL_FILES)
+
+
 def manifest(directory: str, seal: str, prefix: str = "") -> str:
     """The manifest of the build staged in `directory`, whose system volume is sealed as `seal`. Each file's path is
     its name after `prefix`, relative to wherever the manifest is served from."""
     lines = ["# What sysinstall --from installs; see kernel/boot.md#installing-over-the-network.", f"seal {seal}"]
-    for role, name in INSTALL_FILES:
+    for role, name in install_files(directory):
         path = os.path.join(directory, name)
         lines.append(f"{role} {os.path.getsize(path)} {file_digest(path)} {prefix}{name}")
     return "\n".join(lines) + "\n"
@@ -164,15 +170,17 @@ def interface_network(interface: str) -> ipaddress.IPv4Interface:
     return ipaddress.IPv4Interface(f"{match.group(1)}/{prefix}")
 
 
-def netboot_directory(mode: str) -> str:
+def netboot_directory(mode: str, architecture: str = "x86_64") -> str:
     """The mode's Netboot directory, which the build fills."""
-    return os.path.join(output_directory("x86_64", mode), "Netboot")
+    return os.path.join(output_directory(architecture, mode), "Netboot")
 
 
-def build_netboot(mode: str, user: str | None = None) -> None:
-    directory = build_directory("x86_64")
+def build_netboot(mode: str, user: str | None = None, architecture: str = "x86_64") -> None:
+    directory = build_directory(architecture)
     if not os.path.exists(os.path.join(directory, "build.ninja")):
-        raise SystemExit(f"{directory} is not configured; build it once with tools/run.py {mode} x86_64 --build-only.")
+        raise SystemExit(
+            f"{directory} is not configured; build it once with tools/run.py {mode} {architecture} --build-only."
+        )
     command = ["ninja", "-C", directory, target(mode, "netboot")]
     with buildlock.locked(directory):
         subprocess.run(["sudo", "-u", user, *command] if user else command, check=True)
@@ -218,7 +226,7 @@ def serve(arguments) -> int:
             "bind-interfaces",
             # Proxy DHCP: the existing server assigns the address, and this names the boot file.
             f"dhcp-range={network.network.network_address},proxy,{network.netmask}",
-            f'pxe-service=x86-64_EFI,"DesktopOS",{LOADER}',
+            f'pxe-service=x86-64_EFI,"DesktopOS",{LOADERS["x86_64"]}',
             "enable-tftp",
             f"tftp-root={files}",
             # Once its sockets are open, dnsmasq gives up root for this user rather than `nobody`, which cannot reach

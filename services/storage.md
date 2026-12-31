@@ -1561,23 +1561,22 @@ extended attributes and atime are unsupported.
 
 | Image | Partition | Use |
 |---|---|---|
-| `Boot.disk` | FAT32 | Kernel, boot archive and, on the PC, the EFI loader |
+| `Boot.disk` | FAT32 | Kernel, boot archive and the EFI loader |
 | `Desktop.img` | desktopfs | Sealed, read-only `/Desktop` install |
 | `Data.img` | desktopfs | Writable data and home directory |
 
-The PC's `Boot.disk` carries a GUID partition table with one EFI system partition,
-which is what its firmware boots, and which only the system writes, as every
+`Boot.disk` carries a GUID partition table with one EFI system partition,
+which is what a machine's firmware boots, and which only the system writes, as every
 [boot partition](files.md#boot-partitions); every other image has a master boot record.
 `services/volumes` reads both. QEMU virt receives its kernel and archive directly rather
-than off a disk. [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
+than off a disk, unless it is run [through firmware](../kernel/boot.md#the-arm-machines). [tools/mkdiskimage.py](../tools/mkdiskimage.py) puts the EFI
 system partition and both volumes on one GPT disk, `Desktop.usb`, for a PC booting
 from a single stick; it gives the sealed system volume a partition larger than
 itself, so [tools/deploy.py](../tools/deploy.py) can write a later build's into it.
 A virtual machine is given two disks made the same way, so that a later release can
 replace its system and keep its data: `System.disk`, holding the boot partition and
 the system volume's slot, and `User.disk`, holding the data volume alone, in a GUID
-partition table with no boot partition. The virt board's boot partition holds the
-kernel and archive QEMU is also given. The stick's data volume and the user disk's
+partition table with no boot partition. The stick's data volume and the user disk's
 take the rest of a larger disk at [its first boot](#a-first-boot). See
 [kernel/boot.md](../kernel/boot.md).
 

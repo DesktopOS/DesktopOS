@@ -13,11 +13,13 @@
 
 namespace desktop::setup {
 
-std::string installedLoader() {
-  auto path = "\\" + std::string(kInstallDirectory) + "\\" + kBootFiles[0];
+std::string installDirectory() {
+  auto path = "\\" + std::string(kInstallDirectory) + "\\";
   std::replace(path.begin(), path.end(), '/', '\\');
   return path;
 }
+
+std::string installedLoader() { return installDirectory() + kLoaderFile; }
 
 base::Async<bool> bootEntries(Services &services, std::vector<BootEntry> &into, bool &supported) {
   into.clear();

@@ -236,7 +236,9 @@ void printPlan(const setup::Target &target, const setup::Build &build,
          slot.disk.c_str(), slot.uniqueGuid.c_str(),
          slot.mount ? (", replacing \"" + slot.mount->label + "\"").c_str() : "");
   printf("  boot files into %s/%s%s\n", root.c_str(), setup::kInstallDirectory,
-         removable ? (" and " + root + "/" + setup::kRemovableDirectory).c_str() : "");
+         removable && setup::kUsesBootEntries
+             ? (" and " + root + "/" + setup::kRemovableDirectory).c_str()
+             : "");
   printf("  command line: \"%s\"\n", commandLine.c_str());
   if (auto source = setup::recordedSource(target, build); !source.empty()) {
     printf("  updates from: %s\n", source.c_str());
@@ -345,7 +347,8 @@ desktop::base::Async<bool> install(setup::Services &services, const setup::Surve
   printf("Installed.\n");
 
   // Without an entry the build is installed all the same.
-  if (!options.noBootEntry && !co_await addEntry(services, *target.esp)) {
+  if (setup::kUsesBootEntries && !options.noBootEntry &&
+      !co_await addEntry(services, *target.esp)) {
     printf("The firmware has no boot entry for %s and will not start the installed build. To add "
            "one from Linux:\n"
            "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> --label %s "
@@ -408,7 +411,7 @@ int usage(int status) {
           "                  [--command-line TEXT] [--removable] [--no-boot-entry] [--force]\n"
           "                  [--reinstall] [--reboot] [--dry-run]\n"
           "Installs a build on a disk: the system volume in a GPT partition named\n"
-          "\"%s\", and the boot files in \\EFI\\DesktopOS\\ on that disk's EFI system\n"
+          "\"%s\", and the boot files in %s on that disk's EFI system\n"
           "partition. The build is the running one unless --from or --update names another.\n"
           "  --list          show every partition and what it holds, and the firmware's\n"
           "                  boot entries\n"
@@ -443,7 +446,7 @@ int usage(int status) {
           "  --reboot        restart after a successful install\n"
           "  --dry-run       show what would be written and write nothing; a fetched build\n"
           "                  is still fetched and checked\n",
-          setup::kSlotName, setup::kManifest);
+          setup::kSlotName, setup::installDirectory().c_str(), setup::kManifest);
   return status;
 }
 } // namespace

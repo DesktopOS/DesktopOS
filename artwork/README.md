@@ -18,14 +18,15 @@ reads the SVGs at run time.
 
 ## The boot splash
 
-On the PC the [EFI loader](../kernel/machine/pc/efi/splash.cpp) draws the splash as soon as it
+The [EFI loader](../kernel/machine/efi/splash.cpp) draws the splash as soon as it
 has chosen the display mode, before reading the kernel. It scales the scene to cover the screen,
 cropping whichever dimension overflows equally from both sides, and draws the logo over it at
 (468, 300) in the scene's units, 672 × 212 units in size. Those numbers are in `splash.cpp`; move
 them with the logo. Nothing else draws until the compositor's first frame unless the
 `keepconsole=1` boot option asks the kernel to show its output; see
-[the kernel console](../services/output.md#the-kernel-console). The other machines have no
-framebuffer before their display drivers, so they show no splash.
+[the kernel console](../services/output.md#the-kernel-console). A machine another loader starts,
+such as QEMU's `virt` board given its kernel directly, shows no splash, nor does one whose firmware
+gives the loader no framebuffer.
 
 The pictures are compiled into the loader with `#embed`, so a USB stick, an installed disk and a
 network boot all show it without another file to carry. They cost the loader about 730 KB, which

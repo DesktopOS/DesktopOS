@@ -180,6 +180,8 @@ Installed readInstalled(const std::string &root) {
   auto directory = root + "/" + kInstallDirectory;
   std::error_code error;
   installed.seal = archiveSeal(directory + "/" + kBootFiles[kArchive]);
+  installed.foreign = !kUsesBootEntries && installed.seal.empty() &&
+                      fs::exists(directory + "/" + kLoaderFile, error);
   installed.counting = fs::exists(directory + "/" + kTriesFile, error);
   installed.previousSeal = archiveSeal(directory + kPreviousSuffix + "/" + kBootFiles[kArchive]);
   (void)readText(directory + "/" + kSourceFile, installed.source);

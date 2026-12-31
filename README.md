@@ -426,7 +426,8 @@ uses from crates.io.
      python3.15-dev python3.15-venv glslang-tools mtools llvm-22-dev libclang-22-dev \
      libclang-cpp22-dev libclc-22-dev libllvmspirvlib-22-dev spirv-tools-dev libssl-dev \
      libedit-dev libncurses-dev libxml2-dev zlib1g-dev \
-     qemu-system-x86 qemu-system-arm qemu-system-gui qemu-system-modules-opengl qemu-utils ovmf
+     qemu-system-x86 qemu-system-arm qemu-system-gui qemu-system-modules-opengl qemu-utils ovmf \
+     qemu-efi-aarch64
    ```
 
    The LLVM packages are used only to build the Intel GPU's Vulkan driver for the PC. The system

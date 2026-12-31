@@ -47,7 +47,7 @@
 .code64
 .global start
 start:
-    # The EFI loader in kernel/machine/pc/efi/ enters here with the machine already in long mode:
+    # The EFI loader in kernel/machine/efi/ enters here with the machine already in long mode:
     # paging on over the firmware's identity map, interrupts masked, boot services gone, and the
     # physical address of the BootInfo in rdi. Everything below either replaces a piece of that
     # state with the kernel's own or adds what the firmware does not set.

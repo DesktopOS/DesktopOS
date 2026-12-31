@@ -191,19 +191,12 @@ static void loadBootArchive() {
 physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 
 bool bootSource(desktop::SystemBootSource &source) {
-  if (Boot.size < offsetof(BootInfo, bootFlags) + sizeof(Boot.bootFlags)) {
+  if (Boot.size < offsetof(BootInfo, bootSource) + sizeof(Boot.bootSource)) {
     return false;
   }
 
-  static_assert(sizeof(source.partition) == sizeof(Boot.bootPartition) &&
-                sizeof(source.directory) == sizeof(Boot.bootDirectory) &&
-                desktop::kBootUncounted == kBootUncounted &&
-                desktop::kBootFellBack == kBootFellBack);
-  memcpy(source.partition, Boot.bootPartition, sizeof(source.partition));
-  memcpy(source.directory, Boot.bootDirectory, sizeof(source.directory));
+  source = Boot.bootSource;
   source.directory[sizeof(source.directory) - 1] = 0;
-  source.triesLeft = Boot.bootTriesLeft;
-  source.flags = Boot.bootFlags;
   return true;
 }
 
@@ -423,7 +416,7 @@ void startup(const BootInfo *bootInfo) {
   // Copied first, since everything below reserves memory or hands it to the allocator, and the
   // block itself lives in that memory.
   memcpy(&Boot, bootInfo, std::min(sizeof(Boot), static_cast<size_t>(bootInfo->size)));
-  if (Boot.ramDiskCount > kBootInfoMaxRamDisks) {
+  if (Boot.ramDiskCount > kMaxRamDisks) {
     panic("The boot loader described more RAM disks than there is room for");
   }
   if (Boot.size >= offsetof(BootInfo, randomSeed) + sizeof(Boot.randomSeed)) {

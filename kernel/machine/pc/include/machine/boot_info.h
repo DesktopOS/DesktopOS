@@ -7,14 +7,16 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <desktop/boot_source.h>
 #include <desktop/command_line.h>
 #include <desktop/framebuffer.h>
+#include <desktop/ram_disk.h>
 #include <stdint.h>
 
-// The structure the EFI loader in kernel/machine/pc/efi/ passes to the kernel, and their only
-// channel. Compiled by two toolchains (as part of the loader for x86_64-unknown-windows-msvc, and
-// for the kernel's freestanding ELF target), so it may only use fixed-width integers and the shared
-// framebuffer layout and command line limit.
+// The structure the EFI loader in kernel/machine/efi/ passes to the kernel, and their only channel.
+// Compiled by two toolchains (as part of the loader for x86_64-unknown-windows-msvc, and for the
+// kernel's freestanding ELF target), so it may only use fixed-width integers and the shared headers
+// made for the loader.
 //
 // See kernel/boot.md for what the loader guarantees about each field.
 namespace desktop::kernel::boot {
@@ -28,7 +30,7 @@ constexpr uint32_t kBootInfoMagic = 0x504f5444;
 //
 // A mismatch panics the kernel. The boot disk holds the loader and kernel as two files, and
 // updating one without the other is an easy mistake.
-constexpr uint32_t kBootInfoVersion = 4;
+constexpr uint32_t kBootInfoVersion = 5;
 
 // Maximum ranges, matching kernel/include/kernel/boot.h, bounding both arrays below. Spelled out
 // rather than included for the reason above.
@@ -39,28 +41,11 @@ constexpr uint32_t kBootInfoVersion = 4;
 // which the loader allocates and the kernel copies once.
 constexpr uint32_t kBootInfoMaxRanges = 192;
 
-// The most disk images the loader places in memory. Two are expected, the system and data volumes;
-// see kernel/boot.md.
-constexpr uint32_t kBootInfoMaxRamDisks = 4;
-
-// A RAM disk file may be an image with its trailing zeros removed, followed by this trailer naming
-// the image's full size. The loader restores the zeros, so a volume that is mostly empty space is
-// not carried across the network. Written by tools/mkramdisk.py.
-constexpr char kRamDiskTrailerMagic[8] = {'D', 'T', 'O', 'P', 'R', 'A', 'M', 'D'};
-
-struct RamDiskTrailer {
-  char magic[8];
-  uint64_t diskSize;
-};
-
 // The memory the kernel keeps its log in, which the loader reserves at the same physical address
 // on every boot it can, so the text a boot wrote is still there after a warm reset. The kernel
 // decides what the pages hold; the loader only finds them. A megabyte of text and a page for the
 // kernel's own record of it. See kernel/boot.md#the-kept-log.
 constexpr uint64_t kKeptLogSize = 0x101000;
-
-// Room for the loader's directory in BootInfo::bootDirectory, terminator included.
-constexpr uint32_t kBootInfoDirectory = 64;
 
 // The firmware variables a panic writes the end of the log to, named DesktopPanic00 and on under
 // the loader's vendor GUID, each at most kPanicChunkBytes. 00 holds the newest text, so a variable
@@ -72,13 +57,6 @@ constexpr uint64_t kPanicChunkBytes = 1024;
 // allocations, so a handful is usual; a map with more than this leaves a panic without its text
 // rather than anything a program could change in reach of it.
 constexpr uint32_t kBootInfoMaxRuntimeRanges = 64;
-
-// BootInfo::bootTriesLeft when the loader's directory holds no boot counter.
-constexpr uint32_t kBootUncounted = ~uint32_t{0};
-
-// BootInfo::bootFlags: this loader was started by the one sysinstall installed after it, whose
-// boots ran out. See kernel/boot.md#falling-back.
-constexpr uint32_t kBootFellBack = 1;
 
 // Where application processors start. INIT-SIPI starts them in real mode, which can only address
 // the first megabyte, so the trampoline is below 1 MB at the address kernel/arch/x86_64/startup.S
@@ -146,7 +124,7 @@ struct BootInfo {
   // drivers/ramdisk.
   uint32_t ramDiskCount;
   uint32_t reserved1;
-  BootRange ramDisks[kBootInfoMaxRamDisks];
+  BootRange ramDisks[kMaxRamDisks];
 
   // Optional tail. The kept log's pages, kKeptLogSize long, or zero if the loader could reserve
   // none. They hold what the last boot to use them wrote, which the kernel takes before writing its
@@ -154,14 +132,8 @@ struct BootInfo {
   uint64_t keptLogBase;
   uint64_t keptLogSize;
 
-  // Optional tail. Where the loader was read from: the unique GUID of its GPT partition, as the
-  // entry stores it, and its directory there with '/' separators, such as "/EFI/DesktopOS",
-  // NUL-terminated. Both zero for a network boot. `bootTriesLeft` is the boots the build has left
-  // before the loader gives up on it, or kBootUncounted; `bootFlags` holds kBootFellBack.
-  uint8_t bootPartition[16];
-  char bootDirectory[kBootInfoDirectory];
-  uint32_t bootTriesLeft;
-  uint32_t bootFlags;
+  // Optional tail. Where the loader was read from, and its count of the build's boots.
+  SystemBootSource bootSource;
 
   // Optional tail. The firmware's runtime services table, at its physical address, which the kernel
   // calls for the firmware's boot entries, and a panic to keep the end of the log; zero if the

@@ -11,13 +11,9 @@
 
 namespace desktop::kernel::boot {
 namespace {
-constexpr uint32_t kFdtMagic = 0xd00dfeed;
-
-// Bounds on the header's totalsize. The upper one is the arm64 boot protocol's. QEMU pads the virt
-// board's tree to a full megabyte and reports that, well above the few tens of kilobytes the tree
-// needs.
+// The least a header's totalsize may be. QEMU pads the virt board's tree to a full megabyte and
+// reports that, well above the few tens of kilobytes the tree needs.
 constexpr uint32_t kMinimumSize = sizeof(FdtHeader);
-constexpr uint32_t kMaximumSize = 0x200000;
 
 // Keeps a range that fits in the caller's array, and counts it either way.
 void collect(MemoryRange range, MemoryRange *ranges, size_t capacity, size_t &found) {
@@ -165,7 +161,7 @@ const FdtHeader *mapDevicetree(physaddr_t physical) {
   }
 
   auto size = readBigEndian(header->totalSize);
-  if ((size < kMinimumSize) || (size > kMaximumSize)) {
+  if ((size < kMinimumSize) || (size > kMaxDevicetreeSize)) {
     return nullptr;
   }
 
@@ -271,6 +267,22 @@ bool devicetreeBootArguments(const FdtHeader *fdt, const char *&text, size_t &le
   text = reinterpret_cast<const char *>(found.bytes());
   length = found.length();
   return static_cast<bool>(found);
+}
+
+bool devicetreeBootSource(const FdtHeader *fdt, SystemBootSource &source) {
+  auto partition = chosen(fdt, "desktop,boot-partition");
+  auto directory = chosen(fdt, "desktop,boot-directory");
+  if (!partition || !directory || (partition.length() != sizeof(source.partition))) {
+    return false;
+  }
+
+  source = {};
+  memcpy(source.partition, partition.bytes(), sizeof(source.partition));
+  strncpy(source.directory, directory.text(), sizeof(source.directory) - 1);
+  auto tries = chosen(fdt, "desktop,boot-tries");
+  source.triesLeft = tries.cells() ? tries.cell(0) : kBootUncounted;
+  source.flags = chosen(fdt, "desktop,boot-fell-back") ? kBootFellBack : 0;
+  return true;
 }
 
 bool devicetreeRandomSeed(const FdtHeader *fdt, const uint8_t *&seed, size_t &length) {

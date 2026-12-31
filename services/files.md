@@ -445,11 +445,9 @@ namespace, the whole of it included, as the Policy service's answers are without
   boot entries and Secure Boot among them, are beyond the system's reach.
 
 `useBootPartitions` in [testsuite.cpp](../apps/testsuite/testsuite.cpp) checks the EFI system
-partition `tools/run.py` puts on its `Format.disk`, labeled `BOOTTEST`, on both architectures, and
-the boot disk's on the PC: the mount table, the suite writing it, and a terminal's shell and
-AccessProbe, seeing the whole namespace and confined to a writable grant of it, reading it and
-changing nothing. The `BOOT` volume that aarch64 runs attach is an ordinary FAT partition, and is
-not guarded.
+partition `tools/run.py` puts on its `Format.disk`, labeled `BOOTTEST`, and the boot disk's: the
+mount table, the suite writing it, and a terminal's shell and AccessProbe, seeing the whole
+namespace and confined to a writable grant of it, reading it and changing nothing.
 
 ### Private /tmp
 

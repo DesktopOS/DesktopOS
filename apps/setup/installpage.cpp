@@ -141,6 +141,9 @@ base::Async<bool> installing(Services &services, Told &told, Found found, std::s
   told.installed = title + " is installed.";
 
   // Without an entry the build is installed all the same.
+  if (!kUsesBootEntries) {
+    co_return true;
+  }
   auto added = false;
   if (bootEntry && !co_await addBootEntry(services, *target.esp, added)) {
     told.installed +=
@@ -303,15 +306,17 @@ ui::Element InstallPage::view() {
   rows.push_back(ui::labelled(
       "disk", ui::label("caption", "On"),
       {ui::comboBox("choice", titles_, chosen_.bind(), act([this] { suggestSource(); }))}));
-  auto entry = ui::checkbox("choice", "Add to this PC’s boot menu", bootEntry_.bind());
-  entry.tooltip = "Puts DesktopOS first in this PC’s boot order. An entry it has already stays "
-                  "where it is.";
-  rows.push_back(ui::labelled("entry", ui::label("caption", ""), {std::move(entry)}));
-  auto removable =
-      ui::checkbox("choice", "Also start from this disk on other PCs", removable_.bind());
-  removable.tooltip = "Writes \\EFI\\BOOT\\, which a PC starts from a disk it has no boot entry "
-                      "for. Replaces any other system’s files there.";
-  rows.push_back(ui::labelled("removable", ui::label("caption", ""), {std::move(removable)}));
+  if (kUsesBootEntries) {
+    auto entry = ui::checkbox("choice", "Add to this PC’s boot menu", bootEntry_.bind());
+    entry.tooltip = "Puts DesktopOS first in this PC’s boot order. An entry it has already stays "
+                    "where it is.";
+    rows.push_back(ui::labelled("entry", ui::label("caption", ""), {std::move(entry)}));
+    auto removable =
+        ui::checkbox("choice", "Also start from this disk on other PCs", removable_.bind());
+    removable.tooltip = "Writes \\EFI\\BOOT\\, which a PC starts from a disk it has no boot entry "
+                        "for. Replaces any other system’s files there.";
+    rows.push_back(ui::labelled("removable", ui::label("caption", ""), {std::move(removable)}));
+  }
 
   std::vector<ui::Element> parts;
   parts.push_back(ui::grid("choices", std::move(rows)));

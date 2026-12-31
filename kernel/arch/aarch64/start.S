@@ -321,6 +321,9 @@ highHalf:
     msr vbar_el1, x0
     isb
 
+    // No thread yet (currentThread), whatever stack the firmware kept here.
+    msr sp_el0, xzr
+
     // The stand-in control block, which holds the protection level until this processor publishes
     // its own (adoptControlBlock): every lock reads and writes the level there, and the boot
     // processor allocates its block, taking the heap's lock to do so (kernel/interrupt-levels.md).

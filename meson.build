@@ -110,9 +110,7 @@ cross_tools = {
 }
 
 # The same lld under its PE driver, which links the EFI boot loader.
-if arch == 'x86_64'
-  lld_link = find_program(toolchain_bin / 'lld-link')
-endif
+lld_link = find_program(toolchain_bin / 'lld-link')
 
 message('Toolchain: ' + toolchain_check.stdout().strip())
 
@@ -606,11 +604,24 @@ test('block compression in C++', lz4_native_test)
 # so a network boot under QEMU exercises only part of it.
 tftp_native_test = executable(
   'tftp-test',
-  files('kernel/machine/pc/efi/tftp_test.cpp'),
+  files('kernel/machine/efi/tftp_test.cpp'),
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('network boot TFTP client', tftp_native_test)
+
+# What the EFI loader adds to an ARM machine's devicetree, read back as the kernel reads it.
+loader_devicetree_native_test = executable(
+  'loader-devicetree-test',
+  devicetree_source + files('kernel/machine/efi/devicetree_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('loader devicetree', loader_devicetree_native_test)
 
 # The kernel's choice of idle state, against the XPS 13's states and the patterns of idle periods
 # that shaped it. Neither QEMU machine gives its processors deep idle states, so a run never
@@ -3007,50 +3018,66 @@ test_desktop_command += [
 #############################################################
 # Boot medium
 #
-# One protocol per architecture: the PC requires UEFI, so it boots the EFI
-# application below from an EFI system partition, and QEMU's virt board takes the
-# architecture's flat image with a devicetree. See kernel/boot.md.
+# A machine with UEFI firmware boots the EFI application below from an EFI system
+# partition: a PC, which requires it, and an ARM machine with such firmware.
+# QEMU's virt board can also be given the architecture's flat image with a
+# devicetree directly, which is quicker. See kernel/boot.md.
 #############################################################
 
-if machine == 'pc'
-  # The boot loader, a PE32+ EFI application rather than ELF, built by explicit compiler and linker
-  # commands. See tools/link-efi.py for why.
-  efi_loader = custom_target(
-    'BOOTX64.EFI',
-    output: 'BOOTX64.EFI',
-    input: files('kernel/machine/pc/efi/loader.cpp', 'kernel/machine/pc/efi/splash.cpp'),
-    depend_files: files(
-      'artwork/boot/background.qoi',
-      'artwork/boot/logo.qoi',
-      'kernel/machine/pc/efi/efi.h',
-      'kernel/machine/pc/efi/splash.h',
-      'common-include/desktop/command_line.h',
-      'common-include/desktop/framebuffer.h',
-      'kernel/machine/pc/include/machine/boot_info.h',
-    ),
-    command: [
-      link_efi_tool,
-      '--clang',
-      meson.get_compiler('cpp').cmd_array()[-1],
-      '--link',
-      lld_link.full_path(),
-      '--include',
-      src_root / 'kernel' / 'machine' / 'pc' / 'include',
-      '--include',
-      src_root / 'common-include',
-      '--embed',
-      src_root / 'artwork',
-      '--output',
-      '@OUTPUT@',
-      '@INPUT@',
-    ],
-    build_by_default: true,
-  )
-endif
+# The boot loader, a PE32+ EFI application rather than ELF, built by explicit compiler and linker
+# commands. See tools/link-efi.py for why.
+efi_loader_name = {'x86_64': 'BOOTX64.EFI', 'aarch64': 'BOOTAA64.EFI'}[arch]
+efi_loader = custom_target(
+  efi_loader_name,
+  output: efi_loader_name,
+  input: files(
+    'kernel/machine/efi/loader.cpp',
+    'kernel/machine/efi/log.cpp',
+    'kernel/machine/efi/medium.cpp',
+    'kernel/machine/efi/splash.cpp',
+    'kernel/machine/efi' / {'pc': 'pc.cpp', 'arm64': 'arm64.cpp'}[machine],
+  ),
+  depend_files: files(
+    'artwork/boot/background.qoi',
+    'artwork/boot/logo.qoi',
+    'common-include/desktop/boot_source.h',
+    'common-include/desktop/command_line.h',
+    'common-include/desktop/devicetree.h',
+    'common-include/desktop/firmware_variables.h',
+    'common-include/desktop/framebuffer.h',
+    'common-include/desktop/ram_disk.h',
+    'kernel/machine/efi/devicetree.h',
+    'kernel/machine/efi/efi.h',
+    'kernel/machine/efi/loader.h',
+    'kernel/machine/efi/medium.h',
+    'kernel/machine/efi/random.h',
+    'kernel/machine/efi/splash.h',
+    'kernel/machine/efi/tftp.h',
+    'kernel/machine/pc/include/machine/boot_info.h',
+  ),
+  command: [
+    link_efi_tool,
+    '--arch',
+    arch,
+    '--clang',
+    meson.get_compiler('cpp').cmd_array()[-1],
+    '--link',
+    lld_link.full_path(),
+    '--include',
+    src_root / 'kernel' / 'machine' / 'pc' / 'include',
+    '--include',
+    src_root / 'common-include',
+    '--embed',
+    src_root / 'artwork',
+    '--output',
+    '@OUTPUT@',
+    '@INPUT@',
+  ],
+  build_by_default: true,
+)
 
-
-# The FAT boot disk: the EFI system partition on the PC, and a FAT volume holding the kernel and the
-# archive on ARM. QEMU attaches this and the system and data volumes as separate disks.
+# The boot disk, whose one partition is the EFI system partition. QEMU attaches this and the system
+# and data volumes as separate disks.
 
 boot_disk_command = [
   mkfatimage_tool,
@@ -3065,6 +3092,9 @@ boot_disk_command = [
   'BOOT',
   '--serial',
   boot_volume_serial,
+  '--scheme',
+  'gpt',
+  '--esp',
 ]
 
 # The writable data volume, marked as a user volume, which the namespace mounts at /User. Its label,
@@ -3292,10 +3322,9 @@ usb_test_image = custom_target(
   build_by_default: true,
 )
 
-if machine == 'pc'
-  mkramdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkramdisk.py')
-  netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
-else
+mkramdisk_tool = find_program(meson.project_source_root() / 'tools' / 'mkramdisk.py')
+netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
+if machine != 'pc'
   mkinitrd_tool = find_program(meson.project_source_root() / 'tools' / 'mkinitrd.py')
 endif
 stage_tool = find_program(meson.project_source_root() / 'tools' / 'stage.py')
@@ -3306,50 +3335,68 @@ stage_tool = find_program(meson.project_source_root() / 'tools' / 'stage.py')
 #
 # The boot medium differs most between the two machines, by necessity. The PC requires UEFI, so QEMU
 # runs the same edk2 firmware as a real machine and boots the EFI system partition on Boot.disk. The
-# virt board takes the architecture's flat image, which tools/mkarm64image.py wraps the kernel ELF
-# in; QEMU's ELF loading path would pass neither the devicetree nor the ramdisk.
-if machine == 'pc'
-  qemu_binary = 'qemu-system-x86_64'
+# virt board is given the architecture's flat image, which tools/mkarm64image.py wraps the kernel ELF
+# in; QEMU's ELF loading path would pass neither the devicetree nor the ramdisk. It boots the same
+# partition where it is given firmware (tools/run.py --firmware).
+qemu_binary = 'qemu-system-' + arch
 
-  # The firmware, needed before any of the machine's arguments can be written: QEMU's own build of
-  # edk2, installed beside the emulator, or a Linux distribution's OVMF package, unless a build
-  # specifies a directory.
-  #
-  # Separate code and variables, as edk2 is packaged, so each mode can have its own variable store:
-  # the code is read-only and shared, and the copy the system target stages beside the mode's media
-  # receives the firmware's boot entries. A fresh store has none, which is why the loader is at the
-  # removable-media path the firmware falls back to.
-  uefi_directories = [get_option('uefi_firmware')]
-  if uefi_directories == ['']
-    uefi_directories = ['/usr/share/OVMF']
-    qemu_for_firmware = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
-    if qemu_for_firmware.found()
-      uefi_directories = [
-        fs.parent(fs.parent(qemu_for_firmware.full_path())) / 'share' / 'qemu',
-      ] + uefi_directories
-    endif
+# The firmware: QEMU's own build of edk2, installed beside the emulator, or a Linux distribution's
+# package of it, unless a build specifies a directory.
+#
+# Separate code and variables, as edk2 is packaged, so each mode can have its own variable store: the
+# code is read-only and shared, and the copy the system target stages beside the mode's media
+# receives the firmware's boot entries. A fresh store has none, which is why the loader is at the
+# removable-media path the firmware falls back to.
+uefi_directories = [get_option('uefi_firmware')]
+if uefi_directories == ['']
+  uefi_directories = [{'x86_64': '/usr/share/OVMF', 'aarch64': '/usr/share/AAVMF'}[arch]]
+  qemu_for_firmware = find_program(qemu_binary, dirs: extra_bin_dirs, required: false)
+  if qemu_for_firmware.found()
+    uefi_directories = [
+      fs.parent(fs.parent(qemu_for_firmware.full_path())) / 'share' / 'qemu',
+    ] + uefi_directories
   endif
+endif
 
-  uefi_code = ''
-  foreach directory : uefi_directories
-    foreach code, variables : {
+uefi_code = ''
+foreach directory : uefi_directories
+  foreach code, variables : {
+    'x86_64': {
       'edk2-x86_64-code.fd': 'edk2-i386-vars.fd',
       'OVMF_CODE_4M.fd': 'OVMF_VARS_4M.fd',
-    }
-      if uefi_code == '' and fs.exists(directory / code) and fs.exists(directory / variables)
-        uefi_code = directory / code
-        uefi_variables_template = directory / variables
-      endif
-    endforeach
+    },
+    'aarch64': {
+      'edk2-aarch64-code.fd': 'edk2-arm-vars.fd',
+      'AAVMF_CODE.no-secboot.fd': 'AAVMF_VARS.fd',
+      'AAVMF_CODE.fd': 'AAVMF_VARS.fd',
+    },
+  }[arch]
+    if uefi_code == '' and fs.exists(directory / code) and fs.exists(directory / variables)
+      uefi_code = directory / code
+      uefi_variables_template = directory / variables
+    endif
   endforeach
-  if uefi_code == ''
-    error(
-      'The UEFI firmware this machine boots under was not found in ' + ' or '.join(uefi_directories) + '.\n' + 'Install it with:  ' + install_command + (
-        build_machine.system() == 'darwin' ? 'qemu' : 'ovmf'
-      ) + '\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.',
-    )
+endforeach
+if uefi_code == ''
+  uefi_missing = 'The UEFI firmware this machine boots under was not found in ' + ' or '.join(uefi_directories) + '.\n' + 'Install it with:  ' + install_command + (
+    build_machine.system() == 'darwin' ? 'qemu' : {'x86_64': 'ovmf', 'aarch64': 'qemu-efi-aarch64'}[arch]
+  ) + '\n' + 'Or name the directory holding it with -Duefi_firmware=<path>.'
+  if machine == 'pc'
+    error(uefi_missing)
   endif
+  message(uefi_missing)
+endif
 
+# The variable store is a copy rather than the installed file, since the firmware writes to it and a
+# run may not write into a package manager's prefix.
+qemu_firmware_args = uefi_code == '' ? [] : [
+  '-drive',
+  'if=pflash,unit=0,format=raw,readonly=on,file=' + uefi_code,
+  '-drive',
+  'if=pflash,unit=1,format=raw,file=Uefi-vars.fd',
+]
+
+if machine == 'pc'
   # The test media's store starts with one variable of a vendor the loader passes on, Intel's for
   # Wi-Fi, which the suite's evaluateAcpiObject reads back through the Acpi service.
   uefi_test_variables = custom_target(
@@ -3424,13 +3471,7 @@ if machine == 'pc'
     qemu_emulated_cpu + ',x2apic=on,enforce',
   ]
 
-  qemu_machine_args = [
-    # The firmware. The variable store is a copy rather than the installed file, since the firmware
-    # writes to it and a run may not write into a package manager's prefix.
-    '-drive',
-    'if=pflash,unit=0,format=raw,readonly=on,file=' + uefi_code,
-    '-drive',
-    'if=pflash,unit=1,format=raw,file=Uefi-vars.fd',
+  qemu_machine_args = qemu_firmware_args + [
     # All kernel output goes to QEMU's debug console at port 0xe9 (see
     # kernel/machine/pc/debugcon.cpp). The 16550 at 0x3f8 is kept rather than removed with -serial
     # none: nothing drives it, but ACPI describes it, and an unclaimed device in the table is worth
@@ -3550,7 +3591,7 @@ if machine == 'pc'
   # tools/netboot.py is serving to a physical PC from Netboot.
   qemu_network_storage_args = [
     '-netdev',
-    'user,id=net0,tftp=Netboot-QEMU,bootfile=BOOTX64.EFI',
+    'user,id=net0,tftp=Netboot-QEMU,bootfile=' + efi_loader_name,
     '-device',
     'virtio-net-pci,netdev=net0,bootindex=0',
   ]
@@ -3573,8 +3614,6 @@ if machine == 'pc'
     'virtio-tablet-pci',
   ]
 else
-  qemu_binary = 'qemu-system-aarch64'
-
   # HVF on Apple silicon runs guest instructions directly. Use the host CPU and GICv2m because the
   # hardware vGIC does not provide ITS.
   qemu_accelerated = (
@@ -3626,10 +3665,6 @@ else
   qemu_machine_args = [
     '-smp',
     '4',
-    # A window, since there is a display: virtio-gpu-device below is the PC's device on this board's
-    # transport. Terminal draws through the Compositor, which presents through the display driver.
-    '-kernel',
-    'Kernel.img',
     # Modern virtio, which drivers/virtio implements. QEMU's virtio-mmio defaults to force-legacy,
     # and the legacy transport has a different register interface: one page-frame-number register
     # instead of three addresses, a guest page size to write, and a queue whose three rings must be
@@ -3648,7 +3683,8 @@ else
     # A second controller, as on the PC; see there.
     '-device',
     'qemu-xhci,id=xhci2,msi=off,msix=on,p2=2,p3=1',
-    # The display: the PC's virtio-gpu-pci, on this board's transport.
+    # The display: the PC's virtio-gpu-pci, on this board's transport. Terminal draws through the
+    # Compositor, which presents through the display driver.
     '-device',
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),
     # The PL011 is both this board's console and its debug port, so unlike the PC there is one
@@ -3660,22 +3696,22 @@ else
   qemu_virtio_display_args = []
   qemu_hardware_display_args = []
 
-  # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel
-  # reads (see devicetreeInitrd). On the PC the EFI loader reads the same bytes from the boot
-  # volume instead.
-  qemu_archive_args = ['-initrd', 'Boot.img']
+  # The kernel, and the boot archive as a ramdisk. QEMU records the archive's location in /chosen,
+  # which the kernel reads (see devicetreeInitrd). With firmware, the EFI loader reads the same bytes
+  # from the boot volume instead.
+  qemu_archive_args = ['-kernel', 'Kernel.img', '-initrd', 'Boot.img']
 
   # The archive with the volumes behind it as RAM disks, and no drive.
-  qemu_ram_disk_storage_args = ['-initrd', 'RamDisk.img']
+  qemu_ram_disk_storage_args = ['-kernel', 'Kernel.img', '-initrd', 'RamDisk.img']
 
-  # The three images, on this board's transport. This board reads nothing from the boot disk (it
-  # has no disk-reading firmware, which is why the kernel and archive are passed above), but it is
-  # attached anyway, since it is mounted like any other volume once the system is up.
-  qemu_virtio_storage_args = qemu_archive_args + [
+  # The three images, on this board's transport. bootindex is for the firmware, where there is any.
+  # Without it the board reads nothing from the boot disk, which is attached anyway, since it is
+  # mounted like any other volume once the system is up.
+  qemu_virtio_drive_args = [
     '-drive',
     'if=none,format=raw,id=boot0,file=Boot.disk',
     '-device',
-    'virtio-blk-device,drive=boot0',
+    'virtio-blk-device,drive=boot0,bootindex=0',
     '-drive',
     'if=none,format=raw,id=desktop0,file=Desktop.img',
     '-device',
@@ -3685,6 +3721,19 @@ else
     '-device',
     'virtio-blk-device,drive=data0',
   ]
+  qemu_virtio_storage_args = qemu_archive_args + qemu_virtio_drive_args
+
+  # A network boot, as on the PC; see there.
+  qemu_network_storage_args = [
+    '-netdev',
+    'user,id=net0,tftp=Netboot-QEMU,bootfile=' + efi_loader_name,
+    '-device',
+    'virtio-net-device,netdev=net0,bootindex=0',
+  ]
+
+  # The board with firmware, which describes it with ACPI tables unless told not to. The kernel reads
+  # a devicetree, as a Mac's firmware has.
+  qemu_firmware_machine_args = qemu_firmware_args + ['-M', 'acpi=off']
 
   # The same three as the PC: boot and data on SATA, the system volume on NVMe. This board has no
   # storage controller, so unlike q35 an AHCI controller is added: the same ICH9 part, on this
@@ -3840,9 +3889,7 @@ if qemu.found()
     build_by_default: true,
   )
 
-  # The hardware device set with one USB stick instead of three drives. PC only: the stick is a
-  # medium the firmware boots, and the virt board has no firmware that boots anything (it is given
-  # the kernel and archive directly), so it has no usb_image.
+  # The hardware device set with one USB stick instead of three drives.
   if machine == 'pc'
     qemu_commands += custom_target(
       'qemu-command-usb.txt',
@@ -3852,13 +3899,25 @@ if qemu.found()
       ),
       build_by_default: true,
     )
+  elif uefi_code != ''
+    # The virt board booting its disk through firmware. See tools/run.py's --firmware.
+    qemu_commands += custom_target(
+      'qemu-command-firmware.txt',
+      output: 'qemu-command-firmware.txt',
+      command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
+        qemu_virtio_machine_args + qemu_firmware_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_virtio_drive_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
+      ),
+      build_by_default: true,
+    )
+  endif
 
-    # The virtio device set booting over the network. See tools/run.py's --network.
+  # The virtio device set booting over the network. See tools/run.py's --network.
+  if uefi_code != ''
     qemu_commands += custom_target(
       'qemu-command-network.txt',
       output: 'qemu-command-network.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_network_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+        qemu_virtio_machine_args + (machine == 'pc' ? [] : qemu_firmware_machine_args) + qemu_machine_args + qemu_virtio_display_args + qemu_network_storage_args + qemu_virtio_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )
@@ -3997,31 +4056,12 @@ foreach mode : build_modes
 
   kernel_image = kernel_images[mode]
 
-  if machine == 'pc'
-    # A GPT with one EFI system partition, as UEFI firmware expects of a boot disk: it looks for the
-    # removable-media path on a partition of that type and runs the loader there, which reads the
-    # other two files. The command line is not included: tools/run.py writes
-    # /EFI/BOOT/CommandLine.txt into the partition on every run, and the loader treats its
-    # absence as an empty command line.
-    boot_disk_inputs = [efi_loader, kernel_image, boot_archive]
-    mode_boot_disk_command = boot_disk_command + [
-      '--scheme',
-      'gpt',
-      '--esp',
-      '--entry',
-      '/EFI/BOOT/BOOTX64.EFI',
-      '@INPUT0@',
-      '--entry',
-      '/EFI/BOOT/Kernel',
-      '@INPUT1@',
-      '--entry',
-      '/EFI/BOOT/Boot.img',
-      '@INPUT2@',
-    ]
-  else
-    # The kernel, wrapped in the arm64 boot header the flat image protocol requires. See the script
-    # for why the kernel is wrapped rather than built in this format.
-    arm64_image = custom_target(
+  # The kernel as the loader reads it: the PC's is the ELF image, and ARM's is wrapped in the boot
+  # header the flat image protocol requires. See the script for why it is wrapped rather than built
+  # in this format.
+  boot_kernel = kernel_image
+  if machine != 'pc'
+    boot_kernel = custom_target(
       mode + '-Kernel.img',
       output: mode + '-Kernel.img',
       input: kernel_image,
@@ -4034,27 +4074,31 @@ foreach mode : build_modes
         '@OUTPUT@',
       ],
     )
-
-    # The kernel and the archive, as a boot volume holds them. The virt board reads neither from it
-    # (it has no firmware that reads a disk, so QEMU passes the same two files directly); the
-    # volume is mounted like any other once the system is up, and the suite writes to it.
-    boot_disk_inputs = [arm64_image, boot_archive]
-    mode_boot_disk_command = boot_disk_command + [
-      '--entry',
-      '/Kernel.img',
-      '@INPUT0@',
-      '--entry',
-      '/Boot.img',
-      '@INPUT1@',
-    ]
   endif
+
+  # What an EFI system partition holds to start this build. Firmware looks for the loader at the
+  # removable-media path of a partition of that type, and the loader reads the other two files beside
+  # itself. The command line is not included: tools/run.py writes /EFI/BOOT/CommandLine.txt into the
+  # partition on every run, and the loader treats its absence as an empty command line.
+  boot_files = [efi_loader, boot_kernel, boot_archive]
+  boot_file_entries = [
+    '--entry',
+    '/EFI/BOOT/' + efi_loader_name,
+    '@INPUT0@',
+    '--entry',
+    '/EFI/BOOT/Kernel',
+    '@INPUT1@',
+    '--entry',
+    '/EFI/BOOT/Boot.img',
+    '@INPUT2@',
+  ]
 
   # Boot.disk rather than Boot.img, which is the boot archive inside it.
   boot_disk = custom_target(
     mode + '-Boot.disk',
     output: mode + '-Boot.disk',
-    input: boot_disk_inputs,
-    command: mode_boot_disk_command,
+    input: boot_files,
+    command: boot_disk_command + boot_file_entries,
     depend_files: mkdisk_source,
     build_by_default: true,
   )
@@ -4075,7 +4119,7 @@ foreach mode : build_modes
   # boot a copy of the mode's directory alone.
   system_products = {'Boot.disk': boot_disk, 'Desktop.img': desktop_image}
   if machine != 'pc'
-    system_products += {'Kernel.img': arm64_image, 'Boot.img': boot_archive}
+    system_products += {'Kernel.img': boot_kernel, 'Boot.img': boot_archive}
   endif
   foreach command : qemu_commands
     system_products += {command.full_path().split('/')[-1]: command}
@@ -4102,7 +4146,7 @@ foreach mode : build_modes
   if machine == 'pc' and mode == 'test'
     system_command += ['--volume', 'Uefi-vars.fd=' + uefi_test_variables.full_path()]
     system_inputs += uefi_test_variables
-  elif machine == 'pc'
+  elif uefi_code != ''
     system_command += ['--volume', 'Uefi-vars.fd=' + uefi_variables_template]
   endif
   alias_target(
@@ -4118,147 +4162,122 @@ foreach mode : build_modes
     rpc_schemas_description,
   )
 
-  if machine == 'pc'
-    # One disk with everything the machine needs: the EFI system partition it boots, and the two
-    # volumes it mounts afterward. A physical PC is given one stick, and the drivers that reach it
-    # after boot (Xhci and UsbStorage) are in the boot archive, so --usb-image exercises the path a
-    # real machine takes. tools/deploy.py writes it to a stick. The data volume's partition takes
-    # the rest of a larger stick at its first boot (services/storage.md#a-first-boot).
-    usb_image = custom_target(
-      mode + '-Desktop.usb',
-      output: [mode + '-Desktop.usb', mode + '-Desktop.usb.map.json'],
-      input: [efi_loader, kernel_image, boot_archive, desktop_image, data_image],
-      depend_files: mkimage_sources + mkdisk_source,
+  # One disk with everything the machine needs: the EFI system partition it boots, and the two
+  # volumes it mounts afterward. A physical PC is given one stick, and the drivers that reach it
+  # after boot (Xhci and UsbStorage) are in the boot archive, so --usb-image exercises the path a
+  # real machine takes. tools/deploy.py writes it to a stick. The data volume's partition takes
+  # the rest of a larger stick at its first boot (services/storage.md#a-first-boot).
+  usb_image = custom_target(
+    mode + '-Desktop.usb',
+    output: [mode + '-Desktop.usb', mode + '-Desktop.usb.map.json'],
+    input: boot_files + [desktop_image, data_image],
+    depend_files: mkimage_sources + mkdisk_source,
+    command: [
+      mkdiskimage_tool,
+      '--output',
+      '@OUTPUT0@',
+      '--map',
+      '@OUTPUT1@',
+    ] + boot_file_entries + [
+      '--volume',
+      '@INPUT3@',
+      '--volume',
+      '@INPUT4@',
+      '--first-boot',
+    ],
+    build_by_default: false,
+  )
+
+  # A virtual machine's system disk: the EFI system partition its firmware boots, as on the stick,
+  # then the system volume's slot.
+  system_disk = custom_target(
+    mode + '-System.disk',
+    output: [mode + '-System.disk', mode + '-System.disk.map.json'],
+    input: boot_files + [desktop_image],
+    depend_files: mkimage_sources + mkdisk_source,
+    command: [
+      mkdiskimage_tool,
+      '--output',
+      '@OUTPUT0@',
+      '--map',
+      '@OUTPUT1@',
+    ] + boot_file_entries + [
+      '--volume',
+      '@INPUT3@',
+    ],
+    build_by_default: false,
+  )
+
+  alias_target(
+    mode + '-usb',
+    custom_target(
+      mode + '-usb.stamp',
+      output: mode + '-usb.stamp',
+      input: usb_image,
       command: [
-        mkdiskimage_tool,
-        '--output',
-        '@OUTPUT0@',
-        '--map',
-        '@OUTPUT1@',
-        '--entry',
-        '/EFI/BOOT/BOOTX64.EFI',
-        '@INPUT0@',
-        '--entry',
-        '/EFI/BOOT/Kernel',
-        '@INPUT1@',
-        '--entry',
-        '/EFI/BOOT/Boot.img',
-        '@INPUT2@',
-        '--volume',
-        '@INPUT3@',
-        '--volume',
-        '@INPUT4@',
-        '--first-boot',
-      ],
-      build_by_default: false,
-    )
-
-    # A virtual machine's system disk: the EFI system partition its firmware boots, as on the stick,
-    # then the system volume's slot.
-    system_disk = custom_target(
-      mode + '-System.disk',
-      output: [mode + '-System.disk', mode + '-System.disk.map.json'],
-      input: [efi_loader, kernel_image, boot_archive, desktop_image],
-      depend_files: mkimage_sources + mkdisk_source,
-      command: [
-        mkdiskimage_tool,
-        '--output',
-        '@OUTPUT0@',
-        '--map',
-        '@OUTPUT1@',
-        '--entry',
-        '/EFI/BOOT/BOOTX64.EFI',
-        '@INPUT0@',
-        '--entry',
-        '/EFI/BOOT/Kernel',
-        '@INPUT1@',
-        '--entry',
-        '/EFI/BOOT/Boot.img',
-        '@INPUT2@',
-        '--volume',
-        '@INPUT3@',
-      ],
-      build_by_default: false,
-    )
-
-    alias_target(
-      mode + '-usb',
-      custom_target(
-        mode + '-usb.stamp',
-        output: mode + '-usb.stamp',
-        input: usb_image,
-        command: [
-          stage_tool,
-          '--directory',
-          mode_out,
-          '--state',
-          meson.current_build_dir() / mode + '-usb.json',
-          '--stamp',
-          '@OUTPUT@',
-          '--product',
-          'Desktop.usb=@INPUT0@',
-          '--product',
-          'Desktop.usb.map.json=@INPUT1@',
-        ],
-        build_always_stale: true,
-        build_by_default: false,
-      ),
-    )
-
-    # The system and data volumes as RAM disks: each image with its trailing zeros removed, which
-    # the EFI loader places in memory whole. See kernel/boot.md.
-    ram_disk_files = []
-    foreach name, image : {'Desktop': desktop_image, 'Data': data_image}
-      ram_disk_files += custom_target(
-        mode + '-' + name + '.ramdisk',
-        output: mode + '-' + name + '.ramdisk',
-        input: image,
-        command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
-        build_by_default: false,
-      )
-    endforeach
-
-    # The boot partition a network boot came from, as a third RAM disk: the files the loader
-    # fetched, so the running system can see them and tools install them. A master boot record
-    # rather than Boot.disk's GPT, whose backup table at the end of the disk would keep the trailing
-    # zeros from being trimmed. See kernel/boot.md.
-    boot_partition_image = custom_target(
-      mode + '-BootPartition.img',
-      output: mode + '-BootPartition.img',
-      input: [efi_loader, kernel_image, boot_archive],
-      depend_files: mkdisk_source,
-      command: [
-        mkfatimage_tool,
-        '--output',
+        stage_tool,
+        '--directory',
+        mode_out,
+        '--state',
+        meson.current_build_dir() / mode + '-usb.json',
+        '--stamp',
         '@OUTPUT@',
-        '--size',
-        '50331648',
-        '--label',
-        'BOOT',
-        '--serial',
-        boot_volume_serial,
-        '--esp',
-        '--entry',
-        '/EFI/BOOT/BOOTX64.EFI',
-        '@INPUT0@',
-        '--entry',
-        '/EFI/BOOT/Kernel',
-        '@INPUT1@',
-        '--entry',
-        '/EFI/BOOT/Boot.img',
-        '@INPUT2@',
+        '--product',
+        'Desktop.usb=@INPUT0@',
+        '--product',
+        'Desktop.usb.map.json=@INPUT1@',
       ],
+      build_always_stale: true,
       build_by_default: false,
-    )
+    ),
+  )
 
-    boot_partition_ram_disk = custom_target(
-      mode + '-Boot.ramdisk',
-      output: mode + '-Boot.ramdisk',
-      input: boot_partition_image,
+  # The system and data volumes as RAM disks: each image with its trailing zeros removed, which
+  # the EFI loader places in memory whole. See kernel/boot.md.
+  ram_disk_files = []
+  foreach name, image : {'Desktop': desktop_image, 'Data': data_image}
+    ram_disk_files += custom_target(
+      mode + '-' + name + '.ramdisk',
+      output: mode + '-' + name + '.ramdisk',
+      input: image,
       command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
       build_by_default: false,
     )
+  endforeach
 
+  # The boot partition a network boot came from, as a third RAM disk: the files the loader
+  # fetched, so the running system can see them and tools install them. A master boot record
+  # rather than Boot.disk's GPT, whose backup table at the end of the disk would keep the trailing
+  # zeros from being trimmed. See kernel/boot.md.
+  boot_partition_image = custom_target(
+    mode + '-BootPartition.img',
+    output: mode + '-BootPartition.img',
+    input: boot_files,
+    depend_files: mkdisk_source,
+    command: [
+      mkfatimage_tool,
+      '--output',
+      '@OUTPUT@',
+      '--size',
+      '50331648',
+      '--label',
+      'BOOT',
+      '--serial',
+      boot_volume_serial,
+      '--esp',
+    ] + boot_file_entries,
+    build_by_default: false,
+  )
+
+  boot_partition_ram_disk = custom_target(
+    mode + '-Boot.ramdisk',
+    output: mode + '-Boot.ramdisk',
+    input: boot_partition_image,
+    command: [mkramdisk_tool, '--output', '@OUTPUT@', '@INPUT@'],
+    build_by_default: false,
+  )
+
+  if machine == 'pc'
     # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
     # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
     # Boot.disk holds, with room for the system volume to grow and for the command line file
@@ -4266,7 +4285,7 @@ foreach mode : build_modes
     ram_disk_boot_disk = custom_target(
       mode + '-RamDisk.disk',
       output: mode + '-RamDisk.disk',
-      input: [efi_loader, kernel_image, boot_archive] + ram_disk_files,
+      input: boot_files + ram_disk_files,
       depend_files: mkdisk_source,
       command: [
         mkfatimage_tool,
@@ -4281,15 +4300,7 @@ foreach mode : build_modes
         '--scheme',
         'gpt',
         '--esp',
-        '--entry',
-        '/EFI/BOOT/BOOTX64.EFI',
-        '@INPUT0@',
-        '--entry',
-        '/EFI/BOOT/Kernel',
-        '@INPUT1@',
-        '--entry',
-        '/EFI/BOOT/Boot.img',
-        '@INPUT2@',
+      ] + boot_file_entries + [
         '--entry',
         '/EFI/BOOT/RamDisk0.img',
         '@INPUT3@',
@@ -4321,65 +4332,7 @@ foreach mode : build_modes
         build_by_default: false,
       ),
     )
-
-    # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a
-    # TFTP server for, and Install.txt, the manifest sysinstall --from reads. tools/netboot.py
-    # serves the directory to a physical PC, tools/run.py --network to QEMU's own TFTP server, and
-    # tools/publish.py over HTTP. Written straight into the mode's directory under out/, where a
-    # server already serving it sees each file replaced whole; the stamp stands for the directory,
-    # which a target cannot name as its output.
-    alias_target(
-      mode + '-netboot',
-      custom_target(
-        mode + '-Netboot.stamp',
-        output: mode + '-Netboot.stamp',
-        input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk, desktop_seal],
-        command: [
-          netboot_tool,
-          'stage',
-          '--directory',
-          mode_out / 'Netboot',
-          '--stamp',
-          '@OUTPUT@',
-          '--seal',
-          '@INPUT6@',
-          'BOOTX64.EFI=@INPUT0@',
-          'Kernel=@INPUT1@',
-          'Boot.img=@INPUT2@',
-          'RamDisk0.img=@INPUT3@',
-          'RamDisk1.img=@INPUT4@',
-          'RamDisk2.img=@INPUT5@',
-        ],
-        build_always_stale: true,
-        build_by_default: false,
-      ),
-    )
   else
-    # A virtual machine's system disk: a boot partition holding the kernel and archive, as Boot.disk
-    # does, though QEMU is given them directly, then the system volume's slot.
-    system_disk = custom_target(
-      mode + '-System.disk',
-      output: [mode + '-System.disk', mode + '-System.disk.map.json'],
-      input: [arm64_image, boot_archive, desktop_image],
-      depend_files: mkimage_sources + mkdisk_source,
-      command: [
-        mkdiskimage_tool,
-        '--output',
-        '@OUTPUT0@',
-        '--map',
-        '@OUTPUT1@',
-        '--entry',
-        '/Kernel.img',
-        '@INPUT0@',
-        '--entry',
-        '/Boot.img',
-        '@INPUT1@',
-        '--volume',
-        '@INPUT2@',
-      ],
-      build_by_default: false,
-    )
-
     # The boot archive with the system and data volumes behind it, which the kernel keeps in memory as
     # disks. See kernel/boot.md#ram-disks.
     ram_disk_archive = custom_target(
@@ -4412,6 +4365,39 @@ foreach mode : build_modes
       ),
     )
   endif
+
+  # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a
+  # TFTP server for, and Install.txt, the manifest sysinstall --from reads. tools/netboot.py
+  # serves the directory to a physical PC, tools/run.py --network to QEMU's own TFTP server, and
+  # tools/publish.py over HTTP. Written straight into the mode's directory under out/, where a
+  # server already serving it sees each file replaced whole; the stamp stands for the directory,
+  # which a target cannot name as its output.
+  alias_target(
+    mode + '-netboot',
+    custom_target(
+      mode + '-Netboot.stamp',
+      output: mode + '-Netboot.stamp',
+      input: boot_files + ram_disk_files + [boot_partition_ram_disk, desktop_seal],
+      command: [
+        netboot_tool,
+        'stage',
+        '--directory',
+        mode_out / 'Netboot',
+        '--stamp',
+        '@OUTPUT@',
+        '--seal',
+        '@INPUT6@',
+        efi_loader_name + '=@INPUT0@',
+        'Kernel=@INPUT1@',
+        'Boot.img=@INPUT2@',
+        'RamDisk0.img=@INPUT3@',
+        'RamDisk1.img=@INPUT4@',
+        'RamDisk2.img=@INPUT5@',
+      ],
+      build_always_stale: true,
+      build_by_default: false,
+    ),
+  )
 
   # A virtual machine's user disk, beside its system disk: the data volume alone, on a GPT disk of
   # its own, whose partition takes the rest of a larger disk at its first boot

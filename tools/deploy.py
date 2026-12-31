@@ -70,7 +70,7 @@ ESP_FILES = ("EFI/BOOT/BOOTX64.EFI", "EFI/BOOT/Kernel", "EFI/BOOT/Boot.img")
 COMMAND_LINE_PATH = "EFI/BOOT/CommandLine.txt"
 
 # Where the EFI loader records what it found. A machine whose debug port decodes nothing has no other way to report it;
-# see kernel/machine/pc/efi/loader.cpp.
+# see kernel/machine/efi/loader.cpp.
 BOOT_LOG_PATH = "EFI/BOOT/BootLog.txt"
 
 # Files macOS leaves on a volume it mounted, removed before the stick is used to boot. The loader opens files by name

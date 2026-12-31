@@ -16,13 +16,14 @@ defines the framebuffer handoff.
 
 ## Boot and ownership
 
-The [EFI loader](../../kernel/machine/pc/efi/loader.cpp) queries modes on the first
+The [EFI loader](../../kernel/machine/efi/loader.cpp) queries modes on the first
 GOP instance returned by firmware and selects the supported direct-framebuffer mode
 with the largest pixel area. Ties retain the
 current mode when possible. If setting the selected mode fails, it reads the current
 mode again. Selection happens before `ExitBootServices`; the driver never calls
 firmware. The selected mode's aperture, dimensions, row stride, pixel size and color
-masks cross the versioned `BootInfo` handoff.
+masks cross the versioned `BootInfo` handoff. On an ARM machine the screen is instead the
+one its devicetree's `simple-framebuffer` node describes.
 
 The loader excludes the page-rounded aperture from usable RAM, including firmware
 maps that classify scanout storage as reusable RAM. This keeps the allocator and

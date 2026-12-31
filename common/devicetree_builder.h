@@ -44,18 +44,19 @@ public:
   DevicetreeBuilder &flag(const char *name) { return property(name, nullptr, 0); }
 
   const FdtHeader *finish() {
-    constexpr uint32_t kFdtEnd = 9;
     cell(kFdtEnd);
 
     // The structure, then the strings, after the header.
     auto structureSize = static_cast<uint32_t>(structure_.size() * sizeof(uint32_t));
     FdtHeader header{};
+    header.magic = readBigEndian(kFdtMagic);
     header.structureOffset = readBigEndian(sizeof(header));
     header.structureSize = readBigEndian(structureSize);
     header.stringsOffset = readBigEndian(sizeof(header) + structureSize);
     header.stringsSize = readBigEndian(static_cast<uint32_t>(strings_.size()));
 
     blob_.resize((sizeof(header) + structureSize + strings_.size()) / sizeof(uint32_t) + 1);
+    header.totalSize = readBigEndian(static_cast<uint32_t>(blob_.size() * sizeof(uint32_t)));
     auto at = reinterpret_cast<uint8_t *>(blob_.data());
     memcpy(at, &header, sizeof(header));
     memcpy(at + sizeof(header), structure_.data(), structureSize);

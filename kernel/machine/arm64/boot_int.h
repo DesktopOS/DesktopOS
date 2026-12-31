@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <arch/boot.h>
 #include <cstring>
+#include <desktop/boot_source.h>
 #include <desktop/devicetree.h>
+#include <desktop/ram_disk.h>
 #include <desktop/types.h>
 #include <kernel/boot.h>
 #include <kernel/boot_archive.h>
@@ -41,17 +43,9 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
 // archive, alone or followed on the next page by a RamDiskList.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);
 
-// The page after a boot archive that has RAM disks behind it (tools/mkinitrd.py). The disks follow
-// it in order, each a whole number of 512-byte blocks and starting on a page.
-constexpr size_t kMaxRamDisks = 4;
-constexpr char kRamDiskListMagic[8] = {'D', 'T', 'O', 'P', 'D', 'I', 'S', 'K'};
-
-struct RamDiskList {
-  char magic[8];
-
-  // In bytes, up to the first that is zero.
-  uint64_t sizes[kMaxRamDisks];
-};
+// Where the EFI loader was read from, which it puts under /chosen. False if another loader started
+// the machine.
+bool devicetreeBootSource(const FdtHeader *fdt, SystemBootSource &source);
 
 // The command line from /chosen. The result points into the blob and is not necessarily terminated;
 // the caller must copy it before the tree becomes unreachable. False if there is no command line.

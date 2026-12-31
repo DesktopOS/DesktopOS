@@ -1,4 +1,4 @@
-#include "../kernel/machine/pc/efi/random.h"
+#include "../kernel/machine/efi/random.h"
 #include <algorithm>
 #include <array>
 #include <cassert>

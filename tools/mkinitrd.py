@@ -2,7 +2,7 @@
 """Put RAM disks behind the boot archive, in the one ramdisk an ARM boot loader passes the kernel.
 The file is the archive, then a page that lists the disks (DTOPDISK and each one's size as a 64-bit
 little-endian integer, up to the first that is zero), then the disks, each starting on a page.
-See RamDiskList in kernel/machine/arm64/boot_int.h."""
+See RamDiskList in common-include/desktop/ram_disk.h."""
 
 from __future__ import annotations
 

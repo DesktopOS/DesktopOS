@@ -1,20 +1,20 @@
 # Boot
 
-One boot protocol per architecture. The PC's is the one real machines require,
-rather than what is convenient under emulation; ARM's is Linux's, which QEMU's
-`virt` board's loader speaks, and m1n1 on an Apple silicon Mac.
+The kernel has one boot protocol per architecture. The PC's is its own, spoken by
+its EFI loader; ARM's is Linux's, which the ARM build of the same loader speaks, as
+do QEMU's `virt` board and m1n1 on an Apple silicon Mac.
 
 | Machine | Firmware | Protocol |
 |---|---|---|
-| PC, and QEMU `q35` under edk2 | UEFI | [`machine/pc/efi`](machine/pc/efi/loader.cpp) loads the kernel and the boot archive off the EFI system partition |
+| PC, and QEMU `q35` under edk2 | UEFI | [`machine/efi`](machine/efi/loader.cpp) loads the kernel and the boot archive off the EFI system partition |
+| ARM machine with UEFI firmware and a devicetree, and QEMU `virt` under edk2 or U-Boot | UEFI | The same loader, which enters the kernel as below |
 | QEMU `virt` | QEMU's Linux loader | arm64 Linux flat image, devicetree in `x0`, ramdisk under `/chosen` |
 
-The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A PC
-can [install](#installing-to-a-disk) the build it is running, or one it
+The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A machine
+with UEFI firmware can [install](#installing-to-a-disk) the build it is running, or one it
 [fetches](#installing-over-the-network), onto an internal disk and boot from it;
 what remains of that work is a
-[proposal](disk-boot-proposal.md). No physical ARM machine boots yet; see
-[arch/aarch64/README.md](arch/aarch64/README.md).
+[proposal](disk-boot-proposal.md).
 
 ## The PC
 
@@ -37,7 +37,7 @@ control registers; XRSTOR restores all three components on return.
 Additional state components, including AVX-512, remain disabled and require an
 explicit layout and save-mask change before use.
 
-`tools/link-efi.py` builds `BOOTX64.EFI` from [`machine/pc/efi`](machine/pc/efi):
+`tools/link-efi.py` builds `BOOTX64.EFI` from [`machine/efi`](machine/efi):
 a PE32+ application compiled for `x86_64-unknown-windows-msvc` and linked with
 `lld-link`. It is a separate program from the kernel and shares one header with
 it, [`machine/boot_info.h`](machine/pc/include/machine/boot_info.h).
@@ -213,8 +213,8 @@ still says what ended that boot, and after a panic the loader hands the kernel
 variables, which the kernel takes as the last boot's log where these pages hold
 none.
 
-The ARM machines have no loader to reserve the pages, so there the ring is kept
-where a reset loses it.
+The ARM loader reserves no pages for it, so there the ring is kept where a reset
+loses it.
 
 `tools/run.py test x86_64 --headless --power restart` tests this. When the first
 boot restarts the machine, its last line is the [ACPI service's](../services/acpi/acpi.md)
@@ -226,9 +226,18 @@ reset does, with the suite's `previous log` and
 first boot kept. The options naming the servers the first boot's tests reach are
 left out.
 
+## What the loader reads and installs
+
+The loader is the same program on both architectures but for the part that places the
+kernel and tells it about the machine, [`pc.cpp`](machine/efi/pc.cpp) or
+[`arm64.cpp`](machine/efi/arm64.cpp). What follows is true of both unless it says
+otherwise. The loader's own file is `BOOTX64.EFI` on a PC and `BOOTAA64.EFI` on an ARM
+machine, the names UEFI firmware looks for on a disk it has no boot entry for, and those
+beside it are named alike.
+
 ### RAM disks
 
-The PC's loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in
+The loader also reads `RamDisk0.img` through `RamDisk3.img` beside itself, in
 order, stopping at the first that is absent, and places each in memory as a whole
 disk. This is how the machine boots with no drive holding its volumes, which a
 [network boot](#network-boot) depends on. Neither `Boot.disk` nor `Desktop.usb`
@@ -238,17 +247,17 @@ attached.
 
 A file is a disk image, optionally with its trailing zeros removed and a 16-byte
 trailer naming the full size, the `RamDiskTrailer` in
-[`machine/boot_info.h`](machine/pc/include/machine/boot_info.h), which
+[`desktop/ram_disk.h`](../common-include/desktop/ram_disk.h), which
 [`tools/mkramdisk.py`](../tools/mkramdisk.py) writes. The loader restores the
 zeros. The system volume is only as large as what it holds, so it has few to
 remove, but for a mostly empty data volume this is most of what a network boot
 would otherwise transfer.
 
-An ARM loader passes one ramdisk, so the disks follow the boot archive in it, which
-[`tools/mkinitrd.py`](../tools/mkinitrd.py) puts together: the archive, whose header
-gives its length, padded to a page; a page with the disks' sizes, the `RamDiskList`
-in [`boot_int.h`](machine/arm64/boot_int.h); then the disks whole, each starting on a
-page. A ramdisk that ends with the archive has none. The build's `<mode>-ramdisk`
+ARM's protocol passes one ramdisk, so the disks follow the boot archive in it, which
+the EFI loader puts together in memory and [`tools/mkinitrd.py`](../tools/mkinitrd.py) for
+other loaders: the archive, whose header gives its length, padded to a page; a page with
+the disks' sizes, the `RamDiskList` in the same header; then the disks whole, each
+starting on a page. A ramdisk that ends with the archive has none. The build's `<mode>-ramdisk`
 target makes `RamDisk.img`, the archive with the system and data volumes, and
 `tools/run.py test aarch64 --ram-disk` boots it in place of `Boot.img`. The ramdisk has to
 start on a page. A loader may list it among the devicetree's reservations, as m1n1 does.
@@ -268,7 +277,7 @@ to put them.
 
 ### Network boot
 
-A PC whose firmware can boot over PXE runs the same loader fetched over the
+A machine whose firmware can boot over PXE runs the same loader fetched over the
 network, and the loader fetches everything else from the same place. When its
 device handle has no file system, it looks for the firmware's
 `EFI_PXE_BASE_CODE_PROTOCOL` there instead, and takes the server's address and the
@@ -278,7 +287,7 @@ by their leaf alone in that directory: `Kernel`, `Boot.img`, `RamDisk0.img` to
 `RamDisk3.img` and `CommandLine.txt`. IPv6 and firmware HTTP boot are not
 supported.
 
-The loader reads them with its own TFTP client, [`tftp.h`](machine/pc/efi/tftp.h),
+The loader reads them with its own TFTP client, [`tftp.h`](machine/efi/tftp.h),
 over the protocol's UDP calls. The firmware's TFTP client sends one block per round
 trip, and on the Ryzen laptop on 2026-09-28 it read the 40.7 MB system volume at
 1.0 MB/s, as `tools/netboot.py` timed it. The loader's client asks in one request
@@ -301,7 +310,7 @@ the server, including each file's block size, window, timeouts, gaps and
 restarts. Both tools
 below print it.
 
-The build's `<mode>-netboot` target fills `out/x86_64/<mode>/Netboot/` with the loader,
+The build's `<mode>-netboot` target fills `out/<arch>/<mode>/Netboot/` with the loader,
 kernel, archive, and three RAM disks: the system and data volumes, and the boot
 partition. The boot partition is a FAT volume labeled `BOOT` holding
 the loader, kernel and archive in `\EFI\BOOT\`, on a master boot record so that
@@ -325,14 +334,15 @@ none of as files; it adds a second copy of those three files to the transfer.
   `sudo`; the script builds as the user who ran `sudo`, and dnsmasq gives up root
   for that user rather than `nobody`, which cannot enter a checkout only its owner
   can. It serves on the interface of the default route unless `--interface` names
-  another, and `--command-line` sets the kernel command line. It keeps serving
+  another, `--command-line` sets the kernel command line, and `--architecture aarch64`
+  serves an ARM machine. It keeps serving
   across rebuilds: `tools/netboot.py build test` (no `sudo`), then restart the
   PC. Both wait for any other build in the directory rather than run beside it;
   see [buildlock.py](../tools/buildlock.py). It
   timestamps dnsmasq's log and reports each file's transfer time and rate. dnsmasq
   grants windows of up to 32 blocks.
 
-The PC needs network boot enabled in its firmware settings, with Secure Boot off,
+A PC needs network boot enabled in its firmware settings, with Secure Boot off,
 and a wired interface its firmware can boot from.
 
 The data volume served as a RAM disk is a scratch user volume, and nothing
@@ -345,7 +355,7 @@ the RAM disk and [leaves the other unmounted](../services/storage.md#the-system-
 
 ### Installing to a disk
 
-`sysinstall` copies a build onto a disk the PC can then boot from with no
+`sysinstall` copies a build onto a disk the machine can then boot from with no
 network: the system volume into a *system slot*, and the loader, kernel, boot
 archive and a command line into `\EFI\DesktopOS\` on the EFI system partition of
 the slot's disk. The build is the running one, which a network boot's boot
@@ -386,7 +396,7 @@ holding `\EFI\DesktopOS\Boot.img`, so an installed system updates with no more
 said; otherwise `sysinstall` lists them and stops. `--esp` names one by its
 unique GUID or mount point, on any disk, since the boot archive finds its system
 volume by seal wherever it is. `\EFI\BOOT\` is the firmware's fallback path, which another system may be using,
-so it is left alone unless `--removable` says the disk is ours alone. The firmware
+so it is left alone unless `--removable` says the disk is ours alone. A PC's firmware
 starts `\EFI\DesktopOS\` only through a
 [boot entry](../services/storage.md#boot-entries) naming the loader, which an
 install ends by making, first in the firmware's order, unless `--no-boot-entry`
@@ -395,6 +405,12 @@ writes. One that is there
 already is left where it is, so every later install keeps it. `sysinstall --boot-entry` makes
 it alone. Where the firmware cannot be given one, the build is installed all the
 same, and `sysinstall` says how Linux makes the entry.
+
+On an ARM machine a build is installed in `\EFI\BOOT\` itself, with the one before it in
+`\EFI\BOOT.previous\`, and no boot entry is made: U-Boot, which such a machine is started
+through, has nowhere to keep one, and starts the fallback path of the disk it was loaded from.
+An install there refuses a directory holding another system's loader unless `--force` is
+given. Read `\EFI\BOOT\` for `\EFI\DesktopOS\` in what follows.
 
 `sysinstall --list` shows every partition, what it holds and which is the running
 system volume, the user volume, a volume marked as one, an EFI system partition or
@@ -458,7 +474,7 @@ the machine through the [Power service](../services/power.md) once step 6 is don
 and the volumes are flushed; an install that fails, or finds the build already
 installed, does not restart.
 
-`tools/run.py test x86_64 --headless --install` tests this in three boots. The
+`tools/run.py test <arch> --headless --install` tests this in three boots. The
 first is a network boot with a blank NVMe disk shaped like the laptop's (an EFI
 system partition holding another system's file, and two empty slots) with a
 second, empty EFI system partition; the suite runs `sysinstall --list`, a
@@ -468,7 +484,7 @@ GUID with `--removable` and `--no-boot-entry`, and `--boot-entry`, which adds on
 then a `--dry-run` that finds the build installed already, and one with `--reinstall`
 that finds that partition by the build it now holds. run.py starts
 the first boot with a new variable store, and gives QEMU no boot order for the others,
-so edk2 starts them through that entry. The second
+so edk2 starts them through that entry, or on ARM through the fallback path. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
 slot and that the other system's file is still there, that the loader in
 `\EFI\DesktopOS\` counted the boot and that `sysinstall --confirm`, opened through
@@ -485,7 +501,7 @@ from there, writes the other slot and `Source.txt` beside both builds, keeping t
 boot, run.py spends `\EFI\DesktopOS\`'s count with mtools, and that boot checks that
 the loader started the kept build, which says it fell back. The first two boots'
 consoles are kept as `install.log` and `installed.log` beside `run.log` in
-`out/x86_64/test/`.
+`out/<arch>/test/`.
 
 ### Falling back
 
@@ -499,7 +515,7 @@ build that one replaced, which `sysinstall` kept beside it.
   in place, a one-byte write, so a stop part way leaves the old count or the new
   one, and boots the build.
 - **When it reaches zero**, or is not a digit, the loader starts the
-  `BOOTX64.EFI` in the directory of the same name with `.previous` added, such as
+  one in the directory of the same name with `.previous` added, such as
   `\EFI\DesktopOS.previous\`, with `LoadImage` and `StartImage`, passing
   `fallback` as its load options. That loader reads its own
   files beside itself, so the previous build boots whole: its loader, kernel, boot
@@ -508,10 +524,11 @@ build that one replaced, which `sysinstall` kept beside it.
   previous build, or one that will not start, the loader boots its own build
   anyway. Every later boot does the same, so a failed build stays out of the way
   until the next install replaces it.
-- **The loader says where it came from.** `BootInfo` carries its partition's
+- **The loader says where it came from.** It gives the kernel its partition's
   unique GUID, from the hard drive node of its device path, its directory, the
-  boots left and whether it fell back, and `systemBootSource` gives them to any
-  program.
+  boots left and whether it fell back ([`desktop/boot_source.h`](../common-include/desktop/boot_source.h)),
+  in `BootInfo` or in [`/chosen`](#the-efi-loader), and `systemBootSource` gives them to
+  any program.
 - **The desktop coming up ends the count.** Once its first frame is presented, the
   [Shell](../apps/shell/README.md) runs `sysinstall --confirm` with no window if the
   boot was counted. That removes the counter beside the loader that started this
@@ -526,7 +543,7 @@ installing over an unconfirmed build keeps the previous one, whatever it was.
 
 ### Installing over the network
 
-`sysinstall --from SOURCE` installs a build it fetches, so a PC already running
+`sysinstall --from SOURCE` installs a build it fetches, so a machine already running
 DesktopOS from its disk installs a newer one without a network boot. `SOURCE` is
 an `http` or `https` URL, read with libcurl, or a directory, holding
 `Install.txt`; `sysinstall --update` uses the source the installed build came from,
@@ -570,7 +587,8 @@ do not match it and writes nothing. The digests detect a transfer that went
 wrong, not a server that lies: like the seal, nothing here is signed.
 
 [`tools/publish.py`](../tools/publish.py) makes a build available, after building
-its `Netboot/`:
+its `Netboot/`, the PC's unless `--architecture aarch64` is given. A build is for one
+architecture, so each is pushed to a directory of its own:
 
 - `tools/publish.py serve test` serves that build's `Netboot/` over HTTP from the
   build machine, on port 8080 unless `--port` says otherwise, and prints the
@@ -586,7 +604,7 @@ its `Netboot/`:
   SHA-256, since two builds can share a seal.
 
 On a Synology NAS, Web Station serves a shared folder over HTTP, and pushing to it
-needs SSH and the rsync service enabled in its control panel. The PC needs an
+needs SSH and the rsync service enabled in its control panel. The machine needs an
 address the network service can reach, by IP, by a name the network's DNS
 resolves, or by its [local name](../services/network.md#local-names), as `nas.local`.
 
@@ -614,9 +632,9 @@ where QEMU puts things:
   block and the nodes under `/reserved-memory`.
 
 QEMU `virt` is given the image and the archive directly with `-kernel` and
-`-initrd`. The boot disk carries the same two files, as does the boot partition of
-`System.disk`, the system disk `tools/run.py --disk` gives it, but the board reads
-nothing off a disk.
+`-initrd`, and then reads neither off a disk. `tools/run.py test aarch64 --firmware` gives it
+edk2 instead, which starts the EFI loader on `Boot.disk`, and `--firmware FILE` other
+firmware, such as the `u-boot.bin` U-Boot builds for the board (`qemu_arm64_defconfig`).
 
 `machine/arm64/devicetree.cpp` reads what the kernel uses of it. The devices are left to
 a service in user space, which the kernel gives the tree
@@ -628,6 +646,32 @@ how its processors start and whether it has PSCI. Where a `simple-framebuffer` n
 the loader left a screen lit, a panic draws on it, and so does everything the kernel
 prints with `keepconsole`, as on a PC. It draws nothing for the short time between the
 boot page tables and the kernel's own having a mapping of it.
+
+### The EFI loader
+
+[`arm64.cpp`](machine/efi/arm64.cpp) hands over what any loader of arm64 Linux does, so the
+kernel starts the same way whatever loaded it:
+
+- **The kernel** is copied to a multiple of 2 MB wherever the firmware has room, and what
+  its header says it takes past the end of the file is cleared.
+- **The devicetree** is a copy of the one the firmware has in its configuration table, with
+  the loader's part added to `/chosen`: `linux,initrd-start` and `linux,initrd-end`,
+  `bootargs` from `CommandLine.txt`, the firmware's random seed as `rng-seed`, and where the
+  loader came from, in `desktop,boot-partition`, `desktop,boot-directory`,
+  `desktop,boot-tries` for a build that counts its boots, and `desktop,boot-fell-back`. A
+  machine whose firmware describes itself with ACPI alone is refused.
+  [`devicetree.h`](machine/efi/devicetree.h) makes the copy, and `devicetree_test.cpp`
+  checks it on the build machine.
+- **What the kernel may not use** is every address the firmware's memory map does not give
+  it, listed in the copy's reservation block once boot services have ended. U-Boot's map calls
+  the memory of some `/reserved-memory` nodes free, which the kernel leaves alone because the
+  nodes are still in the tree.
+- **Translation and the caches are off** when the kernel starts, at the exception level the
+  firmware ran the loader at, after the kernel's and the devicetree's memory has been written
+  back from the caches.
+
+A screen the firmware lit is the kernel's only where the devicetree describes it, in a
+`simple-framebuffer` node.
 
 ## Cost
 

@@ -35,7 +35,9 @@ struct BootEntry {
   std::string path;
 };
 
-// What an EFI system partition's installed build is started as: the loader in kInstallDirectory.
+// kInstallDirectory as firmware writes it, with backslashes, and what an EFI system partition's
+// installed build is started as: the loader there.
+std::string installDirectory();
 std::string installedLoader();
 
 // The entries the firmware tries, in order. `supported` is false, and there are none, on a machine

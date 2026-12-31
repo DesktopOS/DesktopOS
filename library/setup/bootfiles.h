@@ -26,13 +26,23 @@ namespace desktop::setup {
 
 // Where the loader's files are, relative to an EFI system partition's root: the firmware's
 // fallback path, which the build's own disks and a network boot's boot partition use, and the
-// directory an install uses beside another system.
+// directory an install uses. On a PC that is one of the system's own, beside another system's,
+// which a boot entry has the firmware start. An ARM machine's firmware is given no boot entries, so
+// there it is the fallback path.
 inline constexpr const char *kRemovableDirectory = "EFI/BOOT";
+#ifdef __aarch64__
+inline constexpr bool kUsesBootEntries = false;
+inline constexpr const char *kInstallDirectory = kRemovableDirectory;
+inline constexpr const char *kLoaderFile = "BOOTAA64.EFI";
+#else
+inline constexpr bool kUsesBootEntries = true;
 inline constexpr const char *kInstallDirectory = "EFI/DesktopOS";
+inline constexpr const char *kLoaderFile = "BOOTX64.EFI";
+#endif
 
 // The files copied from a build, in the order contents are given in everywhere here. The rest are
 // written by an install.
-inline constexpr const char *kBootFiles[] = {"BOOTX64.EFI", "Kernel", "Boot.img"};
+inline constexpr const char *kBootFiles[] = {kLoaderFile, "Kernel", "Boot.img"};
 inline constexpr size_t kBootFileCount = std::size(kBootFiles);
 inline constexpr size_t kArchive = 2;
 
@@ -59,6 +69,9 @@ inline std::string shortSeal(const std::string &seal) { return seal.substr(0, 12
 struct Installed {
   // The installed build's seal, or empty if nothing is installed.
   std::string seal;
+
+  // Whether the fallback path, where that is what an install writes, has another system's loader.
+  bool foreign = false;
 
   // Whether it is still counting its boots, so it has not reached the desktop, and the seal of the
   // previous build kept beside it to fall back to.
@@ -119,7 +132,7 @@ struct Loader {
 };
 
 // Finds the loader that started this boot. False, with nothing reported, if the machine's loader
-// does not say, as one other than the PC's does not; `error` is what asking gave.
+// does not say, as one other than the EFI loader does not; `error` is what asking gave.
 bool findLoader(const Survey &survey, Loader &into, SystemCallError &error);
 
 enum class Confirmed {

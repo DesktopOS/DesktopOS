@@ -9,6 +9,7 @@ and asks the guest about its names as a resolver that knows only plain DNS does.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import queue
 import socket
@@ -152,16 +153,19 @@ class Neighbor:
         return "filter-mirror" in listed and "filter-redirector" in listed
 
     def run(self) -> None:
-        heard, _ = self.listeners["heard"].accept()
-        self.sending, _ = self.listeners["said"].accept()
-        with heard.makefile("rb") as frames:
-            while len(size := frames.read(4)) == 4:
-                self.hear(frames.read(struct.unpack(">I", size)[0]))
+        # One QEMU after another: a run that installs starts a new one for each boot.
+        while True:
+            heard, _ = self.listeners["heard"].accept()
+            self.sending, _ = self.listeners["said"].accept()
+            with heard, self.sending, heard.makefile("rb") as frames, contextlib.suppress(ConnectionError):
+                while len(size := frames.read(4)) == 4:
+                    self.hear(frames.read(struct.unpack(">I", size)[0]))
+            self.sending = None
 
     def send(self, frame: bytes) -> None:
-        if self.sending:
+        if sending := self.sending:
             frame = frame.ljust(60, b"\0")
-            self.sending.sendall(struct.pack(">I", len(frame)) + frame)
+            sending.sendall(struct.pack(">I", len(frame)) + frame)
 
     def hear(self, frame: bytes) -> None:
         if len(frame) < 42:

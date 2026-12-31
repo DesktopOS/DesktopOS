@@ -164,7 +164,7 @@ static void markRamDiskPages() {
     if (!size) {
       break;
     }
-    if ((size > left) || (size % 512)) {
+    if ((size > left) || (size % kRamDiskBlockSize)) {
       panic("The ramdisk is cut short or damaged");
     }
 
@@ -386,9 +386,9 @@ void buildDeviceTable() {
   }
 }
 
-// The arm64 Linux boot protocol says nothing about where the image came from, and nothing counts
-// its boots.
-bool bootSource(desktop::SystemBootSource &) { return false; }
+bool bootSource(desktop::SystemBootSource &source) {
+  return devicetreeBootSource(Devicetree, source);
+}
 
 int initializationThread(void *context) {
   loadBootArchive();

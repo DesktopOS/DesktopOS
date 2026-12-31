@@ -3,7 +3,7 @@
 The file is the image with its trailing zeros removed, then a 16-byte trailer:
 DTOPRAMD and the image's full size as a 64-bit little-endian integer. The loader
 restores the zeros, so empty space is not carried over the network.
-See RamDiskTrailer in kernel/machine/pc/include/machine/boot_info.h."""
+See RamDiskTrailer in common-include/desktop/ram_disk.h."""
 
 from __future__ import annotations
 

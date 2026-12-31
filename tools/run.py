@@ -102,7 +102,7 @@ VNC_PORT = 5900
 # default, which meson.build does not override.
 BOOT_PARTITION_OFFSET = 1024 * 1024
 
-# Where the EFI loader reads the kernel command line on the boot volume. See kernel/machine/pc/efi/loader.cpp.
+# Where the EFI loader reads the kernel command line on the boot volume. See kernel/machine/efi/loader.cpp.
 COMMAND_LINE_PATH = "::/EFI/BOOT/CommandLine.txt"
 
 
@@ -517,14 +517,13 @@ def check_command_line(line: str) -> None:
         )
 
 
-def set_command_line(
-    directory: str, architecture: str, command: list[str], line: str, medium: str = "Boot.disk"
-) -> None:
+def set_command_line(directory: str, command: list[str], line: str, medium: str = "Boot.disk") -> None:
     """Boot this run with `line` on the kernel command line.
 
-    Neither machine needs a rebuild, and they receive it differently. The virt board gets it from QEMU, which writes it
-    to /chosen/bootargs in the devicetree it builds. The PC has no such channel, since UEFI firmware boots a file rather
-    than a command, so the line is written to a file on the EFI system partition of the boot disk.
+    Neither machine needs a rebuild, and they receive it differently. The virt board, given its kernel directly, gets it
+    from QEMU, which writes it to /chosen/bootargs in the devicetree it builds. A machine that boots through firmware
+    has no such channel, since UEFI firmware boots a file rather than a command, so the line is written to a file on the
+    EFI system partition of the boot disk.
 
     Written on every run, even when empty. The build does not know the image was modified, so a line left by an earlier
     run would silently apply again, and the first symptom of a run still tracing unintentionally is a test timeout.
@@ -532,7 +531,7 @@ def set_command_line(
     A line longer than the machine keeps is refused (check_command_line).
     """
     check_command_line(line)
-    if architecture != "x86_64":
+    if "-kernel" in command:
         command += ["-append", line]
         return
 
@@ -985,7 +984,7 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
 
     def install(self, path: str) -> None:
         broken, _, name = path.rpartition("/")
-        served = {netboot.MANIFEST} | {file for _, file in netboot.INSTALL_FILES}
+        served = {netboot.MANIFEST} | {file for _, file in netboot.install_files(install_fixture)}
         if broken not in ("", "broken") or name not in served:
             self.reply(404, b"not found\n")
             return
@@ -1551,9 +1550,10 @@ def runs_on_host(command: list[str]) -> bool:
     return False
 
 
-def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> list[str]:
+def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk", firmware: str | None = None) -> list[str]:
     """The machine the build describes, staged in the mode's directory with the media its arguments name relative to
-    it, since QEMU runs there."""
+    it, since QEMU runs there. `firmware`, for the virt board, has it boot its disk through UEFI firmware: the build's,
+    or the file it names, such as a U-Boot."""
     name = {
         "Desktop.usb": "qemu-command-usb.txt",
         "RamDisk.disk": "qemu-command-ramdisk.txt",
@@ -1561,12 +1561,13 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
         "Netboot": "qemu-command-network.txt",
         "System.disk": "qemu-command-disk.txt",
     }.get(medium, "qemu-command-hardware.txt" if hardware else "qemu-command.txt")
+    if firmware is not None and medium == "Boot.disk":
+        name = "qemu-command-firmware.txt"
     path = os.path.join(directory, name)
     if not os.path.exists(path):
         raise SystemExit(
-            path + " was not staged: either QEMU was not found when the build was configured, or this"
-            " machine has no such device set. The single USB stick is the PC's, the virt board having no"
-            " firmware that boots one."
+            path + " was not staged: either QEMU or the UEFI firmware was not found when the build was configured, or"
+            " this machine has no such device set."
         )
 
     with open(path, encoding="utf-8") as source:
@@ -1580,6 +1581,14 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
                 command[0] + " is not on this machine, and " + os.path.basename(command[0]) + " is not on PATH."
             )
         command[0] = found
+
+    if firmware:
+        # The file takes the place of the build's firmware and its variables.
+        for _ in range(2):
+            at = next(index for index, value in enumerate(command) if value.startswith("if=pflash,"))
+            del command[at - 1 : at + 1]
+        at = command.index("-m")
+        command[at:at] = ["-bios", os.path.abspath(firmware)]
     return command
 
 
@@ -1592,6 +1601,9 @@ def qemu_command(directory: str, hardware: bool, medium: str = "Boot.disk") -> l
 INSTALL_DISK = "Install.disk"
 INSTALL_ESP_SIZE = 128 * 1024 * 1024
 INSTALL_SLOT_SIZE = 256 * 1024 * 1024
+
+# Where on it sysinstall puts the boot files: kInstallDirectory (library/setup/bootfiles.h).
+INSTALL_DIRECTORIES = {"x86_64": "::/EFI/DesktopOS", "aarch64": "::/EFI/BOOT"}
 
 
 def make_install_disk(directory: str) -> str:
@@ -1630,17 +1642,17 @@ def make_install_disk(directory: str) -> str:
     return disk
 
 
-def spend_boot_count(disk: str, line: str) -> None:
-    """Spends the boot count of the build in Install.disk's \\EFI\\DesktopOS\\, so its loader starts the build kept in
-    \\EFI\\DesktopOS.previous\\ instead, and gives that build `line` as its command line. See
-    kernel/boot.md#falling-back."""
+def spend_boot_count(disk: str, architecture: str, line: str) -> None:
+    """Spends the boot count of the build installed on Install.disk, so its loader starts the build kept beside it
+    instead, and gives that build `line` as its command line. See kernel/boot.md#falling-back."""
     check_command_line(line)
     with open(disk + ".map.json", encoding="utf-8") as source:
         esp = next(partition for partition in json.load(source)["partitions"] if partition["kind"] == "esp")
     environment = dict(os.environ, MTOOLS_SKIP_CHECK="1")
+    installed = INSTALL_DIRECTORIES[architecture]
     for path, contents in (
-        ("::/EFI/DesktopOS/Tries", "0\n"),
-        ("::/EFI/DesktopOS.previous/CommandLine.txt", line + "\n"),
+        (installed + "/Tries", "0\n"),
+        (installed + ".previous/CommandLine.txt", line + "\n"),
     ):
         subprocess.run(
             ["mcopy", "-o", "-i", f"{disk}@@{esp['offset']:d}", "-", path],
@@ -1658,18 +1670,27 @@ def install_drive(disk: str) -> list[str]:
 
 def installed_command(
     directory: str,
+    architecture: str,
     disk: str,
     bluetooth: int | None,
     usb: bool,
     cameras: tuple[int, ...] | None,
     headset: tuple[int, ...] | None,
+    firmware: str,
 ) -> list[str]:
-    """The later boots of --install: the build's usual machine, with the simulated radio's uplink, the USB adapter's
-    network and, when the first boot had them, the Bluetooth controller at `bluetooth`, over `usb` or not, and the
-    simulated `cameras` and `headset`, which the installed command line expects, and Install.disk in place of the boot
-    disk and the system volume. No device has a bootindex, which would be tried first, so the firmware goes by its own
-    entries, as a PC does. The data volume stays, since the suite writes to it."""
-    command = add_usb_network(add_wireless_uplink(qemu_command(directory, False)))
+    """The later boots of --install: the build's usual machine, with what the installed command line expects and
+    Install.disk in place of the boot disk and the system volume. The first are the simulated radio's uplink, the USB
+    adapter's network and, when the first boot had them, the port logins arrive at, the other machine on its link, the
+    Bluetooth controller at `bluetooth`, over `usb` or not, and the simulated `cameras` and `headset`. No device has a
+    bootindex, which would be tried first, so the firmware goes by its own entries, as a PC does, or finds the disk by
+    itself. On aarch64 that is the file `firmware`, or the build's. The data volume stays, since the suite writes to
+    it."""
+    through = firmware if architecture == "aarch64" else None
+    command = add_usb_network(add_wireless_uplink(qemu_command(directory, False, firmware=through)))
+    if login_fixture:
+        command = forward_ports(command, [(login_fixture.port, 22)])
+    if neighbor_fixture:
+        command += neighbor_fixture.arguments
     if bluetooth:
         command = add_bluetooth(command, bluetooth, usb)
     if cameras:
@@ -1698,8 +1719,8 @@ def installed_command(
 # The first starts with an ext2 superblock's magic number, as one of another system's might, which mkdesktopfs formats
 # only with --force (services/storage.md#formatting-a-partition); the second is blank, and becomes a replica of the
 # first (services/storage.md#sending-and-receiving). The third is an EFI system partition holding an empty FAT volume
-# labeled BOOTTEST, which only programs given vfs:boot may write (services/files.md#boot-partitions), so both
-# architectures have one: an aarch64 machine boots from none. The suite knows its GUID, since naming it in the
+# labeled BOOTTEST, which only programs given vfs:boot may write (services/files.md#boot-partitions), so every machine
+# has one, whatever it boots from. The suite knows its GUID, since naming it in the
 # command line would leave too little room for --tests.
 FORMAT_DISK = "Format.disk"
 FORMAT_DISK_SIZE = 192 * 1024 * 1024
@@ -2359,12 +2380,21 @@ def main() -> int:
         " the same RAM disks as --ram-disk from there. What tools/netboot.py does for a physical PC",
     )
     parser.add_argument(
+        "--firmware",
+        nargs="?",
+        const="",
+        metavar="FILE",
+        help="boot the aarch64 board's disk through UEFI firmware and the EFI loader, as a real machine does, where it"
+        " is otherwise given the kernel directly: through FILE, such as U-Boot's u-boot.bin for the board, or by"
+        " default the edk2 QEMU or the system has. With --install, FILE starts the installed disk",
+    )
+    parser.add_argument(
         "--install",
         action="store_true",
         help="boot three times: over the network with a blank NVMe disk attached, where the suite installs this build"
         " onto the disk with sysinstall, then from that disk alone, then from it again with the installed build's"
         " boot count spent. The first two boots' consoles are kept in install.log and installed.log."
-        " Test builds on the PC only",
+        " Test builds only",
     )
     parser.add_argument(
         "--screenshot",
@@ -2456,15 +2486,14 @@ def main() -> int:
         )
 
     if arguments.install and (
-        arguments.architecture != "x86_64"
-        or arguments.mode != "test"
+        arguments.mode != "test"
         or not arguments.headless
         or arguments.hardware
         or arguments.usb_image
         or arguments.ram_disk
         or arguments.disk
     ):
-        raise SystemExit("--install is a headless PC test run of its own, and takes no other boot medium.")
+        raise SystemExit("--install is a headless test run of its own, and takes no other boot medium.")
 
     media = [
         medium
@@ -2476,8 +2505,8 @@ def main() -> int:
         )
         if chosen
     ]
-    if any(medium in ("Desktop.usb", "Netboot") for medium in media) and arguments.architecture != "x86_64":
-        raise SystemExit("--usb-image and --network are PC boot media; the virt board takes its kernel directly.")
+    if "Desktop.usb" in media and arguments.architecture != "x86_64":
+        raise SystemExit("--usb-image is a PC boot medium; the virt board takes its kernel directly.")
     if len(media) > 1:
         raise SystemExit("--usb-image, --ram-disk, --network and --disk are different boot media; choose one.")
     if arguments.disk and arguments.hardware:
@@ -2486,6 +2515,13 @@ def main() -> int:
         raise SystemExit("--ram-disk and --network attach no drives, so there is no storage for --hardware to change.")
 
     medium = media[0] if media else "Boot.disk"
+    if arguments.firmware is not None:
+        if arguments.architecture != "aarch64":
+            raise SystemExit("--firmware is for the aarch64 virt board; the PC always boots through its own.")
+        if (media and not arguments.install) or arguments.hardware or arguments.mac or arguments.graphics == "vulkan":
+            raise SystemExit(
+                "--firmware boots the virtio device set's boot disk, and takes no other machine or medium."
+            )
 
     if arguments.no_build:
         if arguments.build_only or arguments.fresh:
@@ -2505,7 +2541,9 @@ def main() -> int:
     if arguments.build_only:
         return 0
 
-    command = qemu_command(directory, arguments.hardware, medium)
+    # The first boot of --install is over the network, which the build's own firmware does.
+    firmware = None if arguments.install else arguments.firmware
+    command = qemu_command(directory, arguments.hardware, medium, firmware)
     if arguments.timeout is None:
         arguments.timeout = TIMEOUT_SECONDS if runs_on_host(command) else EMULATED_TIMEOUT_SECONDS
     controllers = audio_controllers(arguments.audio_device, arguments.architecture)
@@ -2714,14 +2752,14 @@ def main() -> int:
         # After a restart, a guest the first boot left running resumes as it was saved.
         tests = "previous-log,linux-restarted" if expected == "Restarting-the-machine." else "previous-log"
         again_line = " ".join([*kept, "tests=" + tests, "power=off", "previouslog=" + expected])
-        again = functools.partial(set_command_line, directory, arguments.architecture, command, again_line, medium)
+        again = functools.partial(set_command_line, directory, command, again_line, medium)
 
     lock = claim(directory)
     try:
         # QEMU delivers what the guest sends to its host address on this machine's loopback.
         if medium == "Netboot":
             netboot.listen_for_loader("127.0.0.1")
-        set_command_line(directory, arguments.architecture, command, line, medium)
+        set_command_line(directory, command, line, medium)
         if arguments.mac:
             command = macmodel.convert(command, directory, arguments.hardware)
         runtime = select_runtime(build_directory(arguments.architecture), arguments)
@@ -2744,11 +2782,13 @@ def main() -> int:
                 print("\nThe install finished. Booting from the disk it wrote.\n", flush=True)
                 second = installed_command(
                     directory,
+                    arguments.architecture,
                     install_disk,
                     bluetooth and bluetooth[0],
                     arguments.bluetooth == "usb",
                     cameras,
                     headset,
+                    arguments.firmware or "",
                 )
                 if arguments.memory:
                     set_memory(second, arguments.memory)
@@ -2761,15 +2801,19 @@ def main() -> int:
                 print("\nThe installed build passed. Booting it with its tries spent.\n", flush=True)
                 fallback_line = re.sub(r"\b(?:tests|installtest)=\S*", "", line).split()
                 spend_boot_count(
-                    install_disk, " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"])
+                    install_disk,
+                    arguments.architecture,
+                    " ".join([*fallback_line, "installtest=fallback", "tests=boot-fallback"]),
                 )
                 third = installed_command(
                     directory,
+                    arguments.architecture,
                     install_disk,
                     bluetooth and bluetooth[0],
                     arguments.bluetooth == "usb",
                     cameras,
                     headset,
+                    arguments.firmware or "",
                 )
                 if arguments.memory:
                     set_memory(third, arguments.memory)

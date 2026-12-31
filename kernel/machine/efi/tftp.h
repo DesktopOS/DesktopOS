@@ -19,7 +19,7 @@
 // decline.
 //
 // Independent of UEFI so the protocol can be tested on the build machine
-// (kernel/machine/pc/efi/tftp_test.cpp). A Transport supplies two operations:
+// (kernel/machine/efi/tftp_test.cpp). A Transport supplies two operations:
 //
 //   bool send(uint16_t port, const void *data, size_t size);
 //       A datagram to the server's `port`.

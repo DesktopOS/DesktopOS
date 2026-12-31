@@ -49,7 +49,7 @@ class Build:
         sources = root / "sources"
         sources.mkdir(parents=True, exist_ok=True)
         entries = []
-        for _, name in netboot.INSTALL_FILES:
+        for name in ("BOOTX64.EFI", *(name for _, name in netboot.INSTALL_FILES)):
             source = sources / name
             source.write_bytes(kernel if name == "Kernel" else name.encode() * 100)
             entries.append(f"{name}={source}")
@@ -66,7 +66,7 @@ class PublishTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         # The Netboot directory is chosen by mode, and the build directory holds the lock a push takes; point both here.
         for patcher in (
-            mock.patch.object(netboot, "netboot_directory", lambda mode: str(self.root / "Netboot")),
+            mock.patch.object(netboot, "netboot_directory", lambda mode, architecture: str(self.root / "Netboot")),
             mock.patch.object(publish, "build_directory", lambda architecture: str(self.root)),
         ):
             patcher.start()
@@ -117,7 +117,9 @@ class PublishTest(unittest.TestCase):
         self.assertEqual((at / publish.BUILDS / identities[-1] / netboot.MANIFEST).read_text(), manifests[-1])
 
     def pushed(self, destination: str, keep: int) -> None:
-        arguments = argparse.Namespace(mode="test", destination=destination, keep=keep, no_build=True)
+        arguments = argparse.Namespace(
+            mode="test", architecture="x86_64", destination=destination, keep=keep, no_build=True
+        )
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(publish.push(arguments), 0)
 

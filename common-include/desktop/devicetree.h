@@ -7,8 +7,8 @@
  *   Desktop Common Component
  **********************************************************/
 #pragma once
-#include <cstddef>
-#include <cstdint>
+#include <stddef.h>
+#include <stdint.h>
 
 // Reading a flattened devicetree: its nodes, their properties, and the two things that depend on a
 // node's ancestors, where its registers are and what its interrupts are numbered. What boot wants
@@ -32,6 +32,11 @@ struct FdtHeader {
   uint32_t structureSize;
 };
 static_assert(sizeof(FdtHeader) == 40);
+
+constexpr uint32_t kFdtMagic = 0xd00dfeed;
+
+// The most a boot loader may give the kernel, by the arm64 boot protocol.
+constexpr uint32_t kMaxDevicetreeSize = 0x200000;
 
 inline uint32_t readBigEndian(uint32_t value) { return __builtin_bswap32(value); }
 
@@ -119,6 +124,7 @@ constexpr uint32_t kFdtBeginNode = 1;
 constexpr uint32_t kFdtEndNode = 2;
 constexpr uint32_t kFdtProperty = 3;
 constexpr uint32_t kFdtNop = 4;
+constexpr uint32_t kFdtEnd = 9;
 
 // Deeper than any tree a board here has. A node any deeper is left out, where walking a corrupt
 // tree without a bound could overflow the boot stack.
