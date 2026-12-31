@@ -458,6 +458,12 @@ void Tree::layout(float width, float height, float padding) {
     }
   });
 }
+void Tree::frame(uint64_t now, float width, float height, float padding) {
+  now_ = now;
+  animating_ = false;
+  layout(width, height, padding);
+  now_.reset();
+}
 void Tree::bound(Node &node, Rect bounds, Rect clip) {
   node.bounds = bounds;
   node.clip = intersect(bounds, clip);

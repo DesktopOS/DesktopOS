@@ -244,6 +244,26 @@ reads now (`Graph::value`), with its first series' newest value as its current v
 `Painter::graph` draws a graph's field and series without the edge, which a
 [graph icon](#icons-and-alignment) uses.
 
+### Animation
+
+A control can move what it draws from one place to another over several frames. The owner lays out
+each frame it is about to draw with `Tree::frame`, saying when that is. During that layout, and no
+other, `Tree::now` gives a control's `arrange` the time, which it moves a
+[`drawing::Transition`](../../user-include/drawing/transition.h) in its state along by, calling
+`Tree::animate` if there is more to come. The owner then draws another frame after this one, as
+`Tree::animating` says. Only drawing moves: input finds everything where it is going. A time of 0
+puts everything there at once.
+
+The [window host](#window-host) draws each such frame once the display has taken the last, without
+building the declaration again. It gives 0 where the compositor draws on the CPU, which has no
+[effects](../../services/windows.md#gpu-desktop-effects) either.
+
+A table's rows slide closed over deleted ones when it declares `Table::deleted`, a count that the
+application changes as rows are deleted and not as they go for another reason, such as a filter. Each
+row left in view starts from where it was last drawn, known by its `TableRow::identity`, and eases
+to its place over 120 ms. One that comes into view starts from below. Rows deleted meanwhile have the
+rest go on from where they are, and scrolling or resizing the table puts them in their places.
+
 ### Tables
 
 A table (`ui::table`) is a list view: rows in columns under a header, as in Windows' details view,

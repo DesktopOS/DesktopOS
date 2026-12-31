@@ -342,7 +342,8 @@ and cannot be undone.
 
 As entries begin to go, either way, the one in the row after the last of them is selected, or the one
 before the first when they end the list, so pressing Delete again deletes the next
-(`Browser::leave`). It stays selected if they cannot be deleted.
+(`Browser::leave`). It stays selected if they cannot be deleted. As they go, the rows or icons after
+them slide [into their place](README.md#animation), in the Trash too.
 
 What one request deletes is in a folder of the Trash named for the Unix time, with the items in
 folders numbered from 0, beside a record of the same name:

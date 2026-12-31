@@ -74,6 +74,7 @@ private:
   bool shown_ = false;
   locale::Locale locale_;
   Items items_;
+  uint64_t held_ = 0;                     // how many times it has been given them
   std::map<std::string, uint64_t> sizes_; // of folders, by where they are held
   ui::State<std::optional<size_t>> current_{std::nullopt};
   ui::State<std::set<size_t>> selection_{std::set<size_t>()};

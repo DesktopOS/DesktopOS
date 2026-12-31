@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <drawing/text.h>
+#include <drawing/transition.h>
 #include <filesystem/name.h>
 #include <functional>
 #include <icons/cursors.h>
@@ -57,6 +58,9 @@ constexpr float kRefusedGap = 2;
 
 // How long after a letter the next one adds to what typing looks for, rather than starting again.
 constexpr auto kTypeahead = std::chrono::milliseconds(1000);
+
+// How long rows take to close the gap a deleted one leaves (Table::deleted), in microseconds.
+constexpr uint64_t kClosing = 120'000;
 
 // What the pointer is over, for drawing what is under it: a header's index, or one of these.
 constexpr long kNothing = -1;
@@ -200,6 +204,33 @@ struct TableState : ContextMenuState {
     bool drawn = false;
   };
   std::optional<Box> box;
+
+  // In a table whose rows close over deleted ones (Table::deleted): how the rows in view were last
+  // drawn, each with its identity, index and place; and while they close, how far each is from its
+  // place where it started, by identity, and how much of that is left, from 1 to 0.
+  struct Drawn {
+    struct Row {
+      std::string identity;
+      size_t index = 0;
+      Rect at;
+    };
+    std::vector<Row> rows;
+    std::string contents;
+    std::optional<uint64_t> deleted;
+    size_t count = 0, across = 0;
+    float rowHeight = 0, offset = 0;
+    Rect body;
+  } drawn;
+  std::map<std::string, std::pair<float, float>, std::less<>> away;
+  drawing::Transition left;
+
+  // How far from its place a row is drawn.
+  std::pair<float, float> shift(std::string_view identity) const {
+    auto found = left.moving() ? away.find(identity) : away.end();
+    return found == away.end()
+               ? std::pair{0.0f, 0.0f}
+               : std::pair{found->second.first * left.value, found->second.second * left.value};
+  }
 
   // The row an open context menu is for, where the press that opened it did not select the row.
   std::optional<size_t> menuRow;
@@ -366,6 +397,9 @@ public:
     }
     if (table_.tiles) {
       state.laid = geometryOf(node, state.offset).shown();
+    }
+    if (table_.deleted) {
+      close(tree, state, geometryOf(node, state.offset));
     }
     if (!table_.edit || node.children.empty()) {
       return;
@@ -1127,6 +1161,92 @@ public:
   }
 
 private:
+  // For a frame about to be drawn: starts the rows left closing the gap where some were deleted
+  // since the last one, moves those already closing on, and keeps how they are to be drawn.
+  // Scrolled, or in another size, they are in their places.
+  void close(Tree &tree, TableState &state, const TableGeometry &geometry) const {
+    if (!tree.now()) {
+      return;
+    }
+    const auto time = *tree.now();
+    auto was = std::move(state.drawn);
+    auto &now = state.drawn = {{},
+                               table_.contents,
+                               table_.deleted,
+                               table_.count,
+                               geometry.across,
+                               geometry.rowHeight,
+                               geometry.offset,
+                               geometry.body};
+    auto [first, last] = geometry.shown();
+    for (auto index = first; index < last; ++index) {
+      now.rows.push_back({table_.row(index).identity, index, geometry.row(index)});
+    }
+
+    bool alike = time != 0 && now.contents == was.contents && now.body == was.body &&
+                 now.across == was.across && now.rowHeight == was.rowHeight && !table_.edit;
+    if (alike && now.deleted != was.deleted && now.count < was.count) {
+      state.away = apart(was, now, geometry);
+      state.left.set(state.away.empty() ? 0 : 1);
+      state.left.to(0, time, kClosing);
+    } else if (!alike || now.count != was.count || now.offset != was.offset) {
+      state.left.set(0);
+    }
+    state.left.sample(time);
+    if (!state.left.moving()) {
+      state.away.clear();
+      return;
+    }
+    for (auto &row : now.rows) {
+      auto [x, y] = state.shift(row.identity);
+      row.at.x += x;
+      row.at.y += y;
+    }
+    tree.animate();
+  }
+
+  // How far each row in view was drawn from where it is now. One that was not in view came from
+  // after the last that was, or if it is above any of those, moves as the row before it does. None
+  // if none of them were in view.
+  static std::map<std::string, std::pair<float, float>, std::less<>>
+  apart(const TableState::Drawn &was, const TableState::Drawn &now, const TableGeometry &geometry) {
+    std::map<std::string_view, const TableState::Drawn::Row *> before;
+    for (const auto &row : was.rows) {
+      before.emplace(row.identity, &row);
+    }
+    auto found = [&before](const TableState::Drawn::Row &row) {
+      auto at = row.identity.empty() ? before.end() : before.find(row.identity);
+      return at == before.end() ? nullptr : at->second;
+    };
+    std::map<std::string, std::pair<float, float>, std::less<>> away;
+    std::optional<size_t> known;
+    for (const auto &row : now.rows) {
+      known = found(row) ? std::optional(row.index) : known;
+    }
+    if (!known) {
+      return away;
+    }
+    size_t skipped = 0;
+    for (const auto &row : now.rows) {
+      Rect from;
+      if (const auto *drawn = found(row)) {
+        from = drawn->at;
+        skipped = drawn->index - std::min(drawn->index, row.index);
+      } else {
+        if (row.index > *known) {
+          skipped = std::max(skipped, was.rows.back().index + 1 -
+                                          std::min(was.rows.back().index + 1, row.index));
+        }
+        from = geometry.row(row.index + skipped);
+        from.y += geometry.offset - was.offset;
+      }
+      if (from.x != row.at.x || from.y != row.at.y) {
+        away[row.identity] = {from.x - row.at.x, from.y - row.at.y};
+      }
+    }
+    return away;
+  }
+
   // Tells the application a press has begun, before it selects anything. That may rebuild the tree,
   // which replaces this control, so the press goes on with the table there afterward, or none.
   Node *hear(Tree &tree, Node &node) const {
@@ -1808,8 +1928,11 @@ private:
     auto rowsTo = [&](float y) {
       return std::max(0.0f, (y - body.y + geometry.offset) / geometry.rowHeight);
     };
-    first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)) * geometry.across);
-    last = std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))) * geometry.across);
+    if (!state.left.moving()) {
+      first = std::max(first, static_cast<size_t>(rowsTo(drawn.fTop)) * geometry.across);
+      last =
+          std::min(last, static_cast<size_t>(std::ceil(rowsTo(drawn.fBottom))) * geometry.across);
+    }
     float right = geometry.columns.empty()
                       ? body.x
                       : geometry.columns.back().x + geometry.columns.back().width;
@@ -1818,6 +1941,12 @@ private:
     for (auto index = first; index < last; ++index) {
       auto row = table_.row(index);
       auto r = geometry.row(index);
+      SkAutoCanvasRestore moved(&p.canvas, true);
+      if (auto [x, y] = state.shift(row.identity); x != 0 || y != 0) {
+        // By whole pixels, which keep its text sharp.
+        p.canvas.translate(std::round(x * p.scale()) / p.scale(),
+                           std::round(y * p.scale()) / p.scale());
+      }
       if (row.heading) {
         if (!row.cells.empty()) {
           p.text(row.cells.front(), r.x + kInset, r.y, r.height,

@@ -38,6 +38,7 @@ void TrashView::hold(Items items) {
     held = next ? std::set{items_[*next].held} : std::set<std::string>();
   }
 
+  ++held_;
   items_ = std::move(items);
   std::map<std::string, uint64_t> sizes;
   for (auto &item : items_) {
@@ -191,6 +192,7 @@ ui::Element TrashView::table(const ui::Lifetime &owner) {
   table.sort = sort_.bind();
   table.widths = widths_.bind();
   table.contents = kTable;
+  table.deleted = held_;
   table.sorted = {owner.token(), [this] { hold(items_); }};
   table.menu = [this, &owner](std::optional<size_t> row) {
     std::vector<ui::Element> items;

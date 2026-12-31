@@ -575,6 +575,7 @@ void Browser::listedOpened(const std::string &path, Listing listing) {
   if (layout_ == View::Columns) {
     auto &opened = opened_[path];
     opened.request = 0;
+    ++relisted_;
     bool selected = current_ + 1 < panes_.size() && panes_.back()->folder == path;
     if (listing.status == Listing::Status::Listed) {
       opened.entries = std::move(listing.entries);
@@ -594,6 +595,7 @@ void Browser::listedOpened(const std::string &path, Listing listing) {
     return;
   }
   auto keep = selectedPathsShown();
+  ++relisted_;
   if (listing.status == Listing::Status::Listed) {
     opened_[path].entries = std::move(listing.entries);
     if (message_ == failure) {
@@ -706,6 +708,7 @@ void Browser::listed(uint64_t request, Listing listing) {
   }
   const bool same = folder_ == pendingPath_;
   const bool refreshed = pendingRefresh_;
+  ++relisted_;
   settle(pendingPath_, std::move(listing.entries));
   if (pendingVisit_) {
     history_.visit(folder_);
@@ -1889,6 +1892,7 @@ Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner)
     table.selection = pane.selection.bind();
   }
   table.contents = narrow ? "found in " + pane.folder : pane.folder;
+  table.deleted = relisted_;
   table.edit = editIn(pane, owner);
   table.disclose = [this, at](size_t row, bool open) {
     if (const auto *pane = at(); pane && row < pane->shown.size()) {

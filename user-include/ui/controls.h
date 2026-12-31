@@ -661,6 +661,13 @@ struct Table {
   // selected.
   std::string contents;
 
+  // Set in a table whose rows slide closed over ones that are deleted: each time it changes and
+  // there are fewer rows of the same `contents`, those left start from where they were drawn, by
+  // their TableRow::identity, and ease to where they are now. A change of rows for another reason,
+  // as a filter's, leaves it as it was, and they are where they are at once. Where a row is pressed
+  // is where it is going. See library/ui/README.md#animation.
+  std::optional<uint64_t> deleted;
+
   // Whether it has a header. Without one the rows take its place, the columns have no titles to
   // sort or resize by, and its natural width is its widest first cell (see ui::listBox), which it
   // measures every row for only while its width is its content's.
@@ -1094,6 +1101,7 @@ Export Popup question(Id id, std::string title, std::vector<Element> parts,
 struct Export Rect {
   float x = 0, y = 0, width = 0, height = 0;
   bool contains(float px, float py) const;
+  bool operator==(const Rect &) const = default;
 };
 struct TextSnapshot {
   std::string value;
@@ -1258,6 +1266,11 @@ class Export Tree {
 public:
   bool update(Element root);
   void layout(float width, float height, float padding = 8);
+  // The same for a frame about to be drawn at `now`, in microseconds on the monotonic clock, which
+  // moves what is moving along, or with 0 to its place at once. animating() is then whether there
+  // is more of that to draw in another frame. See library/ui/README.md#animation.
+  void frame(uint64_t now, float width, float height, float padding = 8);
+  bool animating() const { return animating_; }
 
   // How wide a string is in logical units, from the face the tree is drawn with. With it, a button
   // whose declared width is zero is as wide as its label plus 8 either side, and at least 72,
@@ -1460,6 +1473,11 @@ public:
   Rect area() const { return {0, 0, width_, height_}; }
   float pointerX() const { return pointerX_; }
   float pointerY() const { return pointerY_; }
+  // For a control that moves something: in Control::arrange, when the frame being laid out is to be
+  // drawn, as frame() was given it, or empty in any other layout, which draws nothing and so moves
+  // nothing. One with more moving to do asks for another frame.
+  std::optional<uint64_t> now() const { return now_; }
+  void animate() { animating_ = true; }
   // Lays out again at the last size, after a control scrolls or resizes something.
   void relayout() { layout(width_, height_, padding_); }
   // Adds `distance` to what the wheel gave `target` before, and returns how many whole `step`s
@@ -1602,6 +1620,8 @@ private:
   float growth_ = 0;
   std::vector<std::shared_ptr<Embedded>> embedded_; // reported by the last layout
   float width_ = 0, height_ = 0, padding_ = 8;
+  std::optional<uint64_t> now_; // while frame() lays out
+  bool animating_ = false;
   // While a layout runs, what each node's preferred size was at each width asked.
   bool laying_ = false;
   mutable std::unordered_map<std::pair<const Node *, float>, Size, Asked> preferred_;

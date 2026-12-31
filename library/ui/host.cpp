@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <base/clock.h>
 #include <base/log.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -1309,9 +1310,16 @@ base::Task WindowHost::render() {
     }
     {
       base::TraceScope span(TraceCategory::kUi, "ui layout");
-      tree_.layout(configuration.width,
-                   std::max(0.0f, static_cast<float>(configuration.height) - options_.footer),
-                   options_.padding);
+      // Things move only where the compositor draws in step with the display, on the GPU: the
+      // answer to the last commit then said when to have the next in by, but for a display with
+      // variable refresh, which shows each frame as it is drawn.
+      const bool paced = window_.deadline() != 0 ||
+                         configuration.slowestRefreshMillihertz != configuration.refreshMillihertz;
+      auto now = std::chrono::duration_cast<std::chrono::microseconds>(
+          base::MonotonicClock::now().time_since_epoch());
+      tree_.frame(paced ? static_cast<uint64_t>(now.count()) : 0, configuration.width,
+                  std::max(0.0f, static_cast<float>(configuration.height) - options_.footer),
+                  options_.padding);
     }
     if (tooltip_) {
       tooltip_->refresh();
@@ -1394,6 +1402,10 @@ base::Task WindowHost::render() {
     }
     damage_.presented(std::move(changed));
     ++frames_;
+    // What is moving goes on in another frame, which its commit has waited for the display to take.
+    if (tree_.animating()) {
+      redraw();
+    }
     for (auto next : std::exchange(presentWaiters_, {})) {
       executor_.ready(next);
     }

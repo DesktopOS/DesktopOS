@@ -694,5 +694,7 @@ private:
   bool pendingRefresh_ = false;
   // The folder shown may have changed since it was last asked for, while a listing was under way.
   bool missed_ = false;
+  // How many times a folder shown has been listed again, which is when what was deleted goes.
+  uint64_t relisted_ = 0;
 };
 } // namespace desktop::ui::files

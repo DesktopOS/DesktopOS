@@ -4757,6 +4757,155 @@ void tablePainting(const char *output) {
 }
 
 // Rows shown as tiles, how the keys move among them, and a tile's name cut short.
+// Rows left by a delete start where they were drawn and close the gap, in a table that asks for it
+// and a frame that says when it is.
+void closingRows() {
+  constexpr uint32_t kWide = 340, kHigh = 140;
+  constexpr uint64_t kStart = 1'000'000, kLong = 1'000'000;
+  ui::Colors colors;
+  auto faces = ui::Faces::open(kFamily, 12, 120);
+  check(faces != nullptr, "closing rows' faces opened");
+  if (!faces) {
+    return;
+  }
+  for (bool tiled : {false, true}) {
+    ui::State<std::optional<size_t>> selected(std::nullopt);
+    std::vector<std::string> names{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"};
+    uint64_t deleted = 0;
+    ui::Tree tree;
+    auto view = [&] {
+      ui::Table table;
+      table.columns = {{"name", "Name"}};
+      table.count = names.size();
+      table.row = [&names](size_t index) {
+        return ui::TableRow{
+            .icon = ui::Icon::File, .cells = {names[index]}, .identity = names[index]};
+      };
+      table.selected = selected.bind();
+      table.header = false;
+      table.tiles = tiled;
+      table.deleted = deleted;
+      return ui::table("files", std::move(table));
+    };
+    auto drawn = [&](uint64_t now) {
+      tree.frame(now, kWide, kHigh, 0);
+      std::vector<uint32_t> pixels(size_t(kWide) * kHigh);
+      auto surface = drawing::wrapRaster({pixels.data(), kWide, kHigh, kWide * 4});
+      check(surface && ui::paint(*surface->getCanvas(), tree, *faces, controlPictures(), colors),
+            "closing rows painted");
+      return pixels;
+    };
+    auto row = [&](size_t index) { return ui::TableGeometry::of(*tree.find("files")).row(index); };
+    // What one frame shows in one place is what another shows in another.
+    auto same = [&](const std::vector<uint32_t> &a, ui::Rect at, const std::vector<uint32_t> &b,
+                    ui::Rect there) {
+      for (uint32_t y = 2; y + 2 < static_cast<uint32_t>(at.height); ++y) {
+        for (uint32_t x = 2; x + 2 < static_cast<uint32_t>(at.width); ++x) {
+          auto pixel = [&](const std::vector<uint32_t> &from, ui::Rect r) {
+            return from[(static_cast<size_t>(r.y) + y) * kWide + static_cast<size_t>(r.x) + x];
+          };
+          if (static_cast<uint32_t>(at.y) + y < kHigh - 1 &&
+              static_cast<uint32_t>(there.y) + y < kHigh - 1 && pixel(a, at) != pixel(b, there)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    tree.update(view());
+    auto before = drawn(kStart);
+    check(!tree.animating(), "rows at rest ask for no frames");
+
+    auto remove = [&](std::string_view name) {
+      std::erase(names, name);
+      ++deleted;
+      tree.update(view());
+      // As input before the frame may lay it out, which starts nothing.
+      tree.layout(kWide, kHigh, 0);
+    };
+    auto was = row(2);
+    remove("b");
+    auto first = drawn(kStart + kLong);
+    check(tree.animating() && same(first, was, before, was) && !same(first, row(1), before, was),
+          "after a delete the next row is drawn where it was");
+    check(same(first, row(0), before, row(0)), "those before it stay");
+    check(ui::TableGeometry::of(*tree.find("files")).rowAt(row(1).x + 50, row(1).y + 9) == 1,
+          "a press finds it where it is going");
+    auto middle = drawn(kStart + kLong + 40'000);
+    check(tree.animating() && !same(middle, was, before, was) && !same(middle, row(1), before, was),
+          "it moves on");
+
+    // Another goes meanwhile: the rest go on from where they are.
+    remove("a");
+    auto again = drawn(kStart + kLong + 40'000);
+    bool still = true;
+    for (uint32_t y = 0; y < kHigh; ++y) {
+      // The scroll bar beside them is where it will be at once.
+      for (uint32_t x = 0; x < kWide - ui::ScrollBar::kWidth - 1; ++x) {
+        auto at = size_t(y) * kWide + x;
+        still = still && (row(0).contains(static_cast<float>(x), static_cast<float>(y)) ||
+                          again[at] == middle[at]);
+      }
+    }
+    check(still, "another delete meanwhile moves nothing at once");
+    auto last = drawn(kStart + 2 * kLong);
+    check(!tree.animating() && same(last, row(0), before, was), "and they come to rest");
+    tree.update(view());
+    check(drawn(kStart + 3 * kLong) == last && !tree.animating(), "where they stay");
+
+    // Fewer rows for another reason, more of them, and a frame that moves nothing.
+    names.erase(names.begin());
+    tree.update(view());
+    (void)drawn(kStart + 4 * kLong);
+    check(!tree.animating(), "rows hidden by a filter leave the rest in place at once");
+    names.push_back("k");
+    ++deleted;
+    tree.update(view());
+    (void)drawn(kStart + 5 * kLong);
+    check(!tree.animating(), "and so do rows that are added");
+    remove("e");
+    (void)drawn(0);
+    check(!tree.animating(), "nothing moves where nothing is to");
+  }
+}
+
+// The file browser's rows close over an entry deleted from the folder shown, and not over ones it
+// hides for another reason, in each of its views.
+void browserDeletes() {
+  namespace files = ui::files;
+  using Listed = files::Listing::Status;
+  for (auto layout : {files::View::Details, files::View::Icons, files::View::Columns}) {
+    uint64_t asked = 0;
+    // The columns beside it list other folders.
+    files::Browser browser({.load = [&](std::string path, uint64_t request) {
+      asked = path == "/Notes" ? request : asked;
+    }});
+    browser.viewAs(layout);
+    std::vector<files::Entry> entries;
+    for (const char *name : {"a.txt", "b.png", "c.txt", "d.png", "e.txt"}) {
+      entries.push_back({name, false, 1, 1});
+    }
+    browser.go("/Notes");
+    browser.listed(asked, {Listed::Listed, entries});
+    ui::Lifetime owner;
+    ui::Tree tree;
+    tree.measure([](std::string_view text) { return static_cast<float>(text.size() * 7); });
+    auto moves = [&](uint64_t now) {
+      check(tree.update(browser.view("files", owner)), "a browser of files declares");
+      tree.frame(now, 700, 400);
+      return tree.animating();
+    };
+    check(!moves(1'000'000), "a folder's rows are where they are at once");
+    entries.erase(entries.begin() + 1);
+    browser.reload();
+    browser.listed(asked, {Listed::Listed, entries});
+    check(moves(2'000'000) && moves(2'050'000) && !moves(3'000'000),
+          "after a delete they close the gap");
+    browser.filter({"Text", {"txt"}});
+    check(browser.shown().size() == 3 && !moves(4'000'000), "but not as a filter hides some");
+  }
+}
+
 void tiles() {
   constexpr float kTall = ui::TableGeometry::kTileAround + 32;
   ui::State<std::optional<size_t>> selected(std::nullopt);
@@ -7733,6 +7882,8 @@ int tests(const char *output) {
   displayArrangement();
   tables();
   tiles();
+  closingRows();
+  browserDeletes();
   columnsControl();
   pathFields();
   unscrolledTables();
