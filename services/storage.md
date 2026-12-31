@@ -1686,7 +1686,9 @@ Partitions of other types on such a disk are read and written as anywhere else. 
 is stricter: only [DesktopOS's types](#partition-types) and the EFI system partition are written.
 macOS makes and deletes partitions, and `partition` and Setup say so in place of offering a change.
 Its `diskutil addPartition` takes a type's GUID between percent signs as the format, which is how a
-Mac is given system slots. An install goes into them as into any others.
+Mac is given system slots and a user volume. An install goes into them as into any others. At the end
+of a larger partition `diskutil` puts an `Apple_Boot` partition of 134 MB, as it did for 2 GB and not
+for 1 GB, which is Apple's by its type and so is left alone.
 
 The suite's `useMacDisk` tries each change on `Mac.disk`, a disk laid out like a Mac's whose primary
 table is damaged, and `tools/run.py` then checks that nothing outside the one partition the test

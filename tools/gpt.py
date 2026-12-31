@@ -53,6 +53,7 @@ GPT_TYPE_VOLUME = uuid.UUID("c7310633-82f0-489a-88a6-26c6c7c11655")
 GPT_TYPE_APPLE_BOOT = uuid.UUID("69646961-6700-11aa-aa11-00306543ecac")
 GPT_TYPE_APPLE_APFS = uuid.UUID("7c3457ef-0000-11aa-aa11-00306543ecac")
 GPT_TYPE_APPLE_RECOVERY = uuid.UUID("52637672-7900-11aa-aa11-00306543ecac")
+GPT_TYPE_APPLE_BOOTER = uuid.UUID("426f6f74-0000-11aa-aa11-00306543ecac")
 
 # The unique GUID of a partition that takes the rest of its disk the first time the system finds it, as a disk image's
 # data volume does when written to a larger disk; the system gives it a random one as it does. See

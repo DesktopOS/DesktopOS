@@ -337,7 +337,8 @@ OURS = [
     ("", gpt.GPT_TYPE_SYSTEM, 0),
     ("", gpt.GPT_TYPE_VOLUME, 1024),
 ]
-AFTER_OURS = [("RecoveryOSContainer", gpt.GPT_TYPE_APPLE_RECOVERY, 1024)]
+# macOS's diskutil makes a booter behind a partition of a type it does not know, out of that partition's length.
+AFTER_OURS = [("", gpt.GPT_TYPE_APPLE_BOOTER, 1024), ("RecoveryOSContainer", gpt.GPT_TYPE_APPLE_RECOVERY, 1024)]
 
 # What the EFI system partition holds before an install: a file of the first stage's, which nothing may change.
 FIRST_STAGE = "/m1n1/boot.bin"
