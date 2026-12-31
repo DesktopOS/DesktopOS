@@ -181,11 +181,19 @@ def patched_unix(text: str) -> str:
 
 
 def patched_term(text: str) -> str:
-    return replaced(
+    name = "term.c"
+    text = replaced(
         text,
         '    {(int)KS_CXM,\t"\\033[?1006;1000%?%p1%{1}%=%th%el%;"},\n',
         '#include "capabilities.h"\n',
-        "term.c",
+        name,
+    )
+    # Without terminfo the capability is only how the mouse begins.
+    return replaced(
+        text,
+        "    OUT_STR(tgoto((char *)T_CXM, 0, on));\n",
+        '    OUT_STR(on ? T_CXM : (char_u *)"\\033[?1006;1000l");\n',
+        name,
     )
 
 

@@ -58,11 +58,13 @@ which goes on.
 
 There is no terminfo, so Vim uses the description of xterm it has built in.
 [capabilities.h](capabilities.h) adds to that what the [Terminal](../../services/terminal.md#screen-operations)
-has and the description lacks, among it colors and the alternate screen. Vim picks colors for a dark
-or a light background by the `COLORFGBG` the Terminal sets. It asks for the mouse, which the Terminal
-does not report, so the wheel and selection are the Terminal's. There is no link to the clipboard:
-`"+` and `"*` are ordinary registers, and the Terminal's copy and paste work over Vim as over any
-program.
+has and the description lacks, among it colors, the alternate screen, the mouse, a curly line under a
+misspelling, and a cursor that is a bar while inserting and a line while replacing. Vim picks colors
+for a dark or a light background by the Terminal's answer about its own. `defaults.vim` asks for the
+[mouse](../../services/terminal.md#mouse-reporting), so the wheel scrolls Vim's text and dragging
+selects it; hold Shift to select as in any other program, or `:set mouse=`. There is no link to the
+clipboard: `"+` and `"*` are ordinary registers, and the Terminal's copy and paste work over Vim as
+over any program.
 
 ## How it is built
 

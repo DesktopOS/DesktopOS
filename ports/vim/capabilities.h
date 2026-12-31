@@ -12,3 +12,9 @@
 {(int)KS_SE, "\033[27m"},
 {(int)KS_CZH, "\033[3m"},  // italic
 {(int)KS_CZR, "\033[23m"},
+{(int)KS_UCS, "\033[4:3m"},  // curly underline
+{(int)KS_UCE, "\033[24m"},
+{(int)KS_CXM, "\033[?1006;1000h"},  // the mouse; the copy of term_enable_mouse() has how it ends
+{(int)KS_CSI, "\033[6 q"},  // the cursor a bar to insert,
+{(int)KS_CSR, "\033[4 q"},  // a line to replace
+{(int)KS_CEI, "\033[2 q"},  // and a block otherwise
