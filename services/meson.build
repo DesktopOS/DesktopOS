@@ -790,7 +790,11 @@ endif
 capnp_schemas += {'devicetree': 'services/devicetree/devicetree.capnp'}
 if host_machine.cpu_family() == 'aarch64'
   program_sources += {
-    'Devicetree': files('devicetree/main.cpp', 'devicetree/tree.cpp') + devicetree_source,
+    'Devicetree': files(
+      'devicetree/main.cpp',
+      'devicetree/powerchip.cpp',
+      'devicetree/tree.cpp',
+    ) + devicetree_source,
   }
   program_schemas += {
     'Devicetree': ['devicetree', 'gpio', 'device', 'service_registry', 'logger'],
@@ -801,7 +805,11 @@ endif
 
 devicetree_tree_test = executable(
   'devicetree-tree-test',
-  files('devicetree/tree_test.cpp', 'devicetree/tree.cpp') + devicetree_source,
+  files(
+    'devicetree/tree_test.cpp',
+    'devicetree/powerchip.cpp',
+    'devicetree/tree.cpp',
+  ) + devicetree_source,
   native: true,
   cpp_args: [
     '-std=gnu++23',

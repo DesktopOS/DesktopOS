@@ -71,6 +71,15 @@ interface DevicetreeNode {
   # coprocessor in it stops. kNotFound for a node that names nothing to reset it with.
   reset @9 () -> ();
 
+  # A value the power chip of a Mac keeps while the machine is off, by what the node calls it
+  # (`nvmem-cell-names`), and sets it. Those there are to use, and what each may be set to, are in
+  # services/devicetree/devicetree.md#the-power-chip.
+  #
+  # kNotFound for a name the node does not have, kAccessDenied for any other value, kTimedOut if the
+  # chip did not answer and kUnexpected if it did not do as it was told.
+  chipValue @10 (name :Text) -> (value :UInt8);
+  setChipValue @11 (name :Text, value :UInt8) -> ();
+
   # The devices under this one, and the node of one of them, for the driver to pass on to its own.
   children @6 () -> (children :List(DevicetreeChild));
   child @7 (name :Text) -> (node :UInt32 $Rpc.handle(channel));

@@ -6,6 +6,7 @@
  *   Devicetree service
  *   Desktop Devicetree Service
  **********************************************************/
+#include "powerchip.h"
 #include "tree.h"
 
 #include <base/async.h>
@@ -66,14 +67,50 @@ uint64_t now() {
   return nanoseconds;
 }
 
-// The registers of the machine's power domains, each page mapped when a domain in it is first
-// turned on.
+// The registers the service has itself, each page mapped when one in it is first used.
+class Registers {
+public:
+  // Null if they could not be mapped. A register is 32 bits.
+  volatile uint32_t *at(uint64_t address) {
+    auto start = address & ~uint64_t{kPageSize - 1};
+    auto found = pages_.find(start);
+    if (found == pages_.end()) {
+      try {
+        Page page;
+        page.pages = base::PagesetRef::createPhysical(base::systemHandle(), start, kPageSize);
+        page.mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
+        page.registers = reinterpret_cast<volatile uint8_t *>(
+            page.mapping.map(page.pages, kPageSize, MemoryPermissions::kReadWrite,
+                             MemoryCache::kStrongUncacheable, 0, page.mapping.start()));
+        found = pages_.emplace(start, std::move(page)).first;
+      } catch (const std::exception &thrown) {
+        base::logError("Could not map the registers at %llx: %s.",
+                       static_cast<unsigned long long>(start), thrown.what());
+        return nullptr;
+      }
+    }
+    return reinterpret_cast<volatile uint32_t *>(found->second.registers + (address - start));
+  }
+
+private:
+  struct Page {
+    base::Pageset pages;
+    base::Vmar mapping;
+    volatile uint8_t *registers = nullptr;
+  };
+
+  std::map<uint64_t, Page> pages_;
+};
+
+// The machine's power domains.
 class Power {
 public:
+  explicit Power(Registers &registers) : registers_(registers) {}
+
   // Turns on each domain in turn. Nothing is written to one that is on.
   SystemCallError turnOn(const std::vector<PowerDomain> &domains) {
     for (const auto &domain : domains) {
-      auto state = registerAt(domain.address);
+      auto state = registers_.at(domain.address);
       if (!state) {
         return SystemCallError::kAccessDenied;
       }
@@ -98,7 +135,7 @@ public:
   // be reset by what turns it on.
   SystemCallError reset(const std::vector<PowerDomain> &domains) {
     for (const auto &domain : domains) {
-      auto state = registerAt(domain.address);
+      auto state = registers_.at(domain.address);
       if (!state) {
         return SystemCallError::kAccessDenied;
       }
@@ -121,34 +158,19 @@ public:
   }
 
 private:
-  struct Page {
-    base::Pageset pages;
-    base::Vmar mapping;
-    volatile uint8_t *registers = nullptr;
-  };
+  Registers &registers_;
+};
 
-  volatile uint32_t *registerAt(uint64_t address) {
-    auto start = address & ~uint64_t{kPageSize - 1};
-    auto found = pages_.find(start);
-    if (found == pages_.end()) {
-      try {
-        Page page;
-        page.pages = base::PagesetRef::createPhysical(base::systemHandle(), start, kPageSize);
-        page.mapping = base::Vmar::reserve(kCurrentAddressSpace, kPageSize);
-        page.registers = reinterpret_cast<volatile uint8_t *>(
-            page.mapping.map(page.pages, kPageSize, MemoryPermissions::kReadWrite,
-                             MemoryCache::kStrongUncacheable, 0, page.mapping.start()));
-        found = pages_.emplace(start, std::move(page)).first;
-      } catch (const std::exception &thrown) {
-        base::logError("Could not map the power domains at %llx: %s.",
-                       static_cast<unsigned long long>(start), thrown.what());
-        return nullptr;
-      }
-    }
-    return reinterpret_cast<volatile uint32_t *>(found->second.registers + (address - start));
-  }
+// The registers of the bus a Mac's power chip is on.
+class MappedBus : public ChipBus {
+public:
+  explicit MappedBus(volatile uint32_t *registers) : registers_(registers) {}
 
-  std::map<uint64_t, Page> pages_;
+  uint32_t read(uint32_t at) override { return registers_[at / sizeof(uint32_t)]; }
+  void write(uint32_t at, uint32_t value) override { registers_[at / sizeof(uint32_t)] = value; }
+
+private:
+  volatile uint32_t *registers_;
 };
 
 class Nodes;
@@ -166,6 +188,8 @@ public:
   base::rpc::Handled clock(ClockContext context) override;
   base::rpc::Handled companion(CompanionContext context) override;
   base::rpc::Handled reset(ResetContext context) override;
+  base::rpc::Handled chipValue(ChipValueContext context) override;
+  base::rpc::Handled setChipValue(SetChipValueContext context) override;
   base::rpc::Handled children(ChildrenContext context) override;
   base::rpc::Handled child(ChildContext context) override;
 
@@ -181,6 +205,22 @@ public:
 
   const Tree &tree() const { return tree_; }
   Power &power() { return power_; }
+
+  // Calls `use` with the bus of the power chip and the value in it that the node at `path` calls
+  // `name`.
+  template <typename Use>
+  SystemCallError withChip(const std::string &path, const char *name, Use &&use) {
+    auto which = tree_.chipValue(path, name);
+    if (!which) {
+      return SystemCallError::kNotFound;
+    }
+    auto registers = registers_.at(which->bus);
+    if (!registers) {
+      return SystemCallError::kAccessDenied;
+    }
+    MappedBus bus(registers);
+    return use(bus, *which);
+  }
 
   // A new channel to the node at `path`.
   base::Channel open(const std::string &path) {
@@ -203,7 +243,8 @@ private:
 
   base::Executor &executor_;
   Tree tree_;
-  Power power_;
+  Registers registers_;
+  Power power_{registers_};
   std::vector<std::unique_ptr<Node>> nodes_;
 };
 
@@ -308,6 +349,33 @@ base::rpc::Handled NodeService::companion(CompanionContext context) {
 base::rpc::Handled NodeService::reset(ResetContext context) {
   auto domains = nodes_.tree().resets(path_);
   auto status = domains ? nodes_.power().reset(*domains) : SystemCallError::kNotFound;
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NodeService::chipValue(ChipValueContext context) {
+  uint8_t value = 0;
+  auto status = nodes_.withChip(
+      path_, context.params().getName().cStr(),
+      [&](ChipBus &bus, const ChipValue &which) { return readChip(bus, which, value); });
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.results().setValue(value);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NodeService::setChipValue(SetChipValueContext context) {
+  auto value = context.params().getValue();
+  auto status = nodes_.withChip(
+      path_, context.params().getName().cStr(),
+      [&](ChipBus &bus, const ChipValue &which) { return writeChip(bus, which, value); });
   if (status != SystemCallError::kSuccess) {
     context.fail(status);
     co_return;

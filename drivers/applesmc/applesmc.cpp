@@ -35,7 +35,8 @@
 #include <vector>
 
 // The system management controller (SMC), a coprocessor that runs a Mac's power, battery and fans,
-// and is asked here for one thing: to turn the machine off. See drivers/README.md#a-macs-smc.
+// and is asked here for one thing: to turn the machine off. Its node also names the values the
+// machine's power chip keeps about starts and stops. See drivers/README.md#a-macs-smc.
 namespace desktop::apple_smc {
 namespace {
 // Its own endpoint, whose messages are a command, an identifier the answer repeats, how many bytes
@@ -65,6 +66,14 @@ constexpr uint32_t letters(const char (&name)[5]) {
 constexpr uint32_t kMachineState = letters("MBSE");
 constexpr uint32_t kWillTurnOff = letters("offw");
 constexpr uint32_t kTurnOff = letters("off1");
+
+// The node under its own that names the power chip's values, and what it calls them: the stage the
+// last start reached, whether the machine is to stay off, and how many starts failed or panicked.
+constexpr char kRestarter[] = "dt:apple,smc-reboot";
+constexpr char kStage[] = "boot_stage";
+constexpr char kStayOff[] = "shutdown_flag";
+constexpr char kFailedStarts[] = "boot_error_count";
+constexpr char kPanics[] = "panic_count";
 } // namespace
 
 class Controller {
@@ -118,15 +127,99 @@ public:
       reason = "it did not say where its memory is";
       co_return false;
     }
+    if (co_await findChip()) {
+      (void)co_await forgetFailures();
+    }
     co_return true;
   }
 
-  // Returns only if the machine is still on.
+  // Returns only if the machine is still on. The SMC restarts it unless the power chip says that it
+  // is to stay off.
   base::Async<bool> turnOff() {
-    co_return co_await write(kWillTurnOff) && co_await write(kTurnOff);
+    if (!co_await write(kWillTurnOff)) {
+      co_return false;
+    }
+    (void)co_await setChip(kStage, 0);
+    (void)co_await setChip(kStayOff, 1);
+    co_return co_await write(kTurnOff);
+  }
+
+  // Has the next start taken as one that was asked for, rather than as one after a failure.
+  base::Async<bool> expectRestart() {
+    auto stage = co_await setChip(kStage, 0);
+    co_return co_await setChip(kStayOff, 0) && stage;
   }
 
 private:
+  // Finds the node that names the power chip's values. Without it the machine can only be asked to
+  // turn off.
+  base::Async<bool> findChip() {
+    auto children = co_await node_.childrenRequest().send();
+    if (!children.ok()) {
+      co_return false;
+    }
+    for (auto child : children.results().getChildren()) {
+      for (auto identifier : child.getIdentifiers()) {
+        if (identifier != kRestarter) {
+          continue;
+        }
+        auto request = node_.childRequest();
+        request.setName(child.getName());
+        auto opened = co_await request.send();
+        if (!opened.ok()) {
+          co_return false;
+        }
+        chipTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.node.take(),
+                                                             rpc::DevicetreeNode::kInterfaceId);
+        chip_ = std::make_unique<rpc::DevicetreeNode::Client>(*chipTransport_);
+        chipTransport_->start();
+        co_return true;
+      }
+    }
+    co_return false;
+  }
+
+  // The firmware counts starts that fail, and enough of them have it start its recovery system in
+  // place of this one.
+  base::Async<bool> forgetFailures() {
+    auto failed = co_await chip(kFailedStarts);
+    auto panicked = co_await chip(kPanics);
+    if (failed || panicked) {
+      base::logWarning("%s: the firmware counted %u failed start(s) and %u panic(s).",
+                       name_.c_str(), failed, panicked);
+    }
+    auto cleared = !failed || co_await setChip(kFailedStarts, 0);
+    co_return (!panicked || co_await setChip(kPanics, 0)) && cleared;
+  }
+
+  // A value of the power chip's, or zero if it cannot be read.
+  base::Async<uint8_t> chip(const char *which) {
+    auto request = chip_->chipValueRequest();
+    request.setName(which);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      base::logError("%s: the power chip's %s could not be read (%ld).", name_.c_str(), which,
+                     static_cast<long>(answer.status()));
+      co_return 0;
+    }
+    co_return answer.results().getValue();
+  }
+
+  base::Async<bool> setChip(const char *which, uint8_t value) {
+    if (!chip_) {
+      co_return false;
+    }
+    auto request = chip_->setChipValueRequest();
+    request.setName(which);
+    request.setValue(value);
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      base::logError("%s: the power chip's %s could not be set (%ld).", name_.c_str(), which,
+                     static_cast<long>(answer.status()));
+    }
+    co_return answer.ok();
+  }
+
   volatile uint8_t *find(uint64_t address, size_t size) const {
     if ((address < memoryAddress_) || (address - memoryAddress_ > memory_.size()) ||
         (size > memory_.size() - (address - memoryAddress_))) {
@@ -180,6 +273,10 @@ private:
   rpc::DevicetreeNode::Client node_;
   std::unique_ptr<rtkit::Coprocessor> coprocessor_;
 
+  // The node that names the power chip's values, if there is one.
+  std::unique_ptr<base::rpc::Client> chipTransport_;
+  std::unique_ptr<rpc::DevicetreeNode::Client> chip_;
+
   // The coprocessor's memory, and where in it a key's value goes.
   rtkit::Registers memory_;
   uint64_t memoryAddress_ = 0;
@@ -189,8 +286,8 @@ private:
   std::optional<uint64_t> answer_;
 };
 
-// The interface of the machine's firmware (services/acpi/acpi.capnp), with nothing but the power to
-// turn it off. What it says of batteries, a lid and sleep is that there are none.
+// The interface of the machine's firmware (services/acpi/acpi.capnp), of which it has what stops
+// the machine. What it says of batteries, a lid and sleep is that there are none.
 class Firmware : public rpc::Acpi::Service {
 public:
   Firmware(base::Executor &executor, Controller &controller)
@@ -201,6 +298,14 @@ public:
     base::logSync();
     (void)co_await controller_.turnOff();
     context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
+
+  // Fails once the power chip has been told, since what restarts a Mac is the kernel's: its
+  // watchdog.
+  base::rpc::Handled reset(ResetContext context) override {
+    (void)co_await controller_.expectRestart();
+    context.fail(SystemCallError::kNotFound);
     co_return;
   }
 

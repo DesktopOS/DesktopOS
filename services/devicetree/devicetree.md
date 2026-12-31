@@ -46,7 +46,8 @@ The service leaves out what the kernel or it has already: an IOMMU (a node with 
 It also leaves out the devices of a Mac where a wrong write can do lasting damage, and logs that it
 does. No driver can bind one: the controller of the flash chip that holds the machine's serial number
 and calibration (one with a `jedec,spi-nor` child), the bus of the power chips (`apple,spmi`), and
-the Secure Enclave (`apple,sep`).
+the Secure Enclave (`apple,sep`). The service itself uses the power chip's bus, for
+[four values](#the-power-chip).
 
 ## The interface
 
@@ -80,3 +81,22 @@ driver here knows of.
 
 The same registers reset a device. `reset` resets what is behind the domains a node's `resets` names,
 which have to be on, and leaves them on.
+
+### The power chip
+
+A Mac's power chip keeps some values while the machine is off, and the nodes that need one name it
+(`nvmem-cells`). Most of what the chip holds sets the machine's voltages. `chipValue` and
+`setChipValue` therefore answer only for the four below, on the chip an M1 Pro has
+(`apple,maverick-pmic`), and set each only to what is listed. [powerchip.cpp](powerchip.cpp) has the
+list and checks it before anything is sent, whatever the node names.
+
+| Name | Where | Set to | What it is |
+| --- | --- | --- | --- |
+| `boot_stage` | `0x6001` | 0 | how far the last start got, which is 0 after a stop in order |
+| `boot_error_count` | `0x6002`, bits 0 to 3 | 0 | how many starts failed |
+| `panic_count` | `0x6002`, bits 4 to 7 | 0 | how many panicked |
+| `shutdown_flag` | `0x600f`, bit 3 | 0 or 1 | whether the machine stays off once it stops |
+
+A value that already is what it is to be is not written. For one that shares its byte, the byte is read
+first and its other bits are written back as they were. Each write is read back.
+[AppleSmc](../../drivers/README.md#a-macs-smc) is what uses them.

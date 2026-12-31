@@ -2297,8 +2297,8 @@ def main() -> int:
         "--mac",
         action="store_true",
         help="give the ARM kernel what an M1 Pro Mac has in place of the virt board's interrupt controller, timers'"
-        " interrupts, serial port, watchdog and memory, and ten processors started as a Mac's are. A test run ends by"
-        " restarting, which is all the model can do. See tools/macmodel/README.md",
+        " interrupts, serial port, watchdog and memory, and ten processors started as a Mac's are. See"
+        " tools/macmodel/README.md",
     )
     parser.add_argument(
         "--iommu",
@@ -3268,9 +3268,7 @@ def lockup_reset(lockup: str | None) -> str:
 def run_qemu(
     command: list[str], directory: str, arguments, environment=None, again=None, again_console=(), again_cold=False
 ) -> int:
-    # A Mac told to turn off restarts, as the model does (tools/macmodel/README.md).
-    restarts = arguments.lockup or (arguments.mac and arguments.power == "off")
-    stop_reason = GUEST_STOP_REASONS["restart" if restarts else arguments.power]
+    stop_reason = GUEST_STOP_REASONS["restart" if arguments.lockup else arguments.power]
     if not arguments.headless:
         return subprocess.run(command, cwd=directory, check=False, env=environment).returncode
 

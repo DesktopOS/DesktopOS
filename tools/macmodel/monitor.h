@@ -43,9 +43,10 @@ struct Region {
 // reads the line as a panic's.
 [[noreturn]] void fail(const char *what, uint64_t value);
 
-// The console, and the machine starting again.
+// The console, and the machine starting again or turning off.
 void print(const char *text);
 [[noreturn]] void reset();
+[[noreturn]] void turnOff();
 
 void copy(void *to, const void *from, uint64_t size);
 void clear(void *from, uint64_t size);

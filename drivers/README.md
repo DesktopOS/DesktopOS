@@ -1443,7 +1443,15 @@ does on a PC, and implements one thing of that interface: turning the machine of
 `MBSE`, which says what the machine is about to do, and answers that there is no battery, no lid and
 no sleep.
 
-The Mac restarts instead of turning off unless its power chip has been told as well, which nothing
-here does: no driver can reach that chip
-([the devicetree](../services/devicetree/devicetree.md#enumeration)).
+A Mac also keeps a few values about starts and stops in its power chip, which outlast both. No driver
+can reach that chip, so AppleSmc asks the Devicetree service to read and set them
+([the power chip](../services/devicetree/devicetree.md#the-power-chip)):
+
+- When it starts, it logs and clears the starts the firmware counted as failed or panicked. Enough of
+  them have the firmware start its recovery system instead.
+- To turn the machine off, it has the chip note that the machine stops in order and is to stay off,
+  between telling the SMC that it will turn off and to do so. Without the second note the Mac
+  restarts.
+- For a restart it has the chip note that the machine stops in order and is not to stay off, and
+  answers that it does not restart the machine, which leaves that to the kernel and its watchdog.
 

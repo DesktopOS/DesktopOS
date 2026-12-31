@@ -42,7 +42,7 @@ LOADER_SIZE = 0x200000
 TREE_SIZE = 0x2E754
 KERNEL_OFFSET = 0x2600000
 
-# What the model prints when it is told to turn off, which ends in a restart (tools/macmodel/smc.cpp).
+# What the model prints when it is told to turn off and stay off (tools/macmodel/smc.cpp).
 TURNED_OFF = "The Mac model's SMC was told to turn the machine off."
 
 MEGABYTES_2 = 0x200000
@@ -66,10 +66,11 @@ WIRED_LINES = 1024
 AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
-# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD and the SMC are in power.cpp,
-# storage.cpp and smc.cpp beside it.
+# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC and the power chip are in
+# power.cpp, storage.cpp, smc.cpp and powerchip.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
+CHIP_VALUES = 11
 KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
 LEVEL_LOW = 8
 
@@ -280,12 +281,50 @@ def mailbox(address: int, line: int, phandle: int, **properties: object) -> Node
     )
 
 
+# The values of the power chip that the SMC's node names: what it calls each, its node's name, the byte it is in, and
+# which of the byte's bits it is.
+CHIP_VALUE_NODES = [
+    ("shutdown_flag", "shutdown-flag@600f,3", 0x600F, (3, 1)),
+    ("boot_stage", "boot-stage@6001", 0x6001, None),
+    ("boot_error_count", "boot-error-count@6002,0", 0x6002, (0, 4)),
+    ("panic_count", "panic-count@6002,4", 0x6002, (4, 4)),
+    ("pm_setting", "pm-setting@1405", 0x1405, None),
+]
+
+
+def power_chip() -> Node:
+    """The power chip, on the bus it is on."""
+    layout = Node(
+        "nvmem-layout",
+        *(
+            Node(name, reg=cells(address, 1), phandle=CHIP_VALUES + index, **({"bits": cells(*bits)} if bits else {}))
+            for index, (_, name, address, bits) in enumerate(CHIP_VALUE_NODES)
+        ),
+        compatible="fixed-layout",
+        more={"#address-cells": 1, "#size-cells": 1},
+    )
+    return Node(
+        "spmi@2920a1300",
+        Node("pmic@f", layout, compatible=["apple,maverick-pmic", "apple,spmi-nvmem"], reg=cells(0xF, 0)),
+        compatible=["apple,t6000-spmi", "apple,spmi"],
+        reg=wide(0x2920A1300, 0x100),
+        more={"#address-cells": 2, "#size-cells": 0},
+    )
+
+
 def controller() -> list[Node]:
-    """The system management controller and its mailbox."""
+    """The system management controller and its mailbox, and the power chip."""
     return [
+        power_chip(),
         mailbox(0x290408000, 0x2F2, SMC_MAILBOX),
         Node(
             "smc@290400000",
+            Node(
+                "reboot",
+                compatible="apple,smc-reboot",
+                nvmem_cells=cells(*(CHIP_VALUES + index for index in range(len(CHIP_VALUE_NODES)))),
+                more={"nvmem-cell-names": [name for name, _, _, _ in CHIP_VALUE_NODES]},
+            ),
             compatible=["apple,t6000-smc", "apple,smc"],
             reg=wide(0x290400000, 0x4000, 0x291E00000, 0x100000),
             reg_names=["smc", "sram"],
@@ -591,7 +630,7 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc")
+        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")

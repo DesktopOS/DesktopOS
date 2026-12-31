@@ -420,6 +420,51 @@ std::optional<uint32_t> Tree::clock(const std::string &path, uint32_t index) con
   return hertz;
 }
 
+std::optional<ChipValue> Tree::chipValue(const std::string &path, const char *name) const {
+  // The chip's address on its bus is followed by a cell that is zero for a chip of its own, and a
+  // value is in a layout under the chip, a byte at an address, or some of a byte's bits.
+  auto valueAt = [](const DevicetreeNode &cell) -> std::optional<ChipValue> {
+    auto layout = cell.parent();
+    auto chip = layout ? layout->parent() : nullptr;
+    auto bus = chip ? chip->parent() : nullptr;
+    uint64_t registers = 0;
+    uint64_t size = 0;
+    uint64_t address = 0;
+    uint64_t length = 0;
+    if (!bus || !layout->compatible("fixed-layout") || !chip->compatible("apple,maverick-pmic") ||
+        !bus->compatible("apple,spmi") || !bus->registers(0, registers, size) ||
+        !cell.range(0, address, length) || (address > UINT16_MAX) || (length != 1)) {
+      return std::nullopt;
+    }
+    auto place = chip->property("reg");
+    auto bits = cell.property("bits");
+    if ((place.cells() != 2) || (place.cell(0) > 0xf) || place.cell(1) ||
+        (bits && ((bits.cells() != 2) || (bits.cell(0) > 7) || !bits.cell(1) ||
+                  (bits.cell(1) > 8 - bits.cell(0))))) {
+      return std::nullopt;
+    }
+    return ChipValue{registers, static_cast<uint8_t>(place.cell(0)), static_cast<uint16_t>(address),
+                     static_cast<uint8_t>(bits ? bits.cell(0) : 0),
+                     static_cast<uint8_t>(bits ? bits.cell(1) : 8)};
+  };
+
+  std::optional<ChipValue> found;
+  withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    auto wanted = placeOf(node.property("nvmem-cell-names"), name);
+    if (!wanted) {
+      return;
+    }
+    forEachReference(fdt_, node.property("nvmem-cells"), "#nvmem-cell-cells",
+                     [&](uint32_t place, uint32_t phandle, uint32_t, uint32_t cells) {
+                       if ((place == *wanted) && !cells) {
+                         withPhandle(fdt_, phandle,
+                                     [&](const DevicetreeNode &cell) { found = valueAt(cell); });
+                       }
+                     });
+  });
+  return found;
+}
+
 std::vector<Child> Tree::children(const std::string &path) const {
   std::vector<Child> found;
   forEachNode(fdt_, [&](const DevicetreeNode &node) {

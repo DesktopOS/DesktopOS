@@ -10,6 +10,7 @@
 
 #include "coprocessor.h"
 #include "monitor.h"
+#include "powerchip.h"
 
 namespace desktop::macmodel {
 namespace {
@@ -36,7 +37,7 @@ void hear(uint64_t message);
 constinit Coprocessor Processor(kMailboxLine, nullptr, hear);
 
 // The machine's state is the one key there is to write. A Mac told to turn off restarts unless its
-// power chip has been told too, which nothing here can be.
+// power chip has been told that it stays off.
 void hear(uint64_t message) {
   auto command = message & 0xff;
   auto identifier = message & 0xf000;
@@ -52,8 +53,12 @@ void hear(uint64_t message) {
   if (Values[0] == letters("offw")) {
     Warned = true;
   } else if ((Values[0] == letters("off1")) && Warned) {
+    if (!staysOff()) {
+      print("\nThe Mac model restarts, since its power chip was not told that it stays off.\n");
+      reset();
+    }
     print("\nThe Mac model's SMC was told to turn the machine off.\n");
-    reset();
+    turnOff();
   } else {
     fail("the SMC told of a state the machine is not to be in,", Values[0]);
   }

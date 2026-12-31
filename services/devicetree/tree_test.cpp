@@ -9,11 +9,13 @@
 // The service's answers, on the build machine, about a tree with what a Mac's has around its
 // keyboard: pins, power domains that depend on others, an SPI bus, and the devices nothing may
 // drive.
+#include "powerchip.h"
 #include "tree.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <devicetree_builder.h>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -42,7 +44,13 @@ enum : uint32_t {
   kDisk,
   kMailbox,
   kFilter,
-  kPowerMailbox
+  kPowerMailbox,
+  kStage,
+  kFailedStarts,
+  kPanics,
+  kStayOff,
+  kClockOffset,
+  kSetting
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
@@ -108,7 +116,22 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("#address-cells", {1}).cells("#size-cells", {0});
   tree.begin("flash@0").text("compatible", "jedec,spi-nor").cells("reg", {0}).end().end();
   tree.begin("spmi@2920a1300").text("compatible", "apple,spmi");
-  tree.cells("reg", {2, 0x920a1300, 0, 0x100}).end();
+  tree.cells("reg", {2, 0x920a1300, 0, 0x100});
+  tree.cells("#address-cells", {2}).cells("#size-cells", {0});
+  tree.begin("pmic@f").text("compatible", std::string("apple,maverick-pmic\0apple,spmi-nvmem", 36));
+  tree.cells("reg", {0xf, 0});
+  tree.begin("nvmem-layout").text("compatible", "fixed-layout");
+  tree.cells("#address-cells", {1}).cells("#size-cells", {1});
+  tree.begin("pm-setting@1405").cells("reg", {0x1405, 1}).cells("phandle", {kSetting}).end();
+  tree.begin("rtc-offset@1411").cells("reg", {0x1411, 6}).cells("phandle", {kClockOffset}).end();
+  tree.begin("boot-stage@6001").cells("reg", {0x6001, 1}).cells("phandle", {kStage}).end();
+  tree.begin("boot-error-count@6002,0").cells("reg", {0x6002, 1}).cells("bits", {0, 4});
+  tree.cells("phandle", {kFailedStarts}).end();
+  tree.begin("panic-count@6002,4").cells("reg", {0x6002, 1}).cells("bits", {4, 4});
+  tree.cells("phandle", {kPanics}).end();
+  tree.begin("shutdown-flag@600f,3").cells("reg", {0x600f, 1}).cells("bits", {3, 1});
+  tree.cells("phandle", {kStayOff}).end();
+  tree.end().end().end();
   tree.begin("sep@25e400000").text("compatible", "apple,sep");
   tree.cells("reg", {2, 0x5e400000, 0, 0x4000}).end();
   tree.begin("dart@1").text("compatible", "apple,t6000-dart").cells("#iommu-cells", {1});
@@ -133,7 +156,12 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("reg", {2, 0x90408000, 0, 0x4000}).cells("phandle", {kPowerMailbox});
   tree.cells("interrupts", {0, 0, 754, 4}).text("interrupt-names", "recv-not-empty").end();
   tree.begin("smc@290400000").text("compatible", "apple,smc");
-  tree.cells("reg", {2, 0x90400000, 0, 0x4000}).cells("mboxes", {kPowerMailbox}).end();
+  tree.cells("reg", {2, 0x90400000, 0, 0x4000}).cells("mboxes", {kPowerMailbox});
+  tree.begin("reboot").text("compatible", "apple,smc-reboot");
+  tree.cells("nvmem-cells",
+             {kStayOff, kStage, kFailedStarts, kPanics, kSetting, kClockOffset, kClock});
+  std::string names("shutdown_flag\0boot_stage\0boot_error_count\0panic_count\0pm_setting\0", 65);
+  tree.text("nvmem-cell-names", names + std::string("rtc_offset\0clock", 16)).end().end();
 
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
@@ -268,6 +296,126 @@ void wiring(const Tree &tree) {
         tree.property(keyboard, "spien-gpios").value_or(std::vector<uint8_t>{}).size() == 12);
   check("one it does not have", !tree.property(keyboard, "reg-names"));
 }
+
+// The bus of a power chip, which notes each byte written.
+class Chip : public ChipBus {
+public:
+  struct Write {
+    uint16_t address;
+    uint8_t value;
+  };
+  std::map<uint16_t, uint8_t> bytes;
+  std::vector<Write> writes;
+  bool answers = true;
+  bool takes = true;
+
+  // A word left from an earlier command.
+  void leave(uint32_t word) { words_.push_back(word); }
+
+  uint32_t read(uint32_t at) override {
+    if (!at) {
+      return (1u << 8) | (words_.empty() ? 1u << 24 : 0);
+    }
+    if ((at != 8) || words_.empty()) {
+      check("a register that is read", false);
+      return 0;
+    }
+    auto word = words_.front();
+    words_.erase(words_.begin());
+    return word;
+  }
+
+  void write(uint32_t at, uint32_t value) override {
+    check("the register that is written", at == 4);
+    if (writing_) {
+      auto address = static_cast<uint16_t>(command_ >> 16);
+      writes.push_back({address, static_cast<uint8_t>(value)});
+      if (takes) {
+        bytes[address] = static_cast<uint8_t>(value);
+      }
+      writing_ = false;
+      reply(command_ & 0x7fff, 1u << 15);
+      return;
+    }
+    command_ = value;
+    check("what the bus is told", (value & 0xffff) == 0x8f30 || (value & 0xffff) == 0x8f38);
+    writing_ = (value & 0xff) == 0x30;
+    if (!writing_) {
+      reply(value & 0x7fff, 1u << 16);
+      if (answers) {
+        words_.push_back(bytes[static_cast<uint16_t>(value >> 16)]);
+      }
+    }
+  }
+
+private:
+  void reply(uint32_t command, uint32_t well) {
+    if (answers) {
+      words_.push_back(command | well);
+    }
+  }
+
+  std::vector<uint32_t> words_;
+  uint32_t command_ = 0;
+  bool writing_ = false;
+};
+
+void powerChip(const Tree &tree) {
+  std::string restarter = "/soc/smc@290400000/reboot";
+  auto stage = tree.chipValue(restarter, "boot_stage");
+  check("a value of the power chip's", stage && (stage->bus == 0x2920a1300) &&
+                                           (stage->chip == 0xf) && (stage->address == 0x6001) &&
+                                           !stage->shift && (stage->bits == 8));
+  auto stayOff = tree.chipValue(restarter, "shutdown_flag");
+  check("one that is a bit",
+        stayOff && (stayOff->address == 0x600f) && (stayOff->shift == 3) && (stayOff->bits == 1));
+  auto failed = tree.chipValue(restarter, "boot_error_count");
+  auto panics = tree.chipValue(restarter, "panic_count");
+  auto setting = tree.chipValue(restarter, "pm_setting");
+  check("two in a byte, and another", failed && panics && setting);
+  check("one of more than a byte", !tree.chipValue(restarter, "rtc_offset"));
+  check("one that is something else", !tree.chipValue(restarter, "clock"));
+  check("a name the node does not have", !tree.chipValue(restarter, "fault_shadow"));
+  check("a node with none", !tree.chipValue("/soc/smc@290400000", "boot_stage"));
+  if (!stage || !stayOff || !failed || !panics || !setting) {
+    return;
+  }
+
+  constexpr auto kSuccess = SystemCallError::kSuccess;
+  Chip chip;
+  chip.bytes = {{0x6001, 0x2f}, {0x6002, 0x21}, {0x600f, 0xa5}, {0x1405, 0x12}};
+  chip.leave(0x12345678);
+  uint8_t value = 0;
+  check("reading one, past an old answer",
+        (readChip(chip, *stage, value) == kSuccess) && (value == 0x2f));
+  check("reading some of a byte", (readChip(chip, *panics, value) == kSuccess) && (value == 2));
+  check("reading writes nothing", chip.writes.empty());
+
+  check("setting a bit", writeChip(chip, *stayOff, 1) == kSuccess);
+  check("leaves the rest of its byte", chip.bytes[0x600f] == 0xad);
+  check("setting it again", writeChip(chip, *stayOff, 1) == kSuccess);
+  check("writes nothing", chip.writes.size() == 1);
+  check("clearing it", (writeChip(chip, *stayOff, 0) == kSuccess) && (chip.bytes[0x600f] == 0xa5));
+  check("clearing one count of two",
+        (writeChip(chip, *failed, 0) == kSuccess) && (chip.bytes[0x6002] == 0x20));
+  check("and the other", (writeChip(chip, *panics, 0) == kSuccess) && !chip.bytes[0x6002]);
+  check("clearing the stage", (writeChip(chip, *stage, 0) == kSuccess) && !chip.bytes[0x6001]);
+
+  auto written = chip.writes.size();
+  constexpr auto kDenied = SystemCallError::kAccessDenied;
+  check("a value that is not to be read", readChip(chip, *setting, value) == kDenied);
+  check("nor set", writeChip(chip, *setting, 0) == kDenied);
+  check("one set to what it is not to be", writeChip(chip, *stage, 1) == kDenied);
+  check("one with bits that are not its own",
+        writeChip(chip, {stayOff->bus, stayOff->chip, 0x600f, 2, 1}, 1) == kDenied);
+  check("one in another chip", writeChip(chip, {stayOff->bus, 0xe, 0x600f, 3, 1}, 1) == kDenied);
+  check("none of which wrote anything", chip.writes.size() == written);
+
+  chip.takes = false;
+  check("a write that does nothing", writeChip(chip, *stayOff, 1) == SystemCallError::kUnexpected);
+  chip.answers = false;
+  check("a chip that does not answer", readChip(chip, *stage, value) == SystemCallError::kTimedOut);
+}
 } // namespace
 } // namespace desktop::devicetree
 
@@ -279,6 +427,7 @@ int main() {
   companions(tree);
   power(tree);
   wiring(tree);
+  powerChip(tree);
   if (!failures) {
     std::printf("The devicetree's devices: every check passed.\n");
   }

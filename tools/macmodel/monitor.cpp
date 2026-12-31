@@ -10,6 +10,7 @@
 
 #include "input.h"
 #include "power.h"
+#include "powerchip.h"
 #include "smc.h"
 #include "storage.h"
 
@@ -111,6 +112,12 @@ uint64_t secureCall(uint64_t function, uint64_t first = 0, uint64_t second = 0,
   }
 }
 
+[[noreturn]] void turnOff() {
+  secureCall(0x84000008);
+  for (;;) {
+  }
+}
+
 void copy(void *to, const void *from, uint64_t size) {
   auto *into = static_cast<uint8_t *>(to);
   auto *out = static_cast<const uint8_t *>(from);
@@ -149,9 +156,7 @@ void checkMailWidth(uint64_t address, uint64_t mailbox, bool wide) {
   print(" at ");
   printHex(READ_REGISTER("elr_el2"));
   print("\n");
-  secureCall(0x84000008);
-  for (;;) {
-  }
+  turnOff();
 }
 
 namespace {
@@ -811,6 +816,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
           : void(result = readWatchdog(address - kWatchdog));
   } else if (isDomain(address)) {
     write ? writeDomain(address, value) : void(result = readDomain(address));
+  } else if (isPowerChip(address)) {
+    write ? writePowerChip(address, value) : void(result = readPowerChip(address));
   } else if (isInput(address)) {
     write ? writeInput(address, value) : void(result = readInput(address));
   } else if (smc) {

@@ -67,6 +67,16 @@ struct PowerDomain {
   std::string label;
 };
 
+// A value in the power chip of a Mac: the registers of the bus the chip is on, the chip's place on
+// it, and the value's byte in the chip and its bits in that.
+struct ChipValue {
+  uint64_t bus = 0;
+  uint8_t chip = 0;
+  uint16_t address = 0;
+  uint8_t shift = 0;
+  uint8_t bits = 0;
+};
+
 class Tree {
 public:
   // `fdt` is a whole blob, which stays where it is.
@@ -102,6 +112,10 @@ public:
 
   // The node's first interrupt if it goes to a GPIO controller, with its trigger as the flags.
   std::optional<Pin> pinInterrupt(const std::string &path) const;
+
+  // The value in the power chip that the node calls `name` (`nvmem-cell-names`). Which of them may
+  // be used is up to powerchip.h.
+  std::optional<ChipValue> chipValue(const std::string &path, const char *name) const;
 
   std::optional<uint32_t> clock(const std::string &path, uint32_t index) const;
   std::vector<Child> children(const std::string &path) const;

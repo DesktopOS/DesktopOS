@@ -1245,9 +1245,9 @@ private:
   }
 
   // Powers off or resets. Uses the firmware device when present: on a PC the Acpi service, since
-  // \_S5_ comes from the DSDT and needs the interpreter, and on a Mac its SMC, which only turns it
-  // off. Otherwise falls back to the kernel: PSCI on the virt board, a Mac's watchdog, or a reset
-  // ladder on a PC without ACPI.
+  // \_S5_ comes from the DSDT and needs the interpreter, and on a Mac its SMC, which turns it off
+  // and is told of a restart. Otherwise falls back to the kernel: PSCI on the virt board, a Mac's
+  // watchdog, or a reset ladder on a PC without ACPI.
   base::Async<SystemCallError> stopMachine(desktop::SystemPowerAction action) {
     auto restarting = action == desktop::SystemPowerAction::kReset;
 
