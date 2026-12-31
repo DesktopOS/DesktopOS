@@ -488,8 +488,9 @@ begins with `describe;` is a piece of a [table](#tables). Other control strings,
 1337, are consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
 that sequence instead. A string longer than 4096 bytes, including the OSC selector
-and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot
-hide later output.
+and semicolon, is consumed through its end and ignored, so none of an image or a copied
+text a program sends this way is drawn. Where a terminator is lost, what follows is hidden
+until the next escape sequence, BEL, CAN or SUB.
 
 ### Margins
 

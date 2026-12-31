@@ -532,7 +532,6 @@ void Escape::write(char byte) {
     // final byte.
     if ((byte == ']') || (byte == 'P') || (byte == '_') || (byte == '^') || (byte == 'X')) {
       state_ = State::kString;
-      length_ = 0;
       kind_ = byte == ']' ? String::kSystem : byte == '_' ? String::kApplication : String::kOther;
       string_.clear();
       return;
@@ -577,15 +576,11 @@ void Escape::write(char byte) {
       state_ = State::kStringEscape;
       return;
     }
-    if (++length_ > kMaximumString) {
-      string_.clear();
-      state_ = State::kText;
-      write(byte);
-    } else if (kind_ != String::kOther) {
-      // Reject titles containing control bytes, including embedded NUL. Keep consuming the string
-      // so an invalid or unsupported one cannot spill into terminal cells.
+    if (kind_ != String::kOther) {
+      // Reject a string that is too long or holds a control byte, an embedded NUL among them. Keep
+      // consuming it, as an unsupported one is, so it cannot spill into terminal cells.
       auto value = static_cast<unsigned char>(byte);
-      if (value < 0x20 || value == 0x7f) {
+      if (value < 0x20 || value == 0x7f || string_.size() == kMaximumString) {
         kind_ = String::kOther;
         string_.clear();
       } else {

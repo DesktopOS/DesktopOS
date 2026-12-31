@@ -188,9 +188,9 @@ private:
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
   static constexpr size_t kMaximumParameters = 16;
 
-  // Past this many payload bytes a control string is abandoned and the rest drawn as text, so a
-  // lost terminator costs a garbled line rather than all later output. Shell integration strings
-  // (a host name and a directory) fit with room to spare, and a table's pieces are cut to fit.
+  // The longest control string acted on. A longer one, such as an image or copied text, is consumed
+  // through its terminator and dropped, so none of it is drawn. Shell integration strings (a host
+  // name and a directory) fit with room to spare, and a table's pieces are cut to fit.
   static constexpr size_t kMaximumString = 4096;
   static_assert(kMaximumString >= description::kMaximumPiece);
 
@@ -222,10 +222,8 @@ private:
   bool savedLineDrawing_ = false;
   // The character last drawn, which `ESC [ n b` repeats; zero once a control character follows it.
   char32_t last_ = 0;
-  // The control string being read: how long it is, which kind when it is one that may be
-  // dispatched, and its bytes.
+  // The control string being read: which kind when it is one that may be dispatched, and its bytes.
   enum class String { kOther, kSystem, kApplication };
-  size_t length_ = 0;
   String kind_ = String::kOther;
   std::string string_;
 

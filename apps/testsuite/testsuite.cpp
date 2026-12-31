@@ -14577,12 +14577,14 @@ static int useTerminalEscapes() {
   write("\\c\33_apc\33\\\33^pm\33\\\33Xsos\7d\33]2;title\33[2;1He");
   expect("control strings", "abcd    ", "e       ", 1, 1);
 
-  // A string with no terminator gives up after its 4096-byte limit, counting the `0;`, rather than
-  // swallowing what follows.
-  write("\33[H\33[J\33]0;");
-  write(std::string(4094, ':').c_str());
-  write("fg");
-  expect("an unterminated control string", "fg      ", "        ", 2, 0);
+  // However long a string is, none of it is drawn, and the next escape ends one whose terminator
+  // was lost.
+  write("\33[H\33[J\33]52;c;");
+  write(std::string(100000, 'A').c_str());
+  write("\7f\33]0;");
+  write(std::string(5000, ':').c_str());
+  write("\33[1;2Hg");
+  expect("long and unterminated control strings", "fg      ", "        ", 2, 0);
 
   auto expectTitle = [&](const char *what, size_t count, std::string_view title) {
     if (surface.titles.size() != count || (count && surface.titles.back() != title)) {
