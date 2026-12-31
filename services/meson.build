@@ -1604,6 +1604,7 @@ brightness_test = executable(
   native: true,
   cpp_args: [
     '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
   ] + first_party_warning_flags,
 )

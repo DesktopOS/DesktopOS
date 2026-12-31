@@ -137,6 +137,10 @@ draw instead.
 
 ## Status marks
 
+[`drawing::Transition`](../../user-include/drawing/transition.h) is a value that eases to its target,
+going on from where it is when the target changes. The compositor's effects and backlight and the
+toolkit's animations move by it.
+
 [`drawing::drawStatus`](../../user-include/drawing/status.h) draws the mark of a window's or a bar
 item's [status](../../services/status.md), for the compositor's tabs and the bar alike.
 

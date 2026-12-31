@@ -40,6 +40,16 @@ inline uint16_t brightnessLevel(double percent) {
   return static_cast<uint16_t>(std::lround(share * share * 0xffff));
 }
 
+// How the backlight moves to another brightness, in microseconds: the time between steps, how long
+// a change of the brightness and brightening after a dim take, and how long dimming takes, slow
+// enough to look like a warning.
+inline constexpr uint64_t kBacklightStep = 8'333;
+inline constexpr uint64_t kBacklightRamp = 100'000;
+inline constexpr uint64_t kBacklightDimming = 600'000;
+
+// What of the brightness set is left while the screen is dimmed before it blanks; see Idle::dimmed.
+inline constexpr double kDimmedShare = 0.4;
+
 // The percentage a level is, as brightnessLevel maps percentages to levels.
 inline double brightnessPercent(uint16_t level) { return std::sqrt(level / 65535.0) * 100; }
 } // namespace desktop::compositor

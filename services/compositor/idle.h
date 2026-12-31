@@ -13,7 +13,8 @@
 
 namespace desktop::compositor {
 
-// Decides when inactivity or a closed lid blanks the screen, and which input is kept from windows.
+// Decides when inactivity or a closed lid blanks the screen, when it is dimmed to say that it is
+// about to, and which input is kept from windows.
 //
 // Pure policy, like the Seat: times are microseconds on the monotonic clock, passed in by the
 // caller, and nothing here arms a timer or talks to the display. See services/windows.md.
@@ -73,6 +74,16 @@ public:
   // When the screen should blank, or nothing if it never will: already blank, held, or no timeout.
   std::optional<uint64_t> deadline() const;
 
+  // How long before it blanks the screen is dimmed: this, or a quarter of a shorter timeout.
+  static constexpr uint64_t kDimAhead = 8'000'000;
+
+  // Whether the screen is about to blank at `now`, so should be dimmed. Input that brightens it
+  // again reaches windows, since the screen showed what it was aimed at.
+  bool dimmed(uint64_t now) const;
+
+  // When dimmed() or the blank state next changes after `now` if nothing else does, or nothing.
+  std::optional<uint64_t> due(uint64_t now) const;
+
   // True if the deadline has passed at `now`, and the screen is now blank. The caller then blanks
   // the display.
   bool expire(uint64_t now);
@@ -92,6 +103,9 @@ public:
 
 private:
   bool pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action);
+
+  // The timeout that applies, which is the locked session's while it is the shorter.
+  uint64_t timeout() const;
 
   uint64_t timeout_;
   uint64_t lockedTimeout_ = 0;

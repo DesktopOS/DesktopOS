@@ -197,6 +197,33 @@ int main() {
     check("a closed lid keeps it dark", !idle.light(4 * kMinute + 1) && idle.blank());
   }
 
+  // Shortly before it goes dark the screen is dimmed, which input ends without being kept.
+  {
+    constexpr auto kAhead = Idle::kDimAhead;
+    Idle idle(kMinute, 0);
+    check("a screen in use is not dimmed", !idle.dimmed(1));
+    check("the next change is the dimming", idle.due(1) == kMinute - kAhead);
+    check("which begins on time",
+          !idle.dimmed(kMinute - kAhead - 1) && idle.dimmed(kMinute - kAhead));
+    check("then the blanking is next", idle.due(kMinute - kAhead) == kMinute);
+    check("input ends it without waking a dark screen", !idle.touch(kMinute - 1));
+    check("so its press reaches windows", idle.passKey(30, kPress) && idle.passScroll());
+    check("and it is not dimmed",
+          !idle.dimmed(kMinute) && idle.due(kMinute) == 2 * kMinute - 1 - kAhead);
+    idle.hold(true, kMinute);
+    check("a held display is never dimmed", !idle.dimmed(5 * kMinute) && !idle.due(5 * kMinute));
+    idle.hold(false, 5 * kMinute);
+    check("nor a dark one",
+          idle.expire(6 * kMinute) && !idle.dimmed(6 * kMinute) && !idle.due(6 * kMinute));
+
+    idle.setTimeout(8'000'000);
+    idle.touch(7 * kMinute);
+    check("a short timeout is dimmed for its last quarter",
+          idle.due(7 * kMinute) == 7 * kMinute + 6'000'000);
+    idle.setTimeout(0);
+    check("and none never", !idle.dimmed(9 * kMinute) && !idle.due(9 * kMinute));
+  }
+
   if (failures) {
     printf("%d idle decision(s) were wrong.\n", failures);
     return 1;

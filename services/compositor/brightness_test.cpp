@@ -8,6 +8,7 @@
  **********************************************************/
 #include "brightness.h"
 
+#include <drawing/transition.h>
 #include <math.h>
 #include <stdio.h>
 
@@ -63,6 +64,32 @@ int main() {
   }
   if (desktop::compositor::brightnessPercent(0xffff) != 100) {
     printf("the top level is not 100%%\n");
+    ++failures;
+  }
+
+  // A brightness key held down moves the backlight on from where it is, and never back.
+  desktop::drawing::Transition lit;
+  lit.set(50);
+  auto last = lit.value;
+  for (uint64_t now = 0, press = 0; now <= 400'000; now += desktop::compositor::kBacklightStep) {
+    if ((now >= press) && (lit.target < 80)) {
+      lit.to(lit.target + 5, now, desktop::compositor::kBacklightRamp);
+      press += 33'000;
+    }
+    lit.sample(now);
+    if ((lit.value < last) || (lit.value - last > 5)) {
+      printf("the backlight jumped from %g to %g\n", last, lit.value);
+      ++failures;
+    }
+    last = lit.value;
+  }
+  if (lit.moving() || (lit.value != 80)) {
+    printf("the backlight stopped at %g, not 80\n", lit.value);
+    ++failures;
+  }
+  lit.to(80, 500'000, desktop::compositor::kBacklightRamp);
+  if (lit.moving()) {
+    printf("the backlight moved to where it was\n");
     ++failures;
   }
   return failures ? 1 : 0;

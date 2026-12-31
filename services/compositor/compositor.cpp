@@ -82,6 +82,7 @@
 #include <display/color.h>
 #include <display/edid.h>
 #include <drawing/raster.h>
+#include <drawing/transition.h>
 #include <exception>
 #include <functional>
 #include <gpu.rpc.h>
@@ -1946,9 +1947,9 @@ public:
   // have a backlight where the last had none.
   void probeBacklight();
 
-  // Sets the brightness, a percentage, clamped to 0 to 100: sends it to the display and answers
-  // the callers following it. Only the latest level is sent while one is being answered. After a
-  // display refuses, brightness is left alone. See Compositor.brightness.
+  // Sets the brightness, a percentage, clamped to 0 to 100: eases the display to it and answers
+  // the callers following it at once. Only the latest level is sent while one is being answered.
+  // After a display refuses, brightness is left alone. See Compositor.brightness.
   void brighten(double percent);
 
   // Whether the machine runs on its battery, on which HDR raises the panel's backlight less.
@@ -2142,9 +2143,13 @@ private:
   // current deadline.
   void countDown(bool moved);
 
-  // Waits for the idle deadline, which input can move meanwhile, and blanks the display once it
-  // has passed.
+  // Waits for the idle deadline, which input can move meanwhile, dims the backlight shortly before
+  // it and blanks the display once it has passed.
   desktop::base::Task watchIdle();
+
+  // Dims or brightens the backlight as the Idle policy says. One dimmed stays so as the screen goes
+  // dark, and brightens once it is lit again.
+  void followDim();
 
   // Stops drawing and blanks once the queued presents are shown.
   void darken();
@@ -2156,7 +2161,11 @@ private:
   // Asks the display for its brightness, then sends the brightness waiting to be sent until none
   // is.
   desktop::base::Task sendBrightness();
-  // Has the brightness set, with what the panel's headroom adds to it, sent.
+  // Moves the backlight to the brightness set, less what dimming takes, over `duration`
+  // microseconds, or at once where no one would see it move.
+  void aimBacklight(uint64_t duration);
+  desktop::base::Task moveBacklight();
+  // Has where the backlight is on its way there, with what the panel's headroom adds, sent.
   void sendBacklight();
 
   // Answers the brightness waits that are behind, or fails them all once there is no backlight.
@@ -3220,6 +3229,13 @@ private:
   // The display's light at level 0 as a share of its brightest, zero where it does not say.
   double dimmest_ = 0;
   bool onBattery_ = false;
+
+  // The percentage the backlight is lit at, which eases to brightnessPercent_, or to a share of it
+  // while the screen is dimmed; and whether moveBacklight is running, with its timer.
+  desktop::drawing::Transition lit_;
+  bool dimmed_ = false;
+  bool movingBacklight_ = false;
+  desktop::base::Timer backlightTimer_;
 
   // The level to send next, and whether sendBrightness is running.
   std::optional<uint16_t> brightness_;
@@ -12715,6 +12731,10 @@ void Screen::blankAfter(uint64_t timeout, uint64_t locked) {
 }
 
 void Screen::countDown(bool moved) {
+  // Input alone can only end a dim, so a stream of it reads no clock here.
+  if (moved || dimmed_) {
+    followDim();
+  }
   if (!out().blankable || out().display == nullptr) {
     return;
   }
@@ -12727,7 +12747,7 @@ void Screen::countDown(bool moved) {
       return;
     }
     if (deadline) {
-      idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*deadline)),
+      idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*idle_.due(monotonicNow()))),
                      std::chrono::microseconds(kIdleSlack));
     } else {
       idleTimer_.cancel();
@@ -12754,8 +12774,9 @@ void Screen::countDown(bool moved) {
 }
 
 desktop::base::Task Screen::watchIdle() {
-  for (auto deadline = idle_.deadline(); out().blankable && deadline; deadline = idle_.deadline()) {
-    idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*deadline)),
+  for (auto due = idle_.due(monotonicNow()); out().blankable && due;
+       due = idle_.due(monotonicNow())) {
+    idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*due)),
                    std::chrono::microseconds(kIdleSlack));
     auto status = co_await desktop::base::Awaitable(executor_, idleTimer_.handle());
     if (status != desktop::SystemCallError::kSuccess) {
@@ -12765,6 +12786,7 @@ desktop::base::Task Screen::watchIdle() {
     }
 
     // Input since arming moved the deadline later, and the loop waits for that one instead.
+    followDim();
     if (idle_.expire(monotonicNow())) {
       desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
       darken();
@@ -12816,6 +12838,7 @@ desktop::base::Task Screen::setBlank() {
       out().blankWhenShown = false;
       out().dark = false;
       idle_.fail();
+      followDim();
       wake();
       break;
     }
@@ -12878,20 +12901,69 @@ void Screen::probeBacklight() {
   ++backlightProbes_;
   backlight_ = Backlight::kUnknown;
   dimmest_ = 0;
-  sendBacklight();
+  aimBacklight(0);
   if (!brightening_) {
     brightening_ = true;
     executor_.spawn(sendBrightness());
   }
 }
 
+void Screen::followDim() {
+  auto dimmed = out().blankable && idle_.dimmed(monotonicNow());
+  if (idle_.blank() || (dimmed == dimmed_)) {
+    return;
+  }
+  dimmed_ = dimmed;
+  aimBacklight(dimmed ? desktop::compositor::kBacklightDimming
+                      : desktop::compositor::kBacklightRamp);
+}
+
+void Screen::aimBacklight(uint64_t duration) {
+  if (!brightnessPercent_) {
+    return;
+  }
+  auto aim =
+      static_cast<float>(*brightnessPercent_ * (dimmed_ ? desktop::compositor::kDimmedShare : 1));
+  if (duration && (backlight_ == Backlight::kPresent) && !out().dark && !backlightTimer_.valid()) {
+    try {
+      backlightTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the backlight's timer (%s); it changes at once.",
+                                thrown.what());
+    }
+  }
+  if (!duration || (backlight_ != Backlight::kPresent) || out().dark || !backlightTimer_.valid()) {
+    lit_.set(aim);
+    sendBacklight();
+    return;
+  }
+  lit_.to(aim, monotonicNow(), duration);
+  if (lit_.moving() && !std::exchange(movingBacklight_, true)) {
+    executor_.spawn(moveBacklight());
+  }
+}
+
+desktop::base::Task Screen::moveBacklight() {
+  while (lit_.moving()) {
+    lit_.sample(monotonicNow());
+    sendBacklight();
+    if (!lit_.moving()) {
+      break;
+    }
+    backlightTimer_.set(desktop::base::Deadline(
+        std::chrono::microseconds(monotonicNow() + desktop::compositor::kBacklightStep)));
+    (void)co_await desktop::base::Awaitable(executor_, backlightTimer_.handle());
+  }
+  movingBacklight_ = false;
+}
+
 void Screen::sendBacklight() {
   if (!brightnessPercent_) {
     return;
   }
-  auto level = desktop::compositor::brightnessLevel(*brightnessPercent_);
+  auto level = desktop::compositor::brightnessLevel(lit_.value);
   if (auto room = out().headroom.now(); (room > 1) && (dimmest_ > 0)) {
-    auto light = panelOf(out()).light * room;
+    auto light = (dimmest_ + (1 - dimmest_) * level / 0xffff) * room;
     level = static_cast<uint16_t>(
         std::lround(std::clamp((light - dimmest_) / (1 - dimmest_), 0.0, 1.0) * 0xffff));
   }
@@ -13059,7 +13131,7 @@ void Screen::brighten(double percent) {
   }
   brightnessPercent_ = percent;
   ++brightnessGeneration_;
-  sendBacklight();
+  aimBacklight(desktop::compositor::kBacklightRamp);
   if (backlight_ == Backlight::kPresent) {
     answerBrightness();
     // How far the backlight can still rise is another amount.
@@ -13395,6 +13467,7 @@ desktop::base::Task Screen::sendBrightness() {
         if (!brightnessPercent_) {
           brightnessPercent_ =
               desktop::compositor::brightnessPercent(answered.results().getLevel());
+          lit_.set(static_cast<float>(*brightnessPercent_));
         }
       } else {
         backlight_ = Backlight::kAbsent;

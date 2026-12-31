@@ -39,15 +39,6 @@ constexpr SkColor kTrustedShade = 0x80000000;
 // select.
 constexpr SkColor kSelectingShade = 0x50000000;
 
-float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
-  if (!start) {
-    start = now;
-  }
-  auto elapsed = now >= *start ? now - *start : 0;
-  auto t = std::min(1.0f, static_cast<float>(elapsed) / duration);
-  return 1 - (1 - t) * (1 - t) * (1 - t);
-}
-
 Rectangle interpolate(const Rectangle &from, const Rectangle &to, float t) {
   auto between = [t](int32_t a, int32_t b) {
     return static_cast<int32_t>(
@@ -97,33 +88,6 @@ SkIRect irect(const Rectangle &area) {
                            static_cast<int32_t>(area.height));
 }
 } // namespace
-
-void Scene::Transition::set(float next) {
-  value = from = target = next;
-  start.reset();
-}
-
-void Scene::Transition::to(float next, uint64_t now, uint64_t span) {
-  if (target == next) {
-    return;
-  }
-  sample(now);
-  from = value;
-  target = next;
-  duration = span;
-  start = value == target ? std::nullopt : std::optional(now);
-}
-
-void Scene::Transition::sample(uint64_t now) {
-  if (value == target) {
-    return;
-  }
-  auto t = progress(now, start, duration);
-  value = from + (target - from) * t;
-  if (t == 1) {
-    set(target);
-  }
-}
 
 void Scene::Window::land() {
   frame = placedFrame;
@@ -255,7 +219,7 @@ bool Scene::dimmed(const Window &window) const {
 void Scene::advanceHint(uint64_t now) {
   if (hintMoving_) {
     damage(hintDrawn_);
-    auto t = progress(now, hintStart_, kHintDuration);
+    auto t = drawing::eased(now, hintStart_, kHintDuration);
     hintDrawn_ = interpolate(hintFrom_, hint_, t);
     hintAlpha_ = hintFromAlpha_ + (1 - hintFromAlpha_) * t;
     damage(hintDrawn_);

@@ -15,6 +15,7 @@
 #include "include/core/SkRegion.h"
 #include <cstddef>
 #include <cstdint>
+#include <drawing/transition.h>
 #include <memory>
 #include <optional>
 #include <span>
@@ -357,14 +358,7 @@ public:
   size_t windows() const;
 
 private:
-  struct Transition {
-    float value = 0, from = 0, target = 0;
-    std::optional<uint64_t> start;
-    uint64_t duration = 0;
-    void set(float next);
-    void to(float next, uint64_t now, uint64_t duration);
-    void sample(uint64_t now);
-  };
+  using Transition = drawing::Transition;
 
   // A surface embedded in a window: where it goes in the window's buffer, in its pixels, what it
   // shows, and whether its channel has closed, so it goes with the window's next buffer. See

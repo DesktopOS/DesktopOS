@@ -2269,6 +2269,12 @@ reports a battery change or waking. The countdown starts when the Compositor sta
 setting or power source applies at once, counted from the last input. Every display in use is
 blanked.
 
+For its last 8 seconds, or the last quarter of a countdown shorter than 32, the backlight dims to
+40% of the brightness set, as a warning. Input, or anything else that moves the countdown, brightens
+it again, and that input reaches windows, since the screen showed what it was aimed at. The
+[brightness](#brightness) that programs read stays the one set. A display without a backlight goes
+dark without dimming.
+
 While [the session is locked](#the-locked-session) the picture goes off after
 `system.power.idleWhileLocked` minutes instead, one by default, where that is sooner. That countdown
 starts no earlier than the session was locked, so one that locks itself after hours without input
@@ -2359,8 +2365,10 @@ that maps to it. `Compositor.brightness` waits for that first answer. It
 asks again, and sends the brightness again, whenever the first output shows another display, as the
 AMD driver's does when it lights the panel after starting with the lid closed.
 
-A change from a brightness key or `Compositor.setBrightness` applies at once, answers the callers
-following it, and is written to the user's file once changes have stopped for a second, so holding
+A change from a brightness key or `Compositor.setBrightness` answers the callers following it at
+once and eases the backlight there over 100 ms in steps of 1/120 s (`Screen::moveBacklight`), so
+holding a key or dragging the slider moves the light without jumps. A change while the display is dark
+is sent as one step. It is written to the user's file once changes have stopped for a second, so holding
 a key or dragging the slider writes the file once. A brightness saved by another program, such as
 the Settings app or `Settings set`, reaches the Compositor through its settings watcher and applies
 the same way. One such save made in the second before the Compositor writes its own can lose

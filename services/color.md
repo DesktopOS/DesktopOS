@@ -317,7 +317,8 @@ composed and lit as without it.
 - **It falls** again 3 s after the last HDR window has gone or been covered, at the same rate, and then
   the output composes in ordinary range again.
 
-A change of brightness moves white at once and the backlight's rise with it. Brightness as a
+A change of brightness eases white [over 100 ms](windows.md#brightness) and moves the backlight's
+rise with it. Brightness as a
 person, Settings and `Compositor.brightness` see it stays the one set.
 
 It takes a built-in panel composed on the GPU in ten bits in its own primaries, a display engine, and

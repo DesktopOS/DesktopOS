@@ -74,15 +74,32 @@ bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
   return true;
 }
 
-std::optional<uint64_t> Idle::deadline() const {
-  auto timeout = timeout_;
-  if (locked_ && lockedTimeout_ && (!timeout || (lockedTimeout_ < timeout))) {
-    timeout = lockedTimeout_;
+uint64_t Idle::timeout() const {
+  if (locked_ && lockedTimeout_ && (!timeout_ || (lockedTimeout_ < timeout_))) {
+    return lockedTimeout_;
   }
-  if (blank_ || lidClosed_ || held_ || !timeout) {
+  return timeout_;
+}
+
+std::optional<uint64_t> Idle::deadline() const {
+  auto after = timeout();
+  if (blank_ || lidClosed_ || held_ || !after) {
     return std::nullopt;
   }
-  return std::max(last_, lockedAt_) + timeout;
+  return std::max(last_, lockedAt_) + after;
+}
+
+bool Idle::dimmed(uint64_t now) const {
+  auto blanks = deadline();
+  return blanks && (now >= *blanks - std::min(kDimAhead, timeout() / 4));
+}
+
+std::optional<uint64_t> Idle::due(uint64_t now) const {
+  auto blanks = deadline();
+  if (!blanks || dimmed(now)) {
+    return blanks;
+  }
+  return *blanks - std::min(kDimAhead, timeout() / 4);
 }
 
 bool Idle::expire(uint64_t now) {
