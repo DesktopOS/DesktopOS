@@ -81,6 +81,7 @@
 #include <desktop/boot_archive.h>
 #include <desktop/command_line.h>
 #include <desktop/device_table.h>
+#include <desktop/partition_types.h>
 #include <desktop/types.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
@@ -33558,7 +33559,6 @@ static desktop::base::Async<bool> awaitMounted(desktop::rpc::Vfs::Client &vfs,
 static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
                                              desktop::rpc::VolumeRegistry::Client &volumes,
                                              desktop::rpc::Vfs::Client &vfs, int &failures) {
-  constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
   auto listed = co_await volumes.listRequest().send();
   if (!listed.ok()) {
@@ -33601,7 +33601,7 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
       ++failures;
     }
 
-    if (gpt && (place.getTypeGuid() == kEspType) && (place.getName() == "BOOT")) {
+    if (gpt && (place.getTypeGuid() == desktop::kEfiPartitionType) && (place.getName() == "BOOT")) {
       esp = name;
       espGuid = place.getUniqueGuid().cStr();
     }

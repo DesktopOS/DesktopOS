@@ -38,6 +38,7 @@ from gpt import (
     GPT_RESERVED_SECTORS,
     GPT_TYPE_DATA,
     GPT_TYPE_ESP,
+    GPT_TYPE_SYSTEM,
     SECTOR_SIZE,
     Partition,
     guid_partition_table,
@@ -122,6 +123,13 @@ def main() -> int:
         metavar=("NAME", "SIZE"),
         help="an empty partition of SIZE bytes with this GPT name, after the volumes, as a system slot is made"
         " before anything is installed in it",
+    )
+    parser.add_argument(
+        "--slot",
+        action="append",
+        default=[],
+        metavar="SIZE",
+        help="an empty system slot of SIZE bytes after those, known by its type alone, as macOS makes one",
     )
     parser.add_argument(
         "--first-boot",
@@ -214,7 +222,7 @@ def main() -> int:
         extra.append(Volume(options.output, at, label, serial))
         at += options.esp_size
 
-    if options.first_boot and (not volumes or volumes[-1].sealed or options.empty):
+    if options.first_boot and (not volumes or volumes[-1].sealed or options.empty or options.slot):
         sys.stderr.write("mkdiskimage: --first-boot needs a writable volume last, with no empty partition after it\n")
         return 1
 
@@ -248,10 +256,12 @@ def main() -> int:
         layout.append(volume_layout[-1])
         at += size
 
-    for index, (name, size_text) in enumerate(options.empty):
+    empty = [(GPT_TYPE_DATA, name, size_text) for name, size_text in options.empty]
+    empty += [(GPT_TYPE_SYSTEM, "", size_text) for size_text in options.slot]
+    for index, (kind, name, size_text) in enumerate(empty):
         at = align(at)
         size = int(size_text)
-        partitions.append(Partition(at // SECTOR_SIZE, size // SECTOR_SIZE, GPT_TYPE_DATA, name, f"empty{index}"))
+        partitions.append(Partition(at // SECTOR_SIZE, size // SECTOR_SIZE, kind, name, f"empty{index}"))
         layout.append({"label": name, "kind": "empty", "offset": at, "size": size, "source": None, "sourceOffset": 0})
         at += size
 

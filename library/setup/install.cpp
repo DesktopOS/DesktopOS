@@ -25,7 +25,7 @@ bool findEsp(const Survey &survey, const std::string &asked, const std::string &
     if (!esp) {
       return report.fail(Problem::kNoPartition, "no partition is named %s", asked.c_str());
     }
-    if (!esp->gpt || (esp->typeGuid != kEspType)) {
+    if (!esp->gpt || (esp->typeGuid != kEfiPartitionType)) {
       return report.fail("%s is not an EFI system partition", asked.c_str());
     }
     into.esp = esp;
@@ -34,7 +34,7 @@ bool findEsp(const Survey &survey, const std::string &asked, const std::string &
 
   std::vector<const Partition *> esps;
   for (const auto &partition : survey.partitions) {
-    if ((partition.disk == disk) && partition.gpt && (partition.typeGuid == kEspType)) {
+    if ((partition.disk == disk) && partition.gpt && (partition.typeGuid == kEfiPartitionType)) {
       esps.push_back(&partition);
     }
   }
@@ -150,7 +150,7 @@ public:
 bool findInstalled(const Survey &survey, const std::string &asked, const Partition *&esp,
                    Report &report) {
   auto holds = [](const Partition &partition) {
-    return partition.gpt && (partition.typeGuid == kEspType) && partition.mount &&
+    return partition.gpt && (partition.typeGuid == kEfiPartitionType) && partition.mount &&
            !readInstalled(partition.mount->target).seal.empty();
   };
   if (!asked.empty()) {
@@ -289,9 +289,9 @@ bool chooseTarget(const Survey &survey, const Choice &choice, uint64_t systemByt
   }
   if (slots.empty()) {
     return report.fail(Problem::kNoSlot,
-                       "no GPT partition is named \"%s\". Create one or two, larger than this "
+                       "no disk has a system partition. Create one or two, larger than this "
                        "build's %s to leave room for later ones",
-                       kSlotName, sizeText(systemBytes).c_str());
+                       sizeText(systemBytes).c_str());
   }
   for (const auto *slot : slots) {
     if (slot->disk != slots.front()->disk) {
@@ -348,7 +348,15 @@ std::vector<Obstacle> obstacles(const Survey &survey, const Disk &disk, const Bu
                                 Target &into) {
   into = {};
   Collector said;
-  if (!canPartition(disk, said)) {
+  std::vector<const Partition *> slots;
+  for (const auto *partition : partitionsOf(survey, disk)) {
+    if (isSlot(*partition)) {
+      slots.push_back(partition);
+    }
+  }
+
+  // A Mac's disk takes a system in slots made in macOS, though nothing here changes its table.
+  if ((slots.empty() || !disk.apple) && !canPartition(disk, said)) {
     return said.found;
   }
   if (disk.scheme != ::Scheme::GPT) {
@@ -356,15 +364,8 @@ std::vector<Obstacle> obstacles(const Survey &survey, const Disk &disk, const Bu
     return said.found;
   }
 
-  std::vector<const Partition *> slots;
-  for (const auto *partition : partitionsOf(survey, disk)) {
-    if (isSlot(*partition)) {
-      slots.push_back(partition);
-    }
-  }
   if (slots.empty()) {
-    said.fail(Problem::kNoSlot, "%s has no partition named \"%s\" for the system",
-              disk.name.c_str(), kSlotName);
+    said.fail(Problem::kNoSlot, "%s has no system partition", disk.name.c_str());
   }
   if (chooseEsp(survey, "", disk.name, into, said) && !slots.empty() &&
       chooseSlot(survey, slots, into, said)) {

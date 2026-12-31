@@ -247,7 +247,7 @@ desktop::base::Async<bool> change(desktop::base::Executor &executor, const Optio
     if (options.type == "desktop") {
       wanted.type = setup::typeOf(setup::Use::kDesktop);
     } else if (options.type == "system") {
-      wanted.type = setup::typeOf(setup::Use::kDesktop);
+      wanted.type = setup::typeOf(setup::Use::kSystem);
       wanted.name = setup::kSlotName;
     } else if (options.type == "fat") {
       wanted.type = setup::typeOf(setup::Use::kFat);

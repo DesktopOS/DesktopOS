@@ -18,6 +18,7 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <cstdint>
+#include <desktop/partition_types.h>
 #include <memory>
 #include <optional>
 #include <service_registry.capnp.h>
@@ -117,9 +118,6 @@ struct Survey {
   const Mount *system = nullptr;
   const Mount *user = nullptr;
 };
-
-// The EFI system partition's GPT type.
-inline constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 
 std::string lower(std::string text);
 bool sameText(std::string_view left, std::string_view right);

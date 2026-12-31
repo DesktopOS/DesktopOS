@@ -372,7 +372,8 @@ Shell starts `sysinstall --confirm`; started from a shell, it is refused both, a
 program a command line starts is
 ([bounded launches](../library/loader.md#bounded-launches)).
 
-The disk is prepared once. A system slot is a GPT partition named `Desktop System`, at
+The disk is prepared once. A system slot is a GPT partition of
+[DesktopOS's type for one](../services/storage.md#partition-types), or named `Desktop System`, at
 least as large as the system volume, with anything or nothing in it. The system
 volume is only as large as what it holds (see
 [Compression and sealing](../services/storage.md#compression-and-sealing)), so it

@@ -28,9 +28,10 @@ namespace desktop::setup {
 // Partitions start and end on a megabyte boundary, as every partitioning tool places them.
 inline constexpr uint64_t kAlignment = 1024 * 1024;
 
-// What a partition is for, as its type tells other systems. A desktopfs volume, or a system slot,
-// is in one of the type Linux uses for its own, which Windows does not offer to format.
+// What a partition is for, as its type says. A system slot and any other desktopfs volume have
+// types of their own (services/storage.md#partition-types).
 enum class Use {
+  kSystem,
   kDesktop,
   kFat,
   kEfi,
@@ -40,7 +41,8 @@ const char *typeOf(Use use);
 // Whether a disk is one whose table can be changed at all. Reported if not.
 bool canPartition(const Disk &disk, Report &report);
 
-// A system slot, which an install writes a system volume into, is a GPT partition of this name.
+// A system slot, which an install writes a system volume into, is a GPT partition of its type, or
+// of this name, which partitioning tools that know nothing of the type can give one.
 inline constexpr const char *kSlotName = "Desktop System";
 bool isSlot(const Partition &partition);
 

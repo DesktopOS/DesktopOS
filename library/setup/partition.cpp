@@ -14,7 +14,6 @@
 namespace desktop::setup {
 namespace {
 
-constexpr const char *kLinuxType = "0fc63daf-8483-4772-8e79-3d69d8477de4";
 constexpr const char *kBasicDataType = "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7";
 
 struct KnownType {
@@ -22,8 +21,10 @@ struct KnownType {
   const char *name;
 };
 constexpr KnownType kKnownTypes[] = {
-    {kEspType, "EFI system"},
-    {kLinuxType, "Linux filesystem"},
+    {kEfiPartitionType, "EFI system"},
+    {kSystemPartitionType, "DesktopOS system"},
+    {kVolumePartitionType, "DesktopOS volume"},
+    {"0fc63daf-8483-4772-8e79-3d69d8477de4", "Linux filesystem"},
     {kBasicDataType, "Basic data"},
     {"e3c9e316-0b5c-4db8-817d-f92df00215ae", "Microsoft reserved"},
     {"de94bba4-06d1-4d40-a16a-bfd50179d6ac", "Windows recovery"},
@@ -154,14 +155,19 @@ const char *typeOf(Use use) {
   case Use::kFat:
     return kBasicDataType;
   case Use::kEfi:
-    return kEspType;
+    return kEfiPartitionType;
+  case Use::kSystem:
+    return kSystemPartitionType;
   case Use::kDesktop:
     break;
   }
-  return kLinuxType;
+  return kVolumePartitionType;
 }
 
-bool isSlot(const Partition &partition) { return partition.gpt && (partition.label == kSlotName); }
+bool isSlot(const Partition &partition) {
+  return partition.gpt &&
+         ((partition.typeGuid == kSystemPartitionType) || (partition.label == kSlotName));
+}
 
 std::string typeName(std::string_view guid) {
   for (const auto &known : kKnownTypes) {

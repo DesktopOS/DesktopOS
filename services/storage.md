@@ -1600,10 +1600,9 @@ partition delete volume/4
 `list` shows each disk, its partitions in the order of their blocks and the free space between them.
 `table` gives a disk a new GUID partition table, which a disk with a master boot record or none
 needs before anything else. `create` makes an empty partition in the first free space with room for
-it, or with no `--size` in all of the largest. `--type` says what it is for, as its type in the
-table: `desktop`, for a desktopfs volume, and `system`, a [system
-slot](../kernel/boot.md#installing-to-a-disk), have the type Linux gives its own file systems, which
-Windows does not offer to format; `fat` has Microsoft's, and `efi` the EFI system partition's.
+it, or with no `--size` in all of the largest. `--type` says what it is for, as its
+[type](#partition-types) in the table: `desktop`, for a desktopfs volume, `system`, a [system
+slot](../kernel/boot.md#installing-to-a-disk), `fat` or `efi`.
 `prepare` makes what an install needs ([below](#preparing-a-disk)).
 `grow` makes a partition longer, into the free space after it, and a desktopfs volume in it
 [fills it](#growing) when it is next mounted. `partition --help` lists the options.
@@ -1645,6 +1644,26 @@ and its volume stays mounted.
 [tools/gpt.py](../tools/gpt.py), and the suite's `usePartitioning` runs the command on a disk
 `tools/run.py` attaches to a test machine, `Whole.disk`, which it also prepares.
 
+### Partition types
+
+A partition's type in a GUID partition table says what it is for. DesktopOS has two of its own
+([partition_types.h](../common-include/desktop/partition_types.h)), which other systems leave alone,
+Windows without offering to format them:
+
+| Type | What it is |
+| --- | --- |
+| `5a9fa894-b111-413e-a052-d2592dcaf516` | a system slot |
+| `c7310633-82f0-489a-88a6-26c6c7c11655` | any other desktopfs volume, such as a user volume |
+
+`partition` and Setup make partitions of these types, of Microsoft's for a FAT volume, and of the EFI
+system partition's. What a volume is, though, the system reads from the volume, whatever the type of
+its partition. The type counts in two places:
+
+- An empty partition is a system slot by its type, or by the name `Desktop System`, which tools that
+  know nothing of the type can give one.
+- The driver of [a Mac's SSD](../drivers/README.md#an-apple-processors-ssd) writes only to partitions
+  of these two types and to the EFI system partition.
+
 ### A Mac's disk
 
 An Apple silicon Mac starts from partitions of its own SSD, and can need another Mac to restore it
@@ -1663,8 +1682,11 @@ Volumes keeps to this for every program, since none reaches a disk but through i
   from its backup and not mended, and a [first boot](#a-first-boot) does not take the rest of the
   disk.
 
-Partitions of other types on such a disk are read and written as anywhere else. macOS makes and
-deletes them. `partition` and Setup say so in place of offering a change.
+Partitions of other types on such a disk are read and written as anywhere else. The SSD inside a Mac
+is stricter: only [DesktopOS's types](#partition-types) and the EFI system partition are written.
+macOS makes and deletes partitions, and `partition` and Setup say so in place of offering a change.
+Its `diskutil addPartition` takes a type's GUID between percent signs as the format, which is how a
+Mac is given system slots. An install goes into them as into any others.
 
 The suite's `useMacDisk` tries each change on `Mac.disk`, a disk laid out like a Mac's whose primary
 table is damaged, and `tools/run.py` then checks that nothing outside the one partition the test

@@ -21,7 +21,7 @@
 // loader, kernel, boot archive and command line into kInstallDirectory on the same disk's EFI
 // system partition, or another that is asked for. See kernel/boot.md#installing-to-a-disk.
 //
-// A system slot is a GPT partition named kSlotName. With two, the slot written is the one
+// A system slot is what isSlot() says one is. With two, the slot written is the one
 // the build kept to fall back to does not occupy, and the EFI system partition is changed last,
 // once the file system has verified the written slot's seal, so a failed install leaves the
 // installed build bootable. The new build counts its boots until it is confirmed to have reached

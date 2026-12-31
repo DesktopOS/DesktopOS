@@ -381,7 +381,7 @@ std::vector<std::string> holdings(const Survey &survey, const Partition &partiti
     held.push_back("holds " + recognized);
   }
 
-  if ((partition.gpt && (partition.typeGuid == kEspType)) ||
+  if ((partition.gpt && (partition.typeGuid == kEfiPartitionType)) ||
       (!partition.gpt && (partition.mbrType == kEspMbrType))) {
     held.push_back("is an EFI system partition");
   } else if (partition.gpt && (partition.typeGuid == kBiosBootType)) {

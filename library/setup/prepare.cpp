@@ -60,7 +60,7 @@ bool plan(const Survey &survey, const Disk &disk, bool erased, bool user, Prepar
   auto spaces = erased ? emptySpace(disk) : freeSpace(survey, disk);
   auto partitions = erased ? std::vector<const Partition *>() : partitionsOf(survey, disk);
   auto hasEfi = std::any_of(partitions.begin(), partitions.end(), [](const Partition *partition) {
-    return partition->typeGuid == kEspType;
+    return partition->typeGuid == kEfiPartitionType;
   });
   auto slots = static_cast<size_t>(
       std::count_if(partitions.begin(), partitions.end(),
@@ -104,7 +104,7 @@ base::Async<bool> prepare(Services &services, const Survey &survey, const Disk &
     placed.push_back({typeOf(Use::kEfi), "EFI System", space});
   }
   for (const auto &space : preparation.slots) {
-    placed.push_back({typeOf(Use::kDesktop), kSlotName, space});
+    placed.push_back({typeOf(Use::kSystem), kSlotName, space});
   }
   for (const auto &space : preparation.user) {
     placed.push_back({typeOf(Use::kDesktop), volume.label, space});

@@ -213,7 +213,7 @@ base::Async<bool> survey(Services &services, Survey &into) {
         continue;
       }
       partition.mount = &mount;
-      if (partition.gpt && (partition.typeGuid == kEspType) && isFat(mount)) {
+      if (partition.gpt && (partition.typeGuid == kEfiPartitionType) && isFat(mount)) {
         auto space = services.vfs().spaceRequest();
         space.setTarget(mount.target.c_str());
         if (auto room = co_await space.send(); room.ok()) {

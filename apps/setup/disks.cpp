@@ -59,7 +59,7 @@ std::string usesOf(const Survey &survey, const Partition &partition) {
   } else if (partition.mount && partition.mount->userVolume) {
     add("User volume");
   }
-  if (partition.gpt && (partition.typeGuid == kEspType)) {
+  if (partition.gpt && (partition.typeGuid == kEfiPartitionType)) {
     add("Boot files");
   }
   // The type is worth saying only of what this system does not use.
@@ -359,7 +359,8 @@ void DisksPage::ask(Asking what) {
       name_.set(partition->mount->label);
       volume_.label.set(partition->mount->label);
       kind_.set(isFat(*partition->mount) ? kFatFormat : kDesktopFormat);
-    } else if (partition->gpt && (partition->typeGuid != typeOf(Use::kDesktop))) {
+    } else if (partition->gpt && ((partition->typeGuid == typeOf(Use::kFat)) ||
+                                  (partition->typeGuid == typeOf(Use::kEfi)))) {
       kind_.set(kFatFormat);
     }
   }
@@ -597,7 +598,7 @@ void DisksPage::create() {
     wanted.bytes = (purpose == kSystem) ? kSlotBytes : kEfiBytes;
   }
   if (purpose == kSystem) {
-    wanted.type = typeOf(Use::kDesktop);
+    wanted.type = typeOf(Use::kSystem);
     wanted.name = kSlotName;
   } else if (purpose == kBoot) {
     wanted.type = typeOf(Use::kEfi);

@@ -71,7 +71,7 @@ void printPartitions(const setup::Survey &survey,
     if (partition.mount && partition.mount->userVolume) {
       notes += " [user volume]";
     }
-    if (partition.gpt && (partition.typeGuid == setup::kEspType)) {
+    if (partition.gpt && (partition.typeGuid == kEfiPartitionType)) {
       notes += " [EFI system]";
     }
     if (roles) {

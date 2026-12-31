@@ -26,6 +26,7 @@
 #include <block.capnp.h>
 #include <cctype>
 #include <desktop/boot_archive.h>
+#include <desktop/partition_types.h>
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
@@ -2584,7 +2585,6 @@ private:
   // holds the loader, the kernel, the boot archive and the command line. A partition that cannot be
   // described is on no disk and is not one, and this returns false.
   base::Async<bool> describe(const std::string &name, Recognised &into) {
-    static constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
     static constexpr uint8_t kEspMbrType = 0xef;
     auto request = volumeRegistry_->describeRequest();
     request.setName(name.c_str());
@@ -2598,7 +2598,7 @@ private:
     into.model = description.getModel().cStr();
     into.size = description.getBlockCount() * description.getBlockSize();
     into.gpt = (description.getScheme() == ::Scheme::GPT);
-    into.boot = into.gpt ? (std::string_view(description.getTypeGuid().cStr()) == kEspType)
+    into.boot = into.gpt ? (std::string_view(description.getTypeGuid().cStr()) == kEfiPartitionType)
                          : (description.getMbrType() == kEspMbrType);
     co_return true;
   }

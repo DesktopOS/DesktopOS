@@ -43,10 +43,16 @@ GPT_TYPE_ESP = uuid.UUID("c12a7328-f81f-11d2-ba4b-00a0c93ec93b")
 # themselves.
 GPT_TYPE_DATA = uuid.UUID("ebd0a0a2-b9e5-4433-87c0-68b6b72699c7")
 
-# Two of Apple's: what an Apple silicon Mac starts from, and an APFS container. The system changes neither, nor the
-# table of a disk that has one; see services/storage.md#a-macs-disk.
+# DesktopOS's own: a system slot, and any other desktopfs volume. See services/storage.md#partition-types, and
+# common-include/desktop/partition_types.h, which must match.
+GPT_TYPE_SYSTEM = uuid.UUID("5a9fa894-b111-413e-a052-d2592dcaf516")
+GPT_TYPE_VOLUME = uuid.UUID("c7310633-82f0-489a-88a6-26c6c7c11655")
+
+# Three of Apple's: what an Apple silicon Mac starts from, an APFS container, and what it recovers with. The system
+# changes none, nor the table of a disk that has one; see services/storage.md#a-macs-disk.
 GPT_TYPE_APPLE_BOOT = uuid.UUID("69646961-6700-11aa-aa11-00306543ecac")
 GPT_TYPE_APPLE_APFS = uuid.UUID("7c3457ef-0000-11aa-aa11-00306543ecac")
+GPT_TYPE_APPLE_RECOVERY = uuid.UUID("52637672-7900-11aa-aa11-00306543ecac")
 
 # The unique GUID of a partition that takes the rest of its disk the first time the system finds it, as a disk image's
 # data volume does when written to a larger disk; the system gives it a random one as it does. See
