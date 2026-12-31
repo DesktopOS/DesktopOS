@@ -715,6 +715,40 @@ public:
     co_return;
   }
 
+  // Asked only of a volume already mounted: reaching for one would mount it.
+  base::rpc::Handled writing(WritingContext context) override {
+    const auto *known = held(context.params().getSource().cStr());
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto paths = known->volume->writing();
+    auto listed = context.results().initPaths(static_cast<unsigned>(paths.size()));
+    for (unsigned index = 0; index < paths.size(); ++index) {
+      listed.set(index, paths[index].c_str());
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled eject(EjectContext context) override {
+    std::string wanted = context.params().getSource().cStr();
+    auto *known = held(wanted);
+    if (!known) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!co_await known->volume->eject()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    known->active = false;
+    desktop::base::logInfo("Ejected %s.", wanted.c_str());
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled unmount(UnmountContext context) override {
     std::string wanted = context.params().getSource().cStr();
     for (auto &mounted : mounted_) {
@@ -738,6 +772,16 @@ private:
     std::unique_ptr<Volume> volume;
     bool active = true;
   };
+
+  // The volume called `source` if it is mounted, or null.
+  Mounted *held(const std::string &source) {
+    for (const auto &mounted : mounted_) {
+      if (mounted->active && (mounted->name == source)) {
+        return mounted.get();
+      }
+    }
+    return nullptr;
+  }
 
   // The volume called `source`, mounted if this is the first time anything asked. Null for one this
   // cannot read, which is the ordinary answer rather than a failure -- it is how a volume is

@@ -196,6 +196,18 @@ interface Vfs {
   # return. Any caller may ask, since every program reads the user name. See
   # services/storage.md#the-user-name.
   userLabel @27 (seen :UInt32) -> (generation :UInt32, chosen :Bool, label :Text);
+
+  # Writes back every volume on the disk that holds the one mounted at `target`, and withdraws them,
+  # after which the disk can be removed. They are not mounted again until the disk returns. What is
+  # open on them answers kCanceled from then on, as when a disk is pulled, so without `force`, a disk
+  # programs are writing to is left as it is and `writing` is the paths of what they write, an empty
+  # text for a file with no name; it is empty once the disk was ejected.
+  #
+  # kBusy for the disk that holds the running system or the user volume, and kUnexpected if something
+  # could not be written, which leaves mounted every volume not already written whole. kNotFound if
+  # no volume of a disk is mounted there. Only a caller that sees the whole namespace may ask;
+  # kAccessDenied for any other. See services/storage.md#ejecting-a-disk.
+  eject @28 (target :Text, force :Bool) -> (writing :List(Text));
 }
 
 # A system volume that is not the running one, as Vfs.spareSystems lists it, with what the mount
@@ -307,4 +319,8 @@ struct Mount {
   # services/storage.md#the-system-and-user-volumes describes, as its format reported it, or as
   # Vfs.setUserVolume has marked it since.
   userVolume @14 :Bool;
+
+  # Whether it is on a removable disk, a USB one, that Vfs.eject would take: one holding neither the
+  # running system nor the user volume.
+  ejectable @15 :Bool;
 }

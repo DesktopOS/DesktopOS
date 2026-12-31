@@ -2234,3 +2234,30 @@ Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty st
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes
 are not sent to absent media. What removing the system or user volume does is
 described [above](#the-system-and-user-volumes). Non-USB buses are not rescanned.
+
+### Ejecting a disk
+
+What programs write stays in memory for up to about five seconds before a volume writes
+it back, so a disk pulled just after a save can lose the save. `Vfs.eject`
+([vfs.capnp](vfs/vfs.capnp)) makes a disk ready to be removed: it writes back every volume
+on it, withdraws their mounts, and answers once the device has confirmed it holds
+everything. The volumes are not mounted again until the disk is unplugged and plugged back
+in, since the namespace mounts only volumes that are new to it.
+
+What is open on the disk answers `kCanceled` afterward, as when it is pulled, so eject
+first asks each volume's service what is being written (`FileSystem.writing`). If
+anything is, it answers those paths and changes nothing, unless `force` is set. A file is being
+written while a program has it open and has changed it through that descriptor, or has stored
+into it through a mapping it still has; a name is while it is being made, moved or removed.
+A file open only to be read does not count.
+
+The disk goes in two steps. Every volume on it is written back while all are mounted, and
+one that cannot be leaves the disk as it was. Then each is withdrawn, and
+its service writes back what changed meanwhile, letting no further change in, and lets go of
+it (`FileSystem.eject`). A volume that fails there is mounted again.
+
+`kBusy` refuses the disk that holds the running system or the user volume, a locked one
+included. `Mount.ejectable` marks the volumes of the USB disks that are not refused. Only a
+program that sees the whole namespace may eject.
+The suite's `useUsbHotplug` ejects its USB stick, and reads what it wrote once the stick is
+plugged back in.

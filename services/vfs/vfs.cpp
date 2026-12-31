@@ -192,8 +192,12 @@ public:
     // boot. As its format reported it, or as Vfs.setUserVolume has marked it since.
     bool userVolume = false;
 
-    // The disk its partition is on, as a person choosing a user volume is shown it: what kind of
-    // device it is and what it calls itself; how large the partition is, in bytes; whether a GUID
+    // The disk its partition is on, by its name in the Device Manager's block class, or empty if
+    // the partition layer could not say. A disk is ejected with every volume on it.
+    std::string disk;
+
+    // That disk as a person choosing a user volume is shown it: what kind of device it is and what
+    // it calls itself; how large the partition is, in bytes; whether a GUID
     // partition table lists it, as it does a disk image's; and whether it came with the system, as
     // UserCandidate::booted says.
     ::Medium medium = ::Medium::UNKNOWN;
@@ -530,6 +534,7 @@ public:
     system.label = systemFound.label;
     system.identifier = systemFound.identifier;
     system.seal = systemFound.seal;
+    system.disk = systemFound.disk;
     systemSource_ = systemName;
 
     // Everything else but the other system volumes is under /Volumes, and each is a candidate for
@@ -922,6 +927,8 @@ public:
       answer[index].setSeal(point.seal.c_str());
       answer[index].setLocked(point.locked);
       answer[index].setUserVolume(point.userVolume);
+      answer[index].setEjectable((point.medium == ::Medium::USB) && (index >= rootCount) &&
+                                 !keepsRunning(point));
       answer[index].setUser(point.snapshot.empty() && !point.source.empty() &&
                             ((point.source == userSource_) ||
                              (lockedUser_ && (point.source == lockedUser_->source))));
@@ -1490,6 +1497,23 @@ public:
     co_return;
   }
 
+  // Vfs.eject, asked here as setLabel is.
+  base::rpc::Handled eject(EjectContext context) override {
+    std::vector<std::string> writing;
+    auto status = co_await ejectDisk(context.params().getTarget().cStr(),
+                                     context.params().getForce(), writing);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    auto listed = context.results().initWriting(static_cast<unsigned>(writing.size()));
+    for (unsigned index = 0; index < writing.size(); ++index) {
+      listed.set(index, writing[index].c_str());
+    }
+    context.reply();
+    co_return;
+  }
+
   // Vfs.spareSystems and verifySystem, asked here as setLabel is: only for a connection that sees
   // the whole namespace.
   base::rpc::Handled spareSystems(SpareSystemsContext context) override {
@@ -1985,6 +2009,134 @@ public:
     co_return status;
   }
 
+  // Whether the running system or the user volume is on the disk `point` is, or is the volume
+  // itself.
+  bool keepsRunning(const Mounts::Point &point) const {
+    auto shares = [&](const Mounts::Point *kept) {
+      return kept && ((kept->source == point.source) ||
+                      (!point.disk.empty() && (kept->disk == point.disk)));
+    };
+    return shares(root_->bySource(systemSource_)) || shares(userPoint()) ||
+           (lockedUser_ && shares(volumes_->bySource(lockedUser_->source)));
+  }
+
+  // Everything is written back first, with every volume still mounted, so that one that cannot be
+  // leaves the disk as it was; what is written while that goes on, FileSystem.eject writes as each
+  // volume goes.
+  base::Async<SystemCallError> ejectDisk(std::string target, bool force,
+                                         std::vector<std::string> &writing) {
+    auto held = co_await ejecting_.lock();
+    std::string source;
+    size_t format = kNoFormat;
+    if (!mountAt(target, source, format)) {
+      co_return SystemCallError::kNotFound;
+    }
+    const auto *wanted = volumes_->bySource(source);
+    if (!wanted) {
+      auto disk = (source == systemSource_) || (source == userSource_);
+      co_return disk ? SystemCallError::kBusy : SystemCallError::kNotFound;
+    }
+    if (!wanted->snapshot.empty() || !formats_[format]->probes) {
+      co_return SystemCallError::kNotFound;
+    }
+    if (keepsRunning(*wanted)) {
+      co_return SystemCallError::kBusy;
+    }
+
+    // Copied, since a disk can be pulled while this waits.
+    auto disk = wanted->disk;
+    std::vector<Mounts::Point> leaving;
+    for (const auto &point : volumes_->points()) {
+      if (point.active && point.snapshot.empty() &&
+          ((point.source == source) || (!disk.empty() && (point.disk == disk)))) {
+        leaving.push_back(point);
+      }
+    }
+
+    if (!force) {
+      for (const auto &point : leaving) {
+        auto request = formats_[point.format]->client->writingRequest();
+        request.setSource(point.source.c_str());
+        auto answer = co_await request.send();
+        if (answer.ok()) {
+          for (auto path : answer.results().getPaths()) {
+            writing.push_back(path.size() ? std::string("/") + kVolumesMount + "/" + point.name +
+                                                "/" + path.cStr()
+                                          : std::string());
+          }
+        }
+      }
+      if (!writing.empty()) {
+        co_return SystemCallError::kSuccess;
+      }
+    }
+
+    for (const auto &point : leaving) {
+      auto request = formats_[point.format]->client->flushRequest();
+      request.setSource(point.source.c_str());
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        desktop::base::logError("/%s/%s could not be written back to be ejected: %ld.",
+                                kVolumesMount, point.name.c_str(),
+                                static_cast<long>(answer.status()));
+        co_return SystemCallError::kUnexpected;
+      }
+    }
+
+    // Each is withdrawn before its file system lets go of it, since opening its mount point after
+    // that would have it mounted again.
+    auto status = SystemCallError::kSuccess;
+    for (const auto &point : leaving) {
+      co_await withdrawSnapshots(point.source, nullptr);
+      auto taken = volumes_->take(point.source);
+      if (!taken) {
+        continue;
+      }
+      if (taken->boot) {
+        refreshViews();
+      }
+      auto request = formats_[point.format]->client->ejectRequest();
+      request.setSource(point.source.c_str());
+      auto answer = co_await request.send();
+      if (answer.ok()) {
+        desktop::base::logInfo("/%s/%s was ejected.", kVolumesMount, point.name.c_str());
+        continue;
+      }
+
+      // Mounted still, unless its disk went meanwhile.
+      desktop::base::logError("/%s/%s could not be ejected: %ld.", kVolumesMount,
+                              point.name.c_str(), static_cast<long>(answer.status()));
+      status = SystemCallError::kUnexpected;
+      Recognised there;
+      if (co_await describe(point.source, there)) {
+        auto boot = taken->boot;
+        taken->name = nameVolume(taken->label, mediumName(taken->medium));
+        volumes_->add(std::move(*taken));
+        if (boot) {
+          refreshViews();
+        }
+      }
+    }
+
+    // A system volume on the disk is mounted nowhere, but its file system still reads it.
+    for (;;) {
+      auto spare = std::find_if(spares_.begin(), spares_.end(), [&](const auto &point) {
+        return !disk.empty() && (point.disk == disk);
+      });
+      if (spare == spares_.end()) {
+        break;
+      }
+      auto gone = *spare;
+      spares_.erase(spare);
+      (void)co_await letGo(gone.source, gone.format);
+    }
+
+    if (choosingUser_) {
+      userChanged();
+    }
+    co_return status;
+  }
+
 private:
   // Withdraws the snapshots of `source` mounted as volumes, or only the one called `name`, as a
   // removed volume's mount is withdrawn, and has their service let go of each. All are withdrawn
@@ -2439,6 +2591,7 @@ private:
     point.locked = found.locked;
     point.boot = found.boot;
     point.userVolume = found.marked;
+    point.disk = found.disk;
     point.medium = found.medium;
     point.model = found.model;
     point.size = found.size;
@@ -2688,6 +2841,9 @@ private:
 
   // Held while a format's service is being opened; see reach().
   base::AsyncMutex connecting_;
+
+  // Held while a disk is ejected, so that a second call finds what the first left.
+  base::AsyncMutex ejecting_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
   std::unique_ptr<Mounts> root_;
@@ -3500,7 +3656,8 @@ base::rpc::Handled ViewDirectory::walk(WalkContext context) {
 Namespace::Namespace(base::Executor &executor, base::Channel registry)
     : executor_(executor),
       registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
-      registry_(registryTransport_), connecting_(executor), linkingUser_(executor) {
+      registry_(registryTransport_), connecting_(executor), ejecting_(executor),
+      linkingUser_(executor) {
   registryTransport_.start();
 }
 
@@ -3610,6 +3767,11 @@ public:
       return deny(std::move(context));
     }
     return tree_.setLabel(std::move(context));
+  }
+
+  // Of any disk, a boot partition on it included, which ejecting changes nothing of.
+  base::rpc::Handled eject(EjectContext context) override {
+    return whole_ ? tree_.eject(std::move(context)) : deny(std::move(context));
   }
 
   base::rpc::Handled spareSystems(SpareSystemsContext context) override {
@@ -3956,6 +4118,9 @@ public:
   }
   base::rpc::Handled setLabel(SetLabelContext context) override {
     return tree_.setLabel(std::move(context));
+  }
+  base::rpc::Handled eject(EjectContext context) override {
+    return tree_.eject(std::move(context));
   }
   base::rpc::Handled spareSystems(SpareSystemsContext context) override {
     return tree_.spareSystems(std::move(context));

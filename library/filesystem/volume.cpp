@@ -37,6 +37,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string.h>
 #include <text/utf8.h>
 #include <unordered_map>
@@ -298,6 +299,10 @@ struct Volume::State {
     // hand out the removed file.
     bool stale = false;
 
+    // Whether a program has stored into it through a mapping since nothing last had it open or
+    // mapped, which no channel says of its caller. See Volume::writing.
+    bool stored = false;
+
     // Whether the name was removed while the format keeps the storage (Format::orphan), so the file
     // goes on being read and written by whoever has it, as POSIX unlink requires. Released once
     // nothing can reach it; see unreachable.
@@ -504,7 +509,7 @@ struct Volume::State {
   Directory *servedDirectory(uint64_t peer, bool &restricted);
 
   // The held directory with an inode, if any.
-  Directory *heldDirectory(Inode inode);
+  Directory *heldDirectory(Inode inode) const;
 
   // Whether `directory` is `ancestor` or below it, following parents through held directories.
   // True too if the chain is broken, which would make the answer unknown.
@@ -589,6 +594,15 @@ struct Volume::State {
   // channel whose caller closed it counts as gone even before its server notices, since a program
   // closes a file and then removes it, and the two channels are read independently.
   bool unreachable(size_t index) const;
+
+  // The second half of that: whether no handle or mapping holds the file's pages.
+  bool unmapped(size_t index) const;
+
+  // Whether a File channel's caller still has its end.
+  static bool attended(const Served<FileService, rpc::File::Server> &served);
+
+  // The path from the root of what `parent` holds under `name`.
+  std::string pathOf(Inode parent, std::string name) const;
 
   // Releases an orphan if nothing can reach it any more, and otherwise waits until nothing can.
   // Called whenever that may have changed: when the file becomes an orphan, when one of its
@@ -1757,6 +1771,9 @@ public:
 
   size_t index() const { return index_; }
 
+  // Whether its caller has changed the file.
+  bool changed() const { return changed_; }
+
   base::rpc::Handled info(InfoContext context) override {
     if (!available(context)) {
       co_return;
@@ -1873,6 +1890,8 @@ public:
       co_return;
     }
 
+    changed_ = true;
+
     // A length set outright is shown whole, whatever writes were storing into the old one.
     file.shown.clear();
     if (auto status = co_await volume_.resize(index_, context.params().getSize());
@@ -1899,6 +1918,8 @@ public:
       context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
+
+    changed_ = true;
 
     auto append = context.params().getAppend();
     auto offset = append ? 0 : context.params().getOffset();
@@ -2079,6 +2100,7 @@ public:
       co_return;
     }
 
+    changed_ = true;
     if (auto status = co_await volume_.exchange(index_, other->index());
         status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -2122,6 +2144,7 @@ public:
       co_return;
     }
 
+    changed_ = true;
     if (auto status = co_await volume_.clone(from->index(), index_);
         status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -2183,6 +2206,7 @@ public:
       co_return;
     }
 
+    changed_ = true;
     uint64_t copied = 0;
     if (auto status = co_await volume_.copyRange(*holder, from->index(), fromOffset, index_, offset,
                                                  length, copied);
@@ -2218,6 +2242,7 @@ public:
       co_return;
     }
 
+    changed_ = true;
     if (auto status = co_await volume_.punch(index_, offset, length);
         status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -2275,6 +2300,9 @@ private:
 
   // Whether the caller's channel closed, after which a range allocate holds is confirmed at once.
   bool ended_ = false;
+
+  // Whether the caller has changed the file, or tried to.
+  bool changed_ = false;
 };
 
 // Takes the whole entry, since everything a file knows about itself comes from it.
@@ -2572,20 +2600,27 @@ void Volume::State::fileChannelEnded(size_t index) {
   reapOrphan(index);
 }
 
+bool Volume::State::attended(const Served<FileService, rpc::File::Server> &served) {
+  if (served.server->finished()) {
+    return false;
+  }
+  uint32_t signals = 0;
+  return (base::objectSignals(served.server->transport().channel(), &signals) !=
+          SystemCallError::kSuccess) ||
+         !(signals & kSignalPeerClosed);
+}
+
 bool Volume::State::unreachable(size_t index) const {
   for (const auto &served : fileChannels) {
-    if ((served.service->index() != index) || served.server->finished()) {
-      continue;
-    }
-
-    uint32_t signals = 0;
-    if ((base::objectSignals(served.server->transport().channel(), &signals) !=
-         SystemCallError::kSuccess) ||
-        !(signals & kSignalPeerClosed)) {
+    if ((served.service->index() == index) && attended(served)) {
       return false;
     }
   }
 
+  return unmapped(index);
+}
+
+bool Volume::State::unmapped(size_t index) const {
   uint32_t signals = 0;
   return (base::objectSignals(files[index]->pages.handle(), &signals) ==
           SystemCallError::kSuccess) &&
@@ -2982,7 +3017,7 @@ Volume::State::Directory *Volume::State::servedDirectory(uint64_t peer, bool &re
   return nullptr;
 }
 
-Volume::State::Directory *Volume::State::heldDirectory(Inode inode) {
+Volume::State::Directory *Volume::State::heldDirectory(Inode inode) const {
   for (auto &held : directories) {
     if (!held->stale && (held->inode == inode)) {
       return held.get();
@@ -3019,7 +3054,11 @@ ChannelHandle Volume::State::serveFile(size_t index, bool restricted, bool reada
     std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
     fileChannelsKept = fileChannels.size();
   }
-  ++files[index]->channels;
+  auto &file = *files[index];
+  if (file.stored && !file.channels && unmapped(index)) {
+    file.stored = false;
+  }
+  ++file.channels;
 
   auto service = std::make_unique<FileService>(*this, index, restricted, readable);
   auto pair = base::Channel::create();
@@ -3769,6 +3808,7 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
     length = granted;
   }
 
+  file.stored = true;
   allowWrites(file, offset, length);
 
   // A fault is a store, dated even when the run was allocated already and the format had nothing to
@@ -5037,6 +5077,81 @@ base::Async<SystemCallError> Volume::openSnapshot(const std::string &name,
     co_return SystemCallError::kAccessDenied;
   }
   co_return co_await state_->format->openSnapshot(*state_->reader, name, into);
+}
+
+std::string Volume::State::pathOf(Inode parent, std::string name) const {
+  auto path = std::move(name);
+
+  // Bounded as in within().
+  for (size_t steps = 0; (parent != format->root()) && (steps <= directories.size()); ++steps) {
+    const auto *at = heldDirectory(parent);
+    const auto *above = at ? heldDirectory(at->parent) : nullptr;
+    if (!above) {
+      break;
+    }
+    auto entry = std::find_if(above->entries.begin(), above->entries.end(), [&](const auto &held) {
+      return (held.kind == Kind::kDirectory) && (held.inode == parent);
+    });
+    if (entry == above->entries.end()) {
+      break;
+    }
+    path = entry->name + "/" + path;
+    parent = above->inode;
+  }
+  return path;
+}
+
+std::vector<std::string> Volume::writing() const {
+  std::set<size_t> changing;
+  for (const auto &served : state_->fileChannels) {
+    if (served.service->changed() && State::attended(served)) {
+      changing.insert(served.service->index());
+    }
+  }
+  for (const auto &file : state_->files) {
+    if (file->stored && !file->released && !state_->unmapped(file->index)) {
+      changing.insert(file->index);
+    }
+  }
+
+  std::set<std::string> paths;
+  for (auto index : changing) {
+    const auto &file = *state_->files[index];
+    paths.insert(file.stale ? std::string() : state_->pathOf(file.parent, file.name));
+  }
+  for (const auto &directory : state_->directories) {
+    for (const auto &[name, turn] : directory->turns) {
+      paths.insert(directory->stale ? std::string() : state_->pathOf(directory->inode, name));
+    }
+  }
+  return {paths.begin(), paths.end()};
+}
+
+base::Async<bool> Volume::eject() {
+  if (state_->active && !state_->readOnly && !state_->format->locked()) {
+    // Refuses every change asked for from here on. Those already let in to a name are waited for,
+    // and to a file they hold its lock, which writing it back waits for.
+    state_->readOnly = true;
+    auto epoch = state_->epoch;
+    for (size_t index = 0; index < state_->directories.size(); ++index) {
+      auto &directory = *state_->directories[index];
+      while (!directory.turns.empty()) {
+        auto name = directory.turns.begin()->first;
+        (void)co_await state_->claim(directory, name);
+      }
+    }
+
+    if (!co_await state_->flushEverything()) {
+      // Writable again, unless it was withdrawn or became a replica meanwhile.
+      state_->readOnly = !state_->active || (state_->epoch != epoch);
+      co_return false;
+    }
+    if (state_->active) {
+      (void)co_await state_->format->settleDiscards(*state_->reader);
+    }
+  }
+  detach();
+  co_return true;
 }
 
 void Volume::detach() {

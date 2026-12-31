@@ -249,6 +249,19 @@ interface FileSystem {
   # for one, and kNoCall for a format whose labels cannot change or a volume it would not write,
   # which a locked volume is until it is unlocked.
   setLabel @21 (source :Text, label :Text) -> (label :Text);
+
+  # What programs are writing on the volume now, as paths from its root without a leading slash: each
+  # file a channel still open has changed, or a program has stored into through a mapping it still has, and
+  # each name being made, moved or removed. A file with no name, such as a draft, is an empty text.
+  # What Vfs.eject asks before it ejects. kNotFound for a source this has not mounted, and kNoCall for a
+  # service with no volumes to eject.
+  writing @22 (source :Text) -> (paths :List(Text));
+
+  # Writes the volume back and lets go of it, with no change let in between: what is open on it
+  # answers kCanceled from then on, as after unmount, and everything written before is on the
+  # device. kUnexpected if something could not be written, which leaves the volume mounted and
+  # writable as before. kNotFound and kNoCall as for writing.
+  eject @23 (source :Text) -> ();
 }
 
 # One snapshot of a volume, as FileSystem.snapshots lists it.

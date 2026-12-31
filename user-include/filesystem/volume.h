@@ -135,6 +135,13 @@ public:
   // reported rather than retried, since the caller is deciding whether it is safe to stop.
   base::Async<bool> flush();
 
+  // The paths, from the root, of what is being written on the volume now; see FileSystem.writing.
+  std::vector<std::string> writing() const;
+
+  // Writes the volume back, letting nothing change it meanwhile, and then detaches it. False if
+  // something could not be written, which leaves it as it was.
+  base::Async<bool> eject();
+
   // Immediately takes a removable volume offline. Dirty cache is discarded, mapped pages are
   // revoked and existing directory and file channels remain only to answer kCanceled.
   void detach();

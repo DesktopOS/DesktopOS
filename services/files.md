@@ -1827,7 +1827,8 @@ connection the way an edge-triggered event loop does.
 ## Removal and limitations
 
 What removing a disk does to its mounts is in
-[storage.md](storage.md#block-cache-and-removable-media).
+[storage.md](storage.md#block-cache-and-removable-media), and what ejecting one does is
+[beside it](storage.md#ejecting-a-disk).
 
 Hard links and atime are unsupported. Removing a directory something has open is not
 deferred as a file's removal is: its cached copy goes stale, and a watch on it fails

@@ -36710,6 +36710,123 @@ static bool waitForUsbRemoval() {
   return false;
 }
 
+constexpr std::string_view kEjectedText = "Written before the disk was ejected\n";
+
+// Ejects the stick mounted at `mount` (services/storage.md#ejecting-a-disk): refused while a
+// program is writing to it, through a descriptor or a mapping, and not for one that reads. What was
+// written is checked once the stick is back; see checkEjected.
+static desktop::base::Async<bool> ejectUsb(desktop::rpc::Vfs::Client &vfs, std::string mount) {
+  using desktop::SystemCallError;
+  std::vector<std::string> writing;
+  auto eject = [&](std::string target) -> desktop::base::Async<SystemCallError> {
+    auto request = vfs.ejectRequest();
+    request.setTarget(target.c_str());
+    auto answer = co_await request.send();
+    writing.clear();
+    if (answer.ok()) {
+      for (auto path : answer.results().getWriting()) {
+        writing.emplace_back(path.cStr());
+      }
+    }
+    co_return answer.ok() ? SystemCallError::kSuccess : answer.status();
+  };
+  auto failed = [](const char *what) {
+    desktop::base::logError("Ejecting the USB stick: %s.", what);
+    return false;
+  };
+
+  auto mounts = co_await vfs.mountsRequest().send();
+  if (!mounts.ok()) {
+    co_return failed("the mounts could not be listed");
+  }
+  for (auto entry : mounts.results().getMounts()) {
+    std::string_view target = entry.getTarget().cStr();
+    if (((target == mount) && !entry.getEjectable()) ||
+        (((target == "/User") || (target == "/Desktop")) && entry.getEjectable())) {
+      co_return failed("the wrong disks can be ejected");
+    }
+  }
+  if ((co_await eject("/User") != SystemCallError::kBusy) ||
+      (co_await eject("/Desktop") != SystemCallError::kBusy) ||
+      (co_await eject("/tmp") != SystemCallError::kNotFound)) {
+    co_return failed("what is not to be ejected was not refused");
+  }
+
+  auto reader = open((mount + "/UsbFixture.txt").c_str(), O_RDONLY);
+  auto written = mount + "/Ejected.txt";
+  auto writer = open(written.c_str(), O_CREAT | O_TRUNC | O_WRONLY, 0666);
+  if ((reader < 0) || (writer < 0) ||
+      (write(writer, kEjectedText.data(), kEjectedText.size()) !=
+       static_cast<ssize_t>(kEjectedText.size()))) {
+    co_return failed("a file could not be written");
+  }
+  if ((co_await eject(mount) != SystemCallError::kSuccess) ||
+      (writing != std::vector<std::string>{written})) {
+    co_return failed("a file being written was not named");
+  }
+  close(writer);
+
+  auto mapped = mount + "/Mapped.bin";
+  writer = open(mapped.c_str(), O_CREAT | O_TRUNC | O_RDWR, 0666);
+  auto sized = (writer >= 0) && !ftruncate(writer, 4096);
+  auto *pages =
+      sized
+          ? static_cast<char *>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, writer, 0))
+          : static_cast<char *>(MAP_FAILED);
+  if (writer >= 0) {
+    close(writer);
+  }
+  if (pages == MAP_FAILED) {
+    co_return failed("a file could not be mapped");
+  }
+  pages[0] = 'M';
+  auto status = co_await eject(mount);
+  auto named = writing == std::vector<std::string>{mapped};
+  munmap(pages, 4096);
+  if ((status != SystemCallError::kSuccess) || !named) {
+    co_return failed("a file being written through a mapping was not named");
+  }
+
+  if ((co_await eject(mount) != SystemCallError::kSuccess) || !writing.empty()) {
+    for (const auto &path : writing) {
+      desktop::base::logError("%s is still being written.", path.c_str());
+    }
+    co_return failed("it was not ejected");
+  }
+  struct stat gone = {};
+  char byte = 0;
+  auto stopped = (read(reader, &byte, 1) < 0);
+  close(reader);
+  if (!usbMount().empty() || (stat(written.c_str(), &gone) == 0) || !stopped) {
+    co_return failed("it is still there");
+  }
+  if (co_await eject(mount) != SystemCallError::kNotFound) {
+    co_return failed("it was ejected twice");
+  }
+  co_return true;
+}
+
+// Whether what ejectUsb wrote is on the stick mounted at `mount`, which it removes.
+static bool checkEjected(const std::string &mount) {
+  auto written = mount + "/Ejected.txt";
+  auto mapped = mount + "/Mapped.bin";
+  std::string text(kEjectedText.size() + 1, '\0');
+  char first = 0;
+  auto file = open(written.c_str(), O_RDONLY);
+  auto length = (file < 0) ? -1 : read(file, text.data(), text.size());
+  auto pages = open(mapped.c_str(), O_RDONLY);
+  auto stored = (pages >= 0) && (read(pages, &first, 1) == 1) && (first == 'M');
+  close(file);
+  close(pages);
+  text.resize(static_cast<size_t>(std::max<ssize_t>(length, 0)));
+  auto removed = !unlink(written.c_str()) && !unlink(mapped.c_str());
+  if ((text != kEjectedText) || !stored || !removed) {
+    desktop::base::logError("What was written before the USB stick was ejected is not on it.");
+    return false;
+  }
+  return true;
+}
+
 static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
                                             desktop::rpc::DeviceRegistry::Client &devices,
                                             desktop::rpc::VolumeRegistry::Client &volumes,
@@ -36852,6 +36969,11 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
+  auto ejected = co_await ejectUsb(vfs, secondMount);
+  if (!ejected) {
+    ++failures;
+  }
+
   desktop::base::logInfo("USB-HOTPLUG remove-nested");
   auto secondDeviceRemovedRequest = devices.watchRequest();
   secondDeviceRemovedRequest.setClass("block");
@@ -36884,7 +37006,7 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   uint64_t thirdMountInode = 0;
   if (!reinsertedDevice.ok() || !reinsertedVolume.ok() ||
       !waitForUsbMount(thirdMount, thirdIdentity, thirdMountInode) ||
-      !checkUsbFiles(thirdMount, false)) {
+      !checkUsbFiles(thirdMount, false) || (ejected && !checkEjected(thirdMount))) {
     ++failures;
   } else {
     auto finalDevices = copyNames(reinsertedDevice.results().getDevices());
