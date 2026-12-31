@@ -79,8 +79,16 @@ std::optional<Mode> modeFor(unsigned number) {
   case 1047:
   case 1049:
     return Mode::kAlternateScreen;
+  case 1000:
+    return Mode::kMousePresses;
+  case 1002:
+    return Mode::kMouseDrags;
+  case 1003:
+    return Mode::kMouseMotion;
   case 1004:
     return Mode::kFocusEvents;
+  case 1006:
+    return Mode::kMouseDecimal;
   case 2004:
     return Mode::kBracketedPaste;
   case 2026:
@@ -231,10 +239,23 @@ void Escape::dispatchMarked(char final) {
       }
     } else if (final == 'n' && parameter(0, 0) == 996) {
       surface_.answerScheme();
+    } else if (final == 'u') {
+      surface_.answer("\33[?" + std::to_string(surface_.keyboard()) + "u");
     }
   } else if (marker_ == '?' && intermediate_ == '$') {
     if (final == 'p') {
       answerMode(parameter(0, 0));
+    }
+  } else if (final == 'u' && !intermediate_) {
+    // kitty's keyboard protocol: to begin with some flags, go back to those before, or change them.
+    auto flags = parameter(0, 0) & kKeyboardFlags;
+    if (marker_ == '>') {
+      surface_.pushKeyboard(flags);
+    } else if (marker_ == '<') {
+      surface_.popKeyboard(parameter(0, 1));
+    } else if (auto how = parameter(1, 1); marker_ == '=' && how <= 3) {
+      auto now = surface_.keyboard();
+      surface_.setKeyboard(how == 1 ? flags : how == 2 ? now | flags : now & ~flags);
     }
   } else if (!marker_ && intermediate_ == ' ' && final == 'q') {
     // DECSCUSR, in pairs whose first blinks, which nothing here does. Zero is the default.
@@ -336,9 +357,10 @@ void Escape::dispatch(char final) {
     }
     return;
   case 'c':
-    // DA1, what kind of terminal this is: a VT220, with color (22).
+    // DA1, what kind of terminal this is: a VT220, with color (22) and a clipboard programs can
+    // write (52).
     if (!parameter(0, 0)) {
-      surface_.answer("\33[?62;22c");
+      surface_.answer("\33[?62;22;52c");
     }
     return;
   case 'd':
@@ -537,6 +559,22 @@ void Escape::dispatchString(std::string_view terminator) {
     // What the default colors are, which a program goes by to choose ones that can be read.
     auto color = string_ == "10;?" ? surface_.defaultForeground() : surface_.defaultBackground();
     surface_.answer("\33]" + string_.substr(0, 3) + nameOf(color) + std::string(terminator));
+  } else if (string_.starts_with("52;")) {
+    // `52;selections;base64`, which is for the clipboard when it names that, the selection, for
+    // which this system has nothing else, or neither. A question about what is there is not
+    // answered.
+    auto rest = std::string_view(string_).substr(3);
+    auto semicolon = rest.find(';');
+    if (semicolon == std::string_view::npos) {
+      return;
+    }
+    auto selections = rest.substr(0, semicolon);
+    if (!selections.empty() && selections.find_first_of("cs") == std::string_view::npos) {
+      return;
+    }
+    if (auto text = reports::fromBase64(rest.substr(semicolon + 1)); text && !text->empty()) {
+      surface_.setClipboard(*text);
+    }
   } else if (string_.starts_with("7501;")) {
     auto report = std::string_view(string_).substr(5);
     if (report == "?") {
@@ -662,6 +700,9 @@ void Escape::write(char byte) {
       state_ = State::kString;
       kind_ = byte == ']' ? String::kSystem : byte == '_' ? String::kApplication : String::kOther;
       string_.clear();
+      if (string_.capacity() > 2 * kMaximumString) {
+        string_.shrink_to_fit();
+      }
       return;
     }
 
@@ -708,7 +749,10 @@ void Escape::write(char byte) {
       // Reject a string that is too long or holds a control byte, an embedded NUL among them. Keep
       // consuming it, as an unsupported one is, so it cannot spill into terminal cells.
       auto value = static_cast<unsigned char>(byte);
-      if (value < 0x20 || value == 0x7f || string_.size() == kMaximumString) {
+      auto full = string_.size() >= kMaximumString &&
+                  (string_.size() == kMaximumCopied || kind_ != String::kSystem ||
+                   !string_.starts_with("52;"));
+      if (value < 0x20 || value == 0x7f || full) {
         kind_ = String::kOther;
         string_.clear();
       } else {

@@ -345,7 +345,8 @@ carries the modifiers as xterm's does, `ESC [ 1 ; m` and the key's letter, where
 than Shift (1), Alt (2) and Control (4) added together: Alt-Left is `ESC [ 1 ; 3 D`. Pressed alone,
 those six keys send `ESC [` and their letter, or `ESC O` and it while a program has asked for
 [application cursor keys](#modes). The keypad's Enter is Enter. The keyboard schema
-carries named keys rather than device scan codes.
+carries named keys rather than device scan codes. A program that asks for
+[more of the keys](#the-keyboard-protocol) has them sent in another form.
 
 The line discipline then works on those bytes, from the Terminal or any other master. Canonical
 mode edits a line: DEL removes a whole UTF-8 character, Ctrl-U (`0x15`) removes the whole line,
@@ -448,11 +449,13 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC [ n b` | Repeat the character before n times |
 | `ESC [ m` | Set graphic attributes |
 | `ESC [ ? n h`, `l`, and `ESC [ 4 h`, `l` | Set or reset a [mode](#modes) |
+| `ESC [ > n u`, `< n u`, `= n ; m u`, `? u` | Ask for more of the [keys](#the-keyboard-protocol) |
 | `ESC [ n SP q` | Draw the cursor as a block (`0` to `2`), a line under its cell (`3`, `4`) or a bar at its left (`5`, `6`). It never blinks |
 | `ESC ( 0`, `ESC ( B` | Draw `_` to `~` as DEC's line drawing characters, or as themselves |
 | `ESC c` | Reset: the screen blank, its modes, margins, colors and character set as they began |
 | `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
 | `ESC ] 10 ; ? ST`, `ESC ] 11 ; ? ST` | Answer with a default [color](#questions) |
+| `ESC ] 52 ; c ; base64 ST` | Put text on the [clipboard](#copy-and-paste) |
 | `ESC ] 7501 ; key=value:… ST`, `ESC ] 9 ; 4 ; state ; percent ST` | Say what the program is [doing](#status) |
 | `ESC _ describe ; writer ; more ; base64 ST`, and `last` in place of `more` for the last | Give a piece of a [table](#tables) |
 
@@ -493,11 +496,12 @@ control bytes are ignored. OSC 7 names the program's working directory, which
 [plumbing](#opening-files) takes relative paths from; one that is not a `file://`
 URL decoding to an absolute path without NULs is ignored. OSC 133 marks a shell's commands, OSC 8
 makes links, and OSC 7501 and 9;4 say what a program is doing; see
-[Shell integration](#shell-integration), [Links](#links) and [Status](#status). An APC string that
+[Shell integration](#shell-integration), [Links](#links) and [Status](#status). OSC 52 writes the
+[clipboard](#copy-and-paste). An APC string that
 begins with `describe;` is a piece of a [table](#tables). Other control strings, such as iTerm2's OSC
 1337, are consumed and ignored.
 CAN or SUB cancels a string; an escape followed by anything other than ST starts
-that sequence instead. A string longer than 4096 bytes, including the OSC selector
+that sequence instead. A string longer than 4,096 bytes, or 8 MB for OSC 52, including the OSC selector
 and semicolon, is consumed through its end and ignored, so none of an image or a copied
 text a program sends this way is drawn. Where a terminator is lost, what follows is hidden
 until the next escape sequence, BEL, CAN or SUB.
@@ -509,7 +513,8 @@ reads the terminal next.
 
 | Question | Answer |
 |---|---|
-| `ESC [ c`, the kind of terminal | `ESC [ ? 62 ; 22 c`, a VT220 with color |
+| `ESC [ c`, the kind of terminal | `ESC [ ? 62 ; 22 ; 52 c`, a VT220 with color and a clipboard to write |
+| `ESC [ ? u`, which [keyboard flags](#the-keyboard-protocol) are set | `ESC [ ? n u` |
 | `ESC [ 5 n`, whether it is well | `ESC [ 0 n` |
 | `ESC [ 6 n`, where the cursor is | `ESC [ row ; column R` |
 | `ESC [ ? n $ p`, whether [mode](#modes) n is set | `ESC [ ? n ; 1 $ y` for set, `2` for reset and `0` for a mode there is not |
@@ -531,7 +536,7 @@ an alternate screen, remove the margins.
 
 ### Modes
 
-Others are consumed and ignored, mouse reporting among them.
+Others are consumed and ignored.
 
 | Mode | Effect when set |
 |---|---|
@@ -540,12 +545,54 @@ Others are consumed and ignored, mouse reporting among them.
 | `?7` | A character past the last column starts the next line, as it does to begin with; otherwise it replaces the last |
 | `?25` | The cursor is shown, as it is to begin with |
 | `?47`, `?1047`, `?1049` | The program draws on an [alternate screen](#the-alternate-screen); `?1049` also saves the cursor before and restores it after, and `?1048` does only that |
+| `?1000`, `?1002`, `?1003`, `?1006` | The program is told of [the mouse](#mouse-reporting) |
 | `?1004` | The program is told when the window gains the keyboard, `ESC [ I`, and loses it, `ESC [ O` |
 | `?2004` | Mark pastes; see [Copy and paste](#copy-and-paste) |
 | `?2026` | What the program writes is not shown until the mode is reset, or for one second, so a screen drawn in several writes is seen whole |
 | `?2031` | The program is told of a change of scheme as if it had asked `ESC [ ? 996 n` |
 
-A program that ends without resetting its modes leaves them set; `reset` sets them as they began.
+A program that ends without resetting its modes leaves them set; `reset` sets them as they began. The
+mouse, `?1004`, `?2026` and the [keyboard flags](#the-keyboard-protocol) are reset as well when the
+shell [marks](#shell-integration) a command as finished, so an `ssh` that was cut off does not leave
+the pointer typing at the prompt.
+
+### Mouse reporting
+
+A program that sets `?1000` is told of presses, releases and the wheel, with `?1002` of motion while a
+button is held too, and with `?1003` of all motion. With `?1006` it is told in the form
+`ESC [ < b ; column ; row M`, ending in `m` for a release, and otherwise in xterm's first form,
+`ESC [ M` and three characters, which has no columns or rows past 223. `b` is 0 for the left button, 1
+for the middle, 2 for the right, 128 and 129 for back and forward, and 64 to 67 for the wheel up, down,
+left and right, a report for each notch; 32 more is motion, 8 is Alt and 16 is Control. Motion is told
+once for each cell.
+
+These stay the Terminal's:
+
+- The pointer with Shift held, which selects and scrolls as it does without the mode. Control+Shift+click
+  opens a [link](#links).
+- The scrollbar, and all of the text while the view is of older output.
+
+Nothing is reported while the line discipline [edits lines](#modes-and-reads).
+
+### The keyboard protocol
+
+[kitty's keyboard protocol](https://sw.kovidgoyal.net/kitty/keyboard-protocol/) lets a program tell
+apart keys that otherwise send the same bytes, such as Tab and Control+I, Enter and Shift+Enter, or
+Escape and the start of a sequence. `ESC [ > n u` pushes a set of flags, `ESC [ < n u` pops n, and
+`ESC [ = n ; m u` changes those in force, replacing (`m` of 1), adding (2) or removing (3) them. The
+alternate screen has flags of its own.
+
+| Flag | Effect |
+|---|---|
+| 1 | Escape, and any key with Control or Alt, are sent as `ESC [ number ; modifiers u`, as are Enter, Tab and Backspace with a modifier |
+| 2 | Repeats and releases of keys sent as sequences are told from presses |
+| 4 | The character a key types with Shift goes with the one it types without |
+| 8 | Every key is sent as a sequence, those that type text and modifiers among them |
+| 16 | With 8, the text a key types goes with it |
+
+Caps Lock is not among the modifiers, since the [compositor](windows.md#keyboard-text) keeps it, and
+neither is Super. The Terminal's own [keys](#menu), and Shift with Page Up, Page Down, Home and End, never
+reach the program.
 
 ### The alternate screen
 
@@ -555,7 +602,7 @@ fitted to the window if that changed size meanwhile, as any [resize](#reflow) fi
 
 An alternate screen has no scrollback: what scrolls off it is gone, and the scrollbar and the view
 keys have nothing to move through. The wheel instead sends Up or Down, as many as the rows it would
-have scrolled, if the program reads its keys raw. Finding and selecting text work within it, and
+have scrolled, if the program reads its keys raw and has not asked for [the mouse](#mouse-reporting). Finding and selecting text work within it, and
 end when the screen changes.
 
 ### What is advertised
@@ -589,7 +636,8 @@ shared [native UI geometry and painting](../library/ui/README.md) and appearance
 colors; terminal cells retain their own colors.
 
 The mouse wheel scrolls `wheelRows` rows per detent, accumulating fractional rows from
-smooth scrolling; on an [alternate screen](#the-alternate-screen) it moves within the program. Shift+Page Up and Shift+Page Down move by a screenful with one
+smooth scrolling; on an [alternate screen](#the-alternate-screen), and for a program that asked for
+[the mouse](#mouse-reporting), it moves within the program. Shift+Page Up and Shift+Page Down move by a screenful with one
 row of overlap; Shift+Home selects the oldest retained row and Shift+End returns
 to the live screen. These shortcuts are consumed locally in both canonical and raw
 modes. Unmodified navigation keys retain their input behavior.
@@ -680,8 +728,15 @@ raw-mode pastes between `ESC [ 200 ~` and `ESC [ 201 ~`, so it can tell a paste 
 then runs pasted lines only on Enter. `ESC [ ? 2004 l` stops the marking. Canonical-mode pastes
 are not marked.
 
-The pointer always selects, since there is no mouse reporting. There is no context menu,
-middle-click paste or separate primary selection.
+In a program that asked for [the mouse](#mouse-reporting), hold Shift to select.
+
+A program puts text on the clipboard with OSC 52, `ESC ] 52 ; c ; base64 ST`, as an editor at the other
+end of `ssh` does. It is done without asking, and only while the window has the keyboard: what a program
+in another window writes is dropped. The text is up to 6 MB. `s` and nothing at all also name the
+clipboard, and `p`, the separate selection X has, is ignored. What is on the clipboard is never told to
+a program that asks.
+
+There is no context menu, middle-click paste or separate primary selection.
 
 ## Inserted text
 

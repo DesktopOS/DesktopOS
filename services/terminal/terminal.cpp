@@ -184,6 +184,15 @@ public:
         }
         continue;
       }
+      // A program that asked for the mouse has it, but for what is the Terminal's own.
+      if (std::string report;
+          !ended_ && !terminal_.mode().canonical &&
+          screen_.reportPointer(event, {keys_.shifted(), keys_.alt(), keys_.control()}, report)) {
+        (void)send(report);
+        if (event.kind != desktop::window::Input::kMotion) {
+          continue;
+        }
+      }
       // Control+click follows a link instead of selecting it.
       if (event.kind == desktop::window::Input::kButton && event.button == 1 &&
           event.buttonAction == 1 && keys_.control()) {
@@ -211,6 +220,7 @@ public:
         continue;
       }
       keys_.setApplicationCursor(screen_.mode(Mode::kApplicationCursor));
+      keys_.setKeyboard(screen_.keyboard());
       if (event.kind == desktop::window::Input::kScroll) {
         if (screen_.alternate()) {
           // A program's own screen has no scrollback, so the wheel moves in the program.
@@ -413,6 +423,7 @@ private:
         if (drew) {
           refreshFindBar();
           answer();
+          copyOut();
           tellStatus();
           if (heard_) {
             heard_();
@@ -437,6 +448,29 @@ private:
     }
     (void)terminal_.type(bytes.data(), bytes.size());
     return true;
+  }
+
+  // Puts what a program wrote for the clipboard there, the latest of several, from one coroutine at
+  // a time. Only the window a person is typing in may. See services/terminal.md#copy-and-paste.
+  void copyOut() {
+    auto text = screen_.takeCopied();
+    if (!text || !focused_) {
+      return;
+    }
+    copied_ = std::move(text);
+    if (!copying_ && !stopped_) {
+      copying_ = true;
+      executor_.spawn(copyingOut());
+    }
+  }
+
+  desktop::base::Task copyingOut() {
+    while (copied_ && !stopped_) {
+      auto text = std::move(*copied_);
+      copied_.reset();
+      (void)co_await window_.writeClipboard(text);
+    }
+    copying_ = false;
   }
 
   // What input says of the window's status: a person looking at it ends the news in it.
@@ -1039,6 +1073,10 @@ private:
   bool focused_ = false;
   desktop::window::Status told_;
   bool telling_ = false;
+
+  // What a program wrote for the clipboard and is still to be put there, and whether some is being.
+  std::optional<std::string> copied_;
+  bool copying_ = false;
 
   desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
   std::unique_ptr<desktop::base::Async<bool>> repeat_;

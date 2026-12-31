@@ -169,6 +169,10 @@ public:
   void setUnderlineColor(desktop::terminal::Color color) override;
   void resetUnderlineColor() override { pen_.underlineInk = 0; }
   void setCursorShape(CursorShape shape) override;
+  unsigned keyboard() const override { return keyboard_.empty() ? 0 : keyboard_.back(); }
+  void setKeyboard(unsigned flags) override;
+  void pushKeyboard(unsigned flags) override;
+  void popKeyboard(unsigned count) override;
   void setMode(Mode mode, bool enabled) override;
   bool mode(Mode mode) const override {
     return mode == Mode::kAlternateScreen ? alternate() : (modes_ & bitOf(mode)) != 0;
@@ -201,6 +205,7 @@ public:
     reports_.progress(state, percent);
   }
   void describe(std::string_view piece) override;
+  void setClipboard(std::string_view text) override;
   void answer(std::string_view bytes) override { answer_ += bytes; }
 
   // What the programs in the terminal have said they are doing, and the commands its shell ran.
@@ -208,6 +213,9 @@ public:
 
   // Takes what the programs' questions were answered with, to be typed to them.
   std::string takeAnswer() { return std::exchange(answer_, {}); }
+
+  // Takes the last text a program wrote for the clipboard since this was asked, or none.
+  std::optional<std::string> takeCopied() { return std::exchange(copied_, std::nullopt); }
 
   // Whether tables commands describe are drawn as tables, and the font and colors of the desktop
   // they are drawn in with setColors'. One described while they are not is shown as its text. See
@@ -334,6 +342,17 @@ public:
   bool repeating() const;
   bool repeat();
   void cancelPointer();
+
+  // Whether a pointer event is for the program, which has asked to be told of the pointer, and not
+  // the Terminal's own; `report` is then what the program is told of it, or empty for nothing. A
+  // press with Shift is the Terminal's, as are the scrollbar and a view of older output. See
+  // services/terminal.md#mouse-reporting.
+  struct Modifiers {
+    bool shift = false;
+    bool alt = false;
+    bool control = false;
+  };
+  bool reportPointer(const window::Event &event, Modifiers held, std::string &report);
   void setColors(const ui::Colors &colors);
 
   // The colors cells are drawn in. A different scheme repaints every row, and a program that asked
@@ -713,6 +732,7 @@ private:
   std::string directory_;
   Reports reports_;
   std::string answer_;
+  std::optional<std::string> copied_;
   std::vector<uint32_t> image_;
   sk_sp<SkSurface> surface_;
   uint8_t *pixels_ = nullptr;
@@ -802,6 +822,18 @@ private:
   uint32_t modes_ = kModesAtFirst;
   CursorShape cursorShape_ = CursorShape::kBlock;
 
+  // The KeyboardFlags programs have pushed, the last in force. Past the most kept, the first goes.
+  static constexpr size_t kMaximumKeyboards = 16;
+  std::vector<unsigned> keyboard_;
+
+  // Of the pointer as a program was told of it: the button it was last told is down, as a
+  // pointer.capnp ordinal or zero, the cell it was last told of, and what is left of a wheel notch
+  // each way.
+  uint16_t reportedButton_ = 0;
+  std::pair<uint32_t, uint32_t> reportedCell_;
+  int32_t notchVertical_ = 0, notchHorizontal_ = 0;
+  std::string pointerSequence(unsigned code, bool release) const;
+
   // How long a program can hold what it writes, in microseconds; see heldUntil().
   static constexpr uint64_t kHeldAtMost = 1000000;
   uint64_t heldUntil_ = 0;
@@ -824,6 +856,7 @@ private:
     uint32_t x = 0;
     uint32_t y = 0;
     SavedCursor saved;
+    std::vector<unsigned> keyboard;
   };
   std::optional<Primary> primary_;
   bool drewApart_ = false; // Whether a program ever has.

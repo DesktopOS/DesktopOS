@@ -13872,6 +13872,7 @@ public:
   ViewCommand viewCommand() const { return keys_.viewCommand(); }
   void resetKeys() { keys_.resetKeys(); }
   void setApplicationCursor(bool enabled) { keys_.setApplicationCursor(enabled); }
+  void setKeyboard(unsigned flags) { keys_.setKeyboard(flags); }
 
 private:
   desktop::terminal::Keys keys_;
@@ -14047,6 +14048,97 @@ static int useTerminalInput() {
     ++failures;
   }
 
+  return failures;
+}
+
+// Keys as kitty's keyboard protocol has them, for each thing a program can ask for. See
+// services/terminal.md#the-keyboard-protocol.
+static int useTerminalKeyboard() {
+  using namespace desktop::terminal;
+  int failures = 0;
+  desktop::terminal::Keys keys;
+  constexpr auto kPress = ::KeyAction::PRESS;
+  constexpr auto kRepeat = ::KeyAction::REPEAT;
+  constexpr auto kRelease = ::KeyAction::RELEASE;
+  auto sends = [&](::Key key, ::KeyAction action, std::string_view expected) {
+    auto bytes = keys.accept(key, action, typedBy(key, action));
+    if (bytes != expected) {
+      std::ranges::replace(bytes, '\33', '^');
+      debugf("  key %u action %u sent \"%s\" where \"%.*s\" was expected.\n",
+             static_cast<unsigned>(key), static_cast<unsigned>(action), bytes.c_str(),
+             static_cast<int>(expected.size()), expected.data());
+      ++failures;
+    }
+  };
+  auto held = [&](::Key modifier, ::Key key, std::string_view expected) {
+    (void)keys.accept(modifier, kPress, typedBy(modifier, kPress));
+    sends(key, kPress, expected);
+    (void)keys.accept(key, kRelease, typedBy(key, kRelease));
+    (void)keys.accept(modifier, kRelease, typedBy(modifier, kRelease));
+  };
+
+  // Told apart: what other keys send too. Text, and what types a command, stay as they are.
+  keys.setKeyboard(kDisambiguate);
+  keys.setApplicationCursor(true);
+  sends(::Key::A, kPress, "a");
+  sends(::Key::A, kRelease, "");
+  held(::Key::LEFT_SHIFT, ::Key::A, "A");
+  sends(::Key::ENTER, kPress, "\r");
+  sends(::Key::BACKSPACE, kPress, "\177");
+  sends(::Key::TAB, kPress, "\t");
+  held(::Key::LEFT_SHIFT, ::Key::ENTER, "\33[13;2u");
+  held(::Key::LEFT_SHIFT, ::Key::TAB, "\33[9;2u");
+  held(::Key::LEFT_CONTROL, ::Key::I, "\33[105;5u");
+  held(::Key::LEFT_ALT, ::Key::DIGIT1, "\33[49;3u");
+  sends(::Key::ESCAPE, kPress, "\33[27u");
+  sends(::Key::UP, kPress, "\33[A");
+  held(::Key::LEFT_CONTROL, ::Key::UP, "\33[1;5A");
+  sends(::Key::F3, kPress, "\33[13~");
+  sends(::Key::KP7, kPress, "7");
+  sends(::Key::KP_ENTER, kPress, "\33[57414u");
+  sends(::Key::LEFT_SHIFT, kPress, "");
+  sends(::Key::LEFT_CONTROL, kPress, "");
+  sends(::Key::A, kPress, "\33[97;6u");
+  sends(::Key::A, kRelease, "");
+  sends(::Key::LEFT_CONTROL, kRelease, "");
+  // Still the Terminal's own.
+  sends(::Key::PAGE_UP, kPress, "");
+  if (keys.viewCommand() != desktop::terminal::Keys::ViewCommand::kPageUp) {
+    debugf("  Shift+Page Up did not move the view.\n");
+    ++failures;
+  }
+  sends(::Key::LEFT_SHIFT, kRelease, "");
+
+  // Repeats and releases, of what a sequence was sent for.
+  keys.setKeyboard(kDisambiguate | kKeyEvents);
+  sends(::Key::LEFT, kPress, "\33[D");
+  sends(::Key::LEFT, kRepeat, "\33[1;1:2D");
+  sends(::Key::LEFT, kRelease, "\33[1;1:3D");
+  sends(::Key::LEFT, kRelease, "");
+  sends(::Key::A, kPress, "a");
+  sends(::Key::A, kRepeat, "a");
+  sends(::Key::A, kRelease, "");
+  sends(::Key::ENTER, kPress, "\r");
+  sends(::Key::ENTER, kRelease, "");
+
+  // Every key, with the characters it types.
+  keys.setKeyboard(kKeyboardFlags);
+  sends(::Key::A, kPress, "\33[97;;97u");
+  sends(::Key::A, kRelease, "\33[97;1:3u");
+  sends(::Key::LEFT_SHIFT, kPress, "\33[57441;2u");
+  sends(::Key::DIGIT1, kPress, "\33[49:33;2;33u");
+  sends(::Key::DIGIT1, kRepeat, "\33[49:33;2:2;33u");
+  sends(::Key::LEFT_SHIFT, kRelease, "\33[57441;1:3u");
+  sends(::Key::DIGIT1, kRelease, "\33[49;1:3u");
+  sends(::Key::ENTER, kPress, "\33[13u");
+  sends(::Key::KP7, kPress, "\33[57406;;55u");
+  sends(::Key::RIGHT_ALT, kPress, "\33[57449;3u");
+  sends(::Key::RIGHT_ALT, kRelease, "\33[57449;1:3u");
+
+  keys.setKeyboard(0);
+  sends(::Key::UP, kPress, "\33OA");
+  sends(::Key::ESCAPE, kPress, "\33");
+  sends(::Key::ESCAPE, kRelease, "");
   return failures;
 }
 
@@ -14290,6 +14382,8 @@ static int useTerminalModes() {
     view(::Key::LEFT_SHIFT, ::KeyAction::PRESS, ViewCommand::kNone);
     viewing.resetKeys();
     view(::Key::PAGE_UP, ::KeyAction::PRESS, ViewCommand::kLive);
+    // Let go for what the next test types as well.
+    (void)typedBy(::Key::LEFT_SHIFT, ::KeyAction::RELEASE);
   }
 
   return failures;
@@ -14407,6 +14501,16 @@ public:
   void setCursorShape(desktop::terminal::CursorShape shape) override {
     called("cursor", static_cast<long>(shape));
   }
+  unsigned keyboard() const override { return keyboards.empty() ? 0 : keyboards.back(); }
+  void setKeyboard(unsigned flags) override {
+    popKeyboard(1);
+    pushKeyboard(flags);
+  }
+  void pushKeyboard(unsigned flags) override { keyboards.push_back(flags); }
+  void popKeyboard(unsigned count) override {
+    keyboards.resize(keyboards.size() - std::min<size_t>(count, keyboards.size()));
+  }
+  void setClipboard(std::string_view text) override { copied.emplace_back(text); }
   bool mode(desktop::terminal::Mode mode) const override { return modes.contains(mode); }
   desktop::terminal::Color defaultForeground() const override { return kDefaultForeground; }
   desktop::terminal::Color defaultBackground() const override { return kDefaultBackground; }
@@ -14453,6 +14557,8 @@ public:
 
   std::string calls;
   std::set<desktop::terminal::Mode> modes;
+  std::vector<unsigned> keyboards;
+  std::vector<std::string> copied;
   std::set<desktop::terminal::Style> styles;
 
   std::vector<std::string> titles;
@@ -14593,7 +14699,7 @@ static int useTerminalEscapes() {
 
   // However long a string is, none of it is drawn, and the next escape ends one whose terminator
   // was lost.
-  write("\33[H\33[J\33]52;c;");
+  write("\33[H\33[J\33]1337;File=:");
   write(std::string(100000, 'A').c_str());
   write("\7f\33]0;");
   write(std::string(5000, ':').c_str());
@@ -14918,10 +15024,30 @@ static int useTerminalEscapes() {
   modeWrite("\33[c\33[0c\33[1c\33[?2004$p\33[?2026$p\33[?1004$p\33[?1$p\33[?8888$p\33[?996n");
   modeWrite("\33]10;?\7\33]11;?\33\\\33]11;#ffffff\7\33]12;?\7");
   if (modes.reports !=
-      std::vector<std::string>{"\33[?62;22c", "\33[?62;22c", "\33[?2004;2$y", "\33[?2026;2$y",
+      std::vector<std::string>{"\33[?62;22;52c", "\33[?62;22;52c", "\33[?2004;2$y", "\33[?2026;2$y",
                                "\33[?1004;1$y", "\33[?1;1$y", "\33[?8888;0$y", "scheme",
                                "\33]10;rgb:c8c8/c8c8/c8c8\7", "\33]11;rgb:0000/0000/0000\33\\"}) {
     debugf("  A question about the terminal was not answered as it was asked.\n");
+    ++failures;
+  }
+
+  // The keyboard protocol's flags: pushed, changed in each of three ways, asked for and popped.
+  modes.reports.clear();
+  modeWrite("\33[?u\33[>1u\33[?u\33[=2;2u\33[?u\33[=1;3u\33[?u\33[=8u\33[?u\33[>u\33[?u\33[<u\33[?"
+            "u\33[<9u\33[?u");
+  if (modes.reports != std::vector<std::string>{"\33[?0u", "\33[?1u", "\33[?3u", "\33[?2u",
+                                                "\33[?8u", "\33[?0u", "\33[?8u", "\33[?0u"}) {
+    debugf("  The keyboard protocol's flags were not kept as they were asked for.\n");
+    ++failures;
+  }
+
+  // Text for the clipboard, however long, and nothing for a question, an empty or malformed one, or
+  // the selection X alone has. A longer string of another kind is still dropped.
+  modeWrite(
+      "\33]52;c;aGk=\7\33]52;;eW8\33\\\33]52;c;?\7\33]52;c;\7\33]52;p;aGk=\7\33]52;c;a*\7\33]52\7");
+  modeWrite("\33]52;pc;" + std::string(40000, 'A') + "\7");
+  if (modes.copied != std::vector<std::string>{"hi", "yo", std::string(30000, '\0')}) {
+    debugf("  OSC 52 did not give the text written for the clipboard.\n");
     ++failures;
   }
 
@@ -38911,6 +39037,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useTerminalModes", useTerminalModes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useTerminalKeyboard", useTerminalKeyboard)) {
     return result;
   }
 

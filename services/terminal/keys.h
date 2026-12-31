@@ -9,15 +9,17 @@
 #pragma once
 #include <cstdint>
 #include <keyboard.capnp.h>
+#include <set>
 #include <string>
 #include <string_view>
 
 namespace desktop::terminal {
 
 // Key events turned into the bytes a terminal sends, the same in every mode but that of the cursor
-// keys: what a key types, as the compositor's keymap gives it, and what a terminal sends for the
-// rest -- Control and Alt combinations, Enter, Backspace, navigation and function keys. What
-// happens to the bytes then is the line discipline's (library/base-cpp/discipline.h).
+// keys, until a program asks for more of them (setKeyboard): what a key types, as the compositor's
+// keymap gives it, and what a terminal sends for the rest -- Control and Alt combinations, Enter,
+// Backspace, navigation and function keys. What happens to the bytes then is the line discipline's
+// (library/base-cpp/discipline.h).
 //
 // The keys that move the view through the scrollback are the Terminal's own and send nothing; its
 // commands' keys, such as Control+Shift+N, are taken before keys reach this
@@ -42,6 +44,11 @@ public:
   // Home and End pressed alone then send ESC O and their letter, as terminfo describes an xterm's.
   void setApplicationCursor(bool enabled) { applicationCursor_ = enabled; }
 
+  // The KeyboardFlags (escape.h) the program asked for. With any, keys are sent as kitty's keyboard
+  // protocol has them, releases among them where asked for. See
+  // services/terminal.md#the-keyboard-protocol.
+  void setKeyboard(unsigned flags) { keyboard_ = flags; }
+
   // What an arrow pressed alone `count` times sends, as the wheel does on a screen of a program's
   // own, which has nothing else for it to scroll. See services/terminal.md#the-alternate-screen.
   std::string arrows(bool up, uint32_t count) const;
@@ -60,6 +67,8 @@ public:
   // Whether Control is held, which makes a click on a link open it.
   bool control() const { return leftControl_ || rightControl_; }
 
+  bool alt() const { return leftAlt_ || rightAlt_; }
+
   // What the last event asked of the Terminal rather than the program. Shift+Page Up/Down and
   // Shift+Home/End are consumed; ordinary typing requests the live view. See services/terminal.md.
   ViewCommand viewCommand() const { return viewCommand_; }
@@ -69,7 +78,10 @@ public:
 
 private:
   std::string modified(const char *sequence) const;
-  bool alt() const { return leftAlt_ || rightAlt_; }
+
+  // The bytes for an event under keyboard_. One a sequence was sent for is noted in told_, so that
+  // no key is let go that was not pressed.
+  std::string encoded(::Key key, ::KeyAction action, std::string_view text);
 
   bool leftShift_ = false;
   bool rightShift_ = false;
@@ -78,6 +90,8 @@ private:
   bool leftAlt_ = false;
   bool rightAlt_ = false;
   bool applicationCursor_ = false;
+  unsigned keyboard_ = 0;
+  std::set<::Key> told_;
   ViewCommand viewCommand_ = ViewCommand::kNone;
 };
 

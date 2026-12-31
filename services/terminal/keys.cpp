@@ -7,11 +7,14 @@
  *   Desktop Core Program
  **********************************************************/
 #include "keys.h"
+#include "escape.h"
 
 #include <algorithm>
 #include <cctype>
 #include <string>
 #include <string_view>
+#include <text/utf8.h>
+#include <window/keymap.h>
 
 namespace desktop::terminal {
 namespace {
@@ -107,10 +110,216 @@ std::string Keys::modified(const char *sequence) const {
   return "\33[1;" + std::to_string(1 + modifiers) + plain.back();
 }
 
+namespace {
+// A key as the protocol numbers it, and what ends its sequence: a letter or `~` for those xterm has
+// a sequence for, and `u` for the rest. Zero for a key it has none for.
+struct Numbered {
+  unsigned number = 0;
+  char final = 'u';
+};
+
+// The character a key types, which is its number, or that it types with Shift.
+unsigned characterOf(::Key key, bool shifted) {
+  window::Keymap keymap;
+  auto press = static_cast<uint8_t>(::KeyAction::PRESS);
+  if (shifted) {
+    (void)keymap.key(static_cast<uint16_t>(::Key::LEFT_SHIFT), press);
+  }
+  auto text = keymap.key(static_cast<uint16_t>(key), press);
+  return text.size() == 1 ? static_cast<unsigned char>(text.front()) : 0;
+}
+
+Numbered numberOf(::Key key) {
+  auto from = [key](::Key first, unsigned number) {
+    return Numbered{number + static_cast<unsigned>(key) - static_cast<unsigned>(first)};
+  };
+  if (key >= ::Key::F13 && key <= ::Key::F24) {
+    return from(::Key::F13, 57376);
+  }
+  if (key >= ::Key::KP0 && key <= ::Key::KP9) {
+    return from(::Key::KP0, 57399);
+  }
+  switch (key) {
+  case ::Key::ESCAPE:
+    return {27};
+  case ::Key::ENTER:
+    return {13};
+  case ::Key::TAB:
+    return {9};
+  case ::Key::BACKSPACE:
+    return {127};
+  case ::Key::INSERT:
+    return {2, '~'};
+  case ::Key::DELETE:
+    return {3, '~'};
+  case ::Key::PAGE_UP:
+    return {5, '~'};
+  case ::Key::PAGE_DOWN:
+    return {6, '~'};
+  case ::Key::UP:
+    return {1, 'A'};
+  case ::Key::DOWN:
+    return {1, 'B'};
+  case ::Key::RIGHT:
+    return {1, 'C'};
+  case ::Key::LEFT:
+    return {1, 'D'};
+  case ::Key::HOME:
+    return {1, 'H'};
+  case ::Key::END:
+    return {1, 'F'};
+  case ::Key::F1:
+    return {1, 'P'};
+  case ::Key::F2:
+    return {1, 'Q'};
+  // Not a letter, as the answer about the cursor's place ends in F3's.
+  case ::Key::F3:
+    return {13, '~'};
+  case ::Key::F4:
+    return {1, 'S'};
+  case ::Key::F5:
+    return {15, '~'};
+  case ::Key::F6:
+    return {17, '~'};
+  case ::Key::F7:
+    return {18, '~'};
+  case ::Key::F8:
+    return {19, '~'};
+  case ::Key::F9:
+    return {20, '~'};
+  case ::Key::F10:
+    return {21, '~'};
+  case ::Key::F11:
+    return {23, '~'};
+  case ::Key::F12:
+    return {24, '~'};
+  case ::Key::CAPS_LOCK:
+    return {57358};
+  case ::Key::SCROLL_LOCK:
+    return {57359};
+  case ::Key::NUM_LOCK:
+    return {57360};
+  case ::Key::PRINT_SCREEN:
+    return {57361};
+  case ::Key::PAUSE:
+    return {57362};
+  case ::Key::MENU:
+    return {57363};
+  case ::Key::KP_DECIMAL:
+    return {57409};
+  case ::Key::KP_DIVIDE:
+    return {57410};
+  case ::Key::KP_MULTIPLY:
+    return {57411};
+  case ::Key::KP_SUBTRACT:
+    return {57412};
+  case ::Key::KP_ADD:
+    return {57413};
+  case ::Key::KP_ENTER:
+    return {57414};
+  case ::Key::KP_EQUAL:
+    return {57415};
+  case ::Key::LEFT_SHIFT:
+    return {57441};
+  case ::Key::LEFT_CONTROL:
+    return {57442};
+  case ::Key::LEFT_ALT:
+    return {57443};
+  case ::Key::RIGHT_SHIFT:
+    return {57447};
+  case ::Key::RIGHT_CONTROL:
+    return {57448};
+  case ::Key::RIGHT_ALT:
+    return {57449};
+  default:
+    return {characterOf(key, false)};
+  }
+}
+
+bool isModifier(::Key key) {
+  return key == ::Key::LEFT_SHIFT || key == ::Key::RIGHT_SHIFT || key == ::Key::LEFT_CONTROL ||
+         key == ::Key::RIGHT_CONTROL || key == ::Key::LEFT_ALT || key == ::Key::RIGHT_ALT;
+}
+} // namespace
+
+// `ESC [ number : shifted ; modifiers : event ; text` and the final character, with what says
+// nothing left out from the end. See https://sw.kovidgoyal.net/kitty/keyboard-protocol/.
+std::string Keys::encoded(::Key key, ::KeyAction action, std::string_view text) {
+  auto release = action == ::KeyAction::RELEASE;
+  if (release && (!told_.erase(key) || !(keyboard_ & kKeyEvents))) {
+    return {};
+  }
+  auto plain = !control() && !alt();
+  if (!release && !(keyboard_ & kEveryKey)) {
+    // What types text does, and these three do what they always have, so that `reset` can be typed
+    // after a program that did not clean up. Modifiers go with other keys.
+    if (isModifier(key) || key == ::Key::CAPS_LOCK) {
+      return {};
+    }
+    if (plain && !text.empty()) {
+      return std::string(text);
+    }
+    if (plain && !shifted()) {
+      switch (key) {
+      case ::Key::ENTER:
+        return "\r";
+      case ::Key::TAB:
+        return "\t";
+      case ::Key::BACKSPACE:
+        return "\177";
+      default:
+        break;
+      }
+    }
+  }
+  auto [number, final] = numberOf(key);
+  if (!number) {
+    return {};
+  }
+
+  auto first = std::to_string(number);
+  if ((keyboard_ & kAlternateKeys) && shifted() && final == 'u') {
+    if (auto other = characterOf(key, true); number < 128 && other && other != number) {
+      first += ":" + std::to_string(other);
+    }
+  }
+  std::string second;
+  auto modifiers = (shifted() ? 1 : 0) + (alt() ? 2 : 0) + (control() ? 4 : 0);
+  auto event = !(keyboard_ & kKeyEvents)       ? ""
+               : release                       ? ":3"
+               : action == ::KeyAction::REPEAT ? ":2"
+                                               : "";
+  if (modifiers || *event) {
+    second = std::to_string(1 + modifiers) + event;
+  }
+  std::string third;
+  if ((keyboard_ & kKeyText) && (keyboard_ & kEveryKey) && plain) {
+    for (size_t offset = 0; offset < text.size();) {
+      third += (third.empty() ? "" : ":") +
+               std::to_string(static_cast<uint32_t>(desktop::text::next(text, offset)));
+    }
+  }
+
+  if (!release) {
+    told_.insert(key);
+  }
+  std::string bytes = "\33[";
+  if (number != 1 || !second.empty()) {
+    bytes += first;
+  }
+  if (!second.empty() || !third.empty()) {
+    bytes += ";" + second;
+  }
+  if (!third.empty()) {
+    bytes += ";" + third;
+  }
+  return bytes + final;
+}
+
 std::string Keys::arrows(bool up, uint32_t count) const {
   std::string bytes;
   for (uint32_t index = 0; index < count; ++index) {
-    bytes += applicationCursor_ ? "\33O" : "\33[";
+    bytes += applicationCursor_ && !keyboard_ ? "\33O" : "\33[";
     bytes += up ? 'A' : 'B';
   }
   return bytes;
@@ -188,40 +397,37 @@ void Keys::resetKeys() {
   leftShift_ = rightShift_ = false;
   leftControl_ = rightControl_ = false;
   leftAlt_ = rightAlt_ = false;
+  told_.clear();
   viewCommand_ = ViewCommand::kNone;
 }
 
 std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
   viewCommand_ = ViewCommand::kNone;
-  if (key == ::Key::KP_ENTER) {
-    key = ::Key::ENTER;
-  }
   auto held = action != ::KeyAction::RELEASE;
   switch (key) {
   case ::Key::LEFT_SHIFT:
     leftShift_ = held;
-    return {};
+    break;
   case ::Key::RIGHT_SHIFT:
     rightShift_ = held;
-    return {};
+    break;
   case ::Key::LEFT_CONTROL:
     leftControl_ = held;
-    return {};
+    break;
   case ::Key::RIGHT_CONTROL:
     rightControl_ = held;
-    return {};
+    break;
   case ::Key::LEFT_ALT:
     leftAlt_ = held;
-    return {};
+    break;
   case ::Key::RIGHT_ALT:
     rightAlt_ = held;
-    return {};
+    break;
   default:
     break;
   }
-
-  if (action == ::KeyAction::RELEASE) {
-    return {};
+  if (isModifier(key) || !held) {
+    return keyboard_ ? encoded(key, action, text) : std::string();
   }
 
   if (shifted() && !control() && !alt()) {
@@ -244,7 +450,15 @@ std::string Keys::accept(::Key key, ::KeyAction action, std::string_view text) {
   }
 
   std::string bytes;
-  if (const auto *sequence = sequenceFor(key)) {
+  if (key == ::Key::KP_ENTER && !keyboard_) {
+    key = ::Key::ENTER;
+  }
+  if (keyboard_) {
+    bytes = encoded(key, action, text);
+    if (bytes.empty()) {
+      return {};
+    }
+  } else if (const auto *sequence = sequenceFor(key)) {
     bytes = modified(sequence);
   } else if (key == ::Key::ENTER) {
     bytes = "\r";

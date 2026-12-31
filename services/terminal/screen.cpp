@@ -738,6 +738,13 @@ void Screen::commandMark(CommandMark kind, std::optional<int> status) {
     }
     last->end = here;
     last->status = status;
+    // What a command that was cut off, such as a dropped ssh, asked for and never gave back would
+    // have the shell typed at by the pointer.
+    constexpr auto kCommands = bitOf(Mode::kMousePresses) | bitOf(Mode::kMouseDrags) |
+                               bitOf(Mode::kMouseMotion) | bitOf(Mode::kFocusEvents) |
+                               bitOf(Mode::kSynchronized);
+    modes_ &= ~kCommands;
+    keyboard_.clear();
     // The row its status is shown on; badgeFor decides from the marks, which just changed.
     auto typed = last->output->line > last->input.line ? last->output->line - 1 : last->input.line;
     auto top = retired_ - viewOffset_;
@@ -1126,6 +1133,90 @@ void Screen::pointer(const window::Event &event, uint64_t now, bool extend) {
       scrollView(static_cast<int64_t>(scrollbackRows() - offset) - viewOffset_);
     }
   }
+}
+
+namespace {
+// The pointer.capnp button ordinals as xterm numbers them: left, right, middle, and the two beside
+// them, which come after the wheel's.
+unsigned codeOf(uint16_t button) {
+  constexpr unsigned kCodes[] = {3, 0, 2, 1, 128, 129};
+  return button < std::size(kCodes) ? kCodes[button] : 3;
+}
+constexpr unsigned kMovedCode = 32;
+constexpr unsigned kUpCode = 64, kDownCode = 65, kLeftCode = 66, kRightCode = 67;
+constexpr int32_t kNotch = 120;
+} // namespace
+
+// The place told of is the last, reportedCell_. The older form is a character for each number,
+// which ends at the 223rd column and does not say which button was released.
+std::string Screen::pointerSequence(unsigned code, bool release) const {
+  auto [column, row] = reportedCell_;
+  if (mode(Mode::kMouseDecimal)) {
+    return "\33[<" + std::to_string(code) + ";" + std::to_string(column + 1) + ";" +
+           std::to_string(row + 1) + (release ? "m" : "M");
+  }
+  constexpr uint32_t kFirst = 32, kLast = 255;
+  if (kFirst + column + 1 > kLast || kFirst + row + 1 > kLast) {
+    return {};
+  }
+  auto character = [](uint32_t number) { return static_cast<char>(kFirst + number); };
+  // A release keeps the modifiers, which are the bits between the button's.
+  return std::string("\33[M") + character(release ? (code & 0x1c) | 3 : code) +
+         character(column + 1) + character(row + 1);
+}
+
+bool Screen::reportPointer(const window::Event &event, Modifiers held, std::string &report) {
+  using window::Input;
+  auto motion = mode(Mode::kMouseMotion);
+  auto drags = motion || mode(Mode::kMouseDrags);
+  if ((!drags && !mode(Mode::kMousePresses)) || event.kind == Input::kReset) {
+    reportedButton_ = 0;
+    return false;
+  }
+  if (event.kind != Input::kButton && event.kind != Input::kMotion &&
+      event.kind != Input::kScroll) {
+    return false;
+  }
+  // What the program was told the start of, it is told the rest of.
+  if (!reportedButton_) {
+    auto own = dragging_ || heldPart_ != ui::ScrollPart::None || heldTable_;
+    if (own || held.shift || viewOffset_ ||
+        (event.kind != Input::kScroll && scrollBar().bar.contains(event.x, event.y))) {
+      return false;
+    }
+  }
+  auto place = pointAt(event.x, event.y, true);
+  std::pair cell{place.column, static_cast<uint32_t>(place.line - (retired_ - viewOffset_))};
+  auto modifiers = (held.shift ? 4u : 0u) + (held.alt ? 8u : 0u) + (held.control ? 16u : 0u);
+
+  if (event.kind == Input::kScroll) {
+    // A step for each notch, which programs move by several lines for.
+    reportedCell_ = cell;
+    auto steps = [&](int32_t &left, int32_t moved, unsigned more, unsigned less) {
+      left += moved;
+      for (; std::abs(left) >= kNotch; left += left > 0 ? -kNotch : kNotch) {
+        report += pointerSequence((left > 0 ? more : less) + modifiers, false);
+      }
+    };
+    steps(notchVertical_, event.scrollVertical, kUpCode, kDownCode);
+    steps(notchHorizontal_, event.scrollHorizontal, kRightCode, kLeftCode);
+    return true;
+  }
+  if (event.kind == Input::kButton) {
+    auto press = event.buttonAction == 1;
+    // Several buttons can be down, of which the last pressed is the one dragged with.
+    reportedButton_ = press                             ? event.button
+                      : event.button == reportedButton_ ? uint16_t(0)
+                                                        : reportedButton_;
+    reportedCell_ = cell;
+    report = pointerSequence(codeOf(event.button) + modifiers, !press);
+    return true;
+  }
+  if (cell != reportedCell_ && (reportedButton_ ? drags : motion)) {
+    reportedCell_ = cell;
+    report = pointerSequence(kMovedCode + codeOf(reportedButton_) + modifiers, false);
+  }
+  return true;
 }
 
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
@@ -1972,6 +2063,24 @@ void Screen::setUnderlineColor(desktop::terminal::Color color) {
   pen_.underlineInk = static_cast<uint8_t>(known - underlineInks_.begin());
 }
 
+void Screen::setKeyboard(unsigned flags) {
+  if (keyboard_.empty()) {
+    keyboard_.push_back(0);
+  }
+  keyboard_.back() = flags;
+}
+
+void Screen::pushKeyboard(unsigned flags) {
+  if (keyboard_.size() == kMaximumKeyboards) {
+    keyboard_.erase(keyboard_.begin());
+  }
+  keyboard_.push_back(flags);
+}
+
+void Screen::popKeyboard(unsigned count) {
+  keyboard_.resize(keyboard_.size() - std::min<size_t>(count, keyboard_.size()));
+}
+
 void Screen::setCursorShape(CursorShape shape) {
   // Drawn in its new shape when output is next presented; see show().
   if (shape != cursorShape_) {
@@ -2016,6 +2125,7 @@ void Screen::setMode(Mode mode, bool enabled) {
 void Screen::reset() {
   setMode(Mode::kAlternateScreen, false);
   modes_ = kModesAtFirst;
+  keyboard_.clear();
   setCursorShape(CursorShape::kBlock);
   marginTop_ = 0;
   marginBottom_ = rows_;
@@ -2053,7 +2163,8 @@ void Screen::enterAlternate() {
                      rows_,
                      x_,
                      y_,
-                     saved_};
+                     saved_,
+                     std::exchange(keyboard_, {})};
   history_.clear();
   commands_.clear();
   blocks_.clear();
@@ -2081,6 +2192,7 @@ void Screen::leaveAlternate() {
   x_ = primary.x;
   y_ = primary.y;
   saved_ = primary.saved;
+  keyboard_ = std::move(primary.keyboard);
   marginTop_ = 0;
   marginBottom_ = rows_;
   // The window, or how much is kept, may have changed while the program had its own screen.
@@ -2117,15 +2229,22 @@ void Screen::place() {
   mark(cursorY_);
 }
 
-// A program's title is any bytes, while a window's must be UTF-8, so what is not becomes U+FFFD as
-// on screen.
-void Screen::setTitle(std::string_view title) {
+namespace {
+// What a program writes is any bytes, while a window's title and the clipboard's text must be
+// UTF-8, so what is not becomes U+FFFD as on screen.
+std::string validText(std::string_view bytes) {
   std::string valid;
-  for (size_t offset = 0; offset < title.size();) {
-    desktop::text::append(valid, desktop::text::next(title, offset));
+  valid.reserve(bytes.size());
+  for (size_t offset = 0; offset < bytes.size();) {
+    desktop::text::append(valid, desktop::text::next(bytes, offset));
   }
-  title_ = std::move(valid);
+  return valid;
 }
+} // namespace
+
+void Screen::setTitle(std::string_view title) { title_ = validText(title); }
+
+void Screen::setClipboard(std::string_view text) { copied_ = validText(text); }
 
 desktop::base::Async<bool> Screen::flush() {
   if (!valid()) {

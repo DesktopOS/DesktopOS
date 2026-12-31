@@ -55,6 +55,29 @@ enum class Mode {
   kSynchronized,
   // The program is told when the scheme changes, as answerScheme does.
   kSchemeEvents,
+  // The program is told of the pointer's buttons and wheel; and too of motion with a button held;
+  // and of all motion. Each is a mode of its own, and the most any set one asks for is told.
+  kMousePresses,
+  kMouseDrags,
+  kMouseMotion,
+  // The program is told of the pointer in the form that has no largest column.
+  kMouseDecimal,
+};
+
+// What kitty's keyboard protocol has a program ask for, as the bits it writes. See
+// services/terminal.md#the-keyboard-protocol.
+enum KeyboardFlag : unsigned {
+  // Keys whose bytes another key or a sequence has too are told apart.
+  kDisambiguate = 1,
+  // Repeats and releases are told from presses.
+  kKeyEvents = 2,
+  // The character a key types with Shift goes with the one it types without.
+  kAlternateKeys = 4,
+  // Every key is sent as a sequence, those that type text and modifiers among them.
+  kEveryKey = 8,
+  // The text a key types goes with it.
+  kKeyText = 16,
+  kKeyboardFlags = 31,
 };
 
 // The absolute path a `file://host/path` URL names, decoding `%XX`, and in `host` the host if
@@ -149,6 +172,13 @@ public:
 
   virtual void setCursorShape(CursorShape shape) = 0;
 
+  // The KeyboardFlags in force, which are the last pushed that has not been popped, or none; each
+  // screen of kAlternateScreen has its own. Setting them replaces the last pushed.
+  virtual unsigned keyboard() const = 0;
+  virtual void setKeyboard(unsigned flags) = 0;
+  virtual void pushKeyboard(unsigned flags) = 0;
+  virtual void popKeyboard(unsigned count) = 0;
+
   virtual void setMode(Mode mode, bool enabled) = 0;
   virtual bool mode(Mode mode) const = 0;
 
@@ -189,6 +219,10 @@ public:
   // follows the semicolon. See services/terminal.md#tables.
   virtual void describe(std::string_view piece) = 0;
 
+  // A completed OSC 52 has text for the clipboard, any bytes and never none. See
+  // services/terminal.md#copy-and-paste.
+  virtual void setClipboard(std::string_view text) = 0;
+
   // The answer to a question a program asked of the terminal, which reads it as input.
   virtual void answer(std::string_view bytes) = 0;
 };
@@ -210,7 +244,7 @@ private:
   // one choosing a character set, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 10, 11, 133 and 7501, and an APC that
+  // screen is worse than none. Only OSC 0, 2, 7, 8, 9;4, 10, 11, 52, 133 and 7501, and an APC that
   // begins as a table's piece does, are dispatched; other control strings are dropped.
   enum class State { kText, kEscape, kIntermediate, kParameters, kString, kStringEscape };
 
@@ -222,6 +256,9 @@ private:
   // name and a directory) fit with room to spare, and a table's pieces are cut to fit.
   static constexpr size_t kMaximumString = 4096;
   static_assert(kMaximumString >= description::kMaximumPiece);
+
+  // The longest that has text for the clipboard: 6 MB of it, in base64.
+  static constexpr size_t kMaximumCopied = 8 * 1000 * 1000;
 
   // The parameter at `index`, or `fallback` for one absent, empty or zero.
   unsigned parameter(size_t index, unsigned fallback) const;

@@ -3272,6 +3272,66 @@ base::Task terminalEditingTests(Harness &test) {
   write("\33[?25h");
   test.check(co_await screen.show(true) && test.pixels != hidden, "a cursor shown again is");
 
+  // The pointer as the program is told of it: buttons, drags and the wheel, in either form, with
+  // Shift and older output left to the Terminal. See services/terminal.md#mouse-reporting.
+  terminal::Screen::Modifiers modifiers;
+  auto told = [&](window::Input kind, uint32_t column, uint32_t row, uint16_t button,
+                  uint8_t action, int32_t scroll = 0) -> std::string {
+    window::Event event;
+    event.kind = kind;
+    event.x = static_cast<int32_t>(column * screen.cellWidth() + screen.cellWidth() / 2);
+    event.y = static_cast<int32_t>(row * screen.cellHeight() + screen.cellHeight() / 2);
+    event.button = button;
+    event.buttonAction = action;
+    event.scrollVertical = scroll;
+    std::string report;
+    return screen.reportPointer(event, modifiers, report) ? report : "own";
+  };
+  using window::Input;
+  test.check(told(Input::kButton, 1, 1, 1, 1) == "own",
+             "the pointer is the Terminal's to begin with");
+  write("\33[?1000h");
+  test.check(told(Input::kButton, 1, 2, 1, 1) == "\33[M \"#" &&
+                 told(Input::kMotion, 2, 2, 0, 0).empty() &&
+                 told(Input::kButton, 2, 2, 1, 0) == "\33[M###",
+             "a press and its release are told in characters");
+  write("\33[?1002;1006h");
+  test.check(told(Input::kMotion, 1, 1, 0, 0).empty() &&
+                 told(Input::kButton, 1, 1, 2, 1) == "\33[<2;2;2M" &&
+                 told(Input::kMotion, 1, 1, 0, 0).empty() &&
+                 told(Input::kMotion, 3, 1, 0, 0) == "\33[<34;4;2M",
+             "a drag is told a cell at a time");
+  modifiers.shift = true;
+  test.check(told(Input::kButton, 3, 1, 2, 0) == "\33[<6;4;2m" &&
+                 told(Input::kButton, 3, 1, 1, 1) == "own" &&
+                 told(Input::kScroll, 3, 1, 0, 0, 120) == "own",
+             "Shift takes the pointer back, but for a drag the program has");
+  modifiers = {.control = true};
+  test.check(told(Input::kScroll, 0, 0, 0, 0, 80).empty() &&
+                 told(Input::kScroll, 0, 0, 0, 0, 80) == "\33[<80;1;1M" &&
+                 told(Input::kScroll, 0, 0, 0, 0, -280) == "\33[<81;1;1M\33[<81;1;1M",
+             "the wheel is told a notch at a time");
+  modifiers = {};
+  write("\33[?1003h");
+  test.check(told(Input::kMotion, 4, 1, 0, 0) == "\33[<35;5;2M", "all motion is told");
+  history = screen.scrollbackRows();
+  if (history) {
+    screen.scrollView(1);
+    test.check(told(Input::kButton, 1, 1, 1, 1) == "own", "older output is the Terminal's");
+    screen.scrollView(-1);
+  }
+
+  // Each screen has its own keyboard flags, and what a command leaves on goes as the shell says it
+  // ended.
+  write("\33[>1u\33[?1049h");
+  auto apart = screen.keyboard();
+  write("\33[>3u\33[?1049l");
+  test.check(apart == 0 && screen.keyboard() == 1, "a program's own screen has flags of its own");
+  write("\33[H\33[2J\33]133;A\7$ \33]133;B\7ssh\r\n\33]133;C\7\33[?1003h\33]133;D;1\7");
+  test.check(told(Input::kButton, 1, 1, 1, 1) == "own" && !screen.keyboard(),
+             "a command that ends gives the mouse and the keyboard back");
+  write("\33[H\33[2Jx\33[?1000;1002;1003;1006l");
+
   // The cursor takes the shape asked for.
   std::vector<std::vector<uint32_t>> shapes = {hidden};
   for (auto shape : {"\33[2 q", "\33[4 q", "\33[6 q"}) {
