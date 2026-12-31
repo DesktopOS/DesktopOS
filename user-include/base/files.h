@@ -83,8 +83,8 @@ struct FileSpace {
   uint64_t files = 0;
 };
 
-// How the terminal behind a descriptor reads: the part of termios this system implements. A
-// pseudoterminal keeps it in its pages (see <base/pseudoterminal.h>).
+// How the terminal behind a descriptor reads and writes: the part of termios this system
+// implements. A pseudoterminal keeps it in its pages (see <base/pseudoterminal.h>).
 struct TerminalSettings {
   bool canonical = true;
   bool echo = true;
@@ -94,7 +94,14 @@ struct TerminalSettings {
   // either whatever this says.
   bool translateReturn = true;
 
+  // OPOST and ONLCR: a newline a program writes reaches the terminal as a carriage return and a
+  // newline, while both are set.
+  bool processOutput = true;
+  bool translateNewline = true;
+
   uint8_t minimum = 1;
+
+  bool endsLines() const { return processOutput && translateNewline; }
 };
 
 struct FileOperations {

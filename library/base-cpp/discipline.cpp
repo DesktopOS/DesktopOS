@@ -237,6 +237,18 @@ void Discipline::change(const base::TerminalSettings &from, const base::Terminal
   }
 }
 
+std::string Discipline::processed(std::string_view output) {
+  std::string bytes;
+  bytes.reserve(output.size() + std::ranges::count(output, '\n'));
+  for (auto byte : output) {
+    if (byte == '\n') {
+      bytes += '\r';
+    }
+    bytes += byte;
+  }
+  return bytes;
+}
+
 bool MemoryQueue::endLine() {
   if (!canEndLine()) {
     return false;

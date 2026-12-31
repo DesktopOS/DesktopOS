@@ -14308,7 +14308,6 @@ public:
   void put(char32_t character) override {
     switch (character) {
     case '\n':
-      x_ = 0;
       down();
       return;
     case '\r':
@@ -14793,7 +14792,7 @@ static int useTerminalEscapes() {
   };
   constexpr BrokenText broken[] = {
       {"\xc3Z", U"�Z"},
-      {"\xe2\x94\nZ", U"��"},
+      {"\xe2\x94\r\nZ", U"��"},
       {"\xc3\33[31mZ", U"�Z"},
       {"\xc0\xafZ", U"��Z"},
       {"\xe0\x80\xafZ", U"���Z"},

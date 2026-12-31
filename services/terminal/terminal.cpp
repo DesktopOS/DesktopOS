@@ -6,6 +6,7 @@
  *   Terminal
  *   Desktop Core Program
  **********************************************************/
+#include "../../library/base-cpp/discipline.h"
 #include "escape.h"
 #include "findbar.h"
 #include "keys.h"
@@ -105,7 +106,9 @@ public:
   // command that was running there, if any, at the first prompt, for a person to run or not. See
   // services/terminal.md#after-a-restart.
   void restore(std::string_view transcript, std::string command) {
-    escape_.write(transcript.data(), transcript.size());
+    // As the pseudoterminal gives what a program writes.
+    auto text = desktop::terminal::Discipline::processed(transcript);
+    escape_.write(text.data(), text.size());
     // What the shell's marks in it say ended was told then.
     screen_.reports() = {};
     offered_ = std::move(command);
@@ -1749,7 +1752,7 @@ int main(int argc, char *argv[], char *envp[]) {
     executor.spawn(runChild(executor, *terminal, session, program, std::move(arguments),
                             environment.data(), profile, hold, keepsOpen, child, result, stopping));
   } else {
-    session.refuse("The sandbox profile cannot be used: " + profileError + ".\n");
+    session.refuse("The sandbox profile cannot be used: " + profileError + ".\r\n");
   }
 
   if (kept) {

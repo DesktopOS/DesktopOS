@@ -37,7 +37,12 @@ void Screen::place(description::Output output) {
   // Text where a program draws a screen of its own or keeps rows in place, which move under it.
   if (!tables_ || primary_ || marginTop_ || marginBottom_ != rows_ || !openTableStyle()) {
     for (size_t offset = 0; offset < output.text.size();) {
-      put(desktop::text::next(output.text, offset));
+      auto character = desktop::text::next(output.text, offset);
+      if (character == '\n') {
+        newline();
+      } else {
+        put(character);
+      }
     }
     return;
   }

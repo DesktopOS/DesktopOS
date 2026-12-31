@@ -1,3 +1,4 @@
+#include "../../library/base-cpp/discipline.h"
 #include "../../services/compositor/window-service.h"
 #include "../../services/terminal/screen.h"
 #include "../shell/model.h"
@@ -2229,6 +2230,17 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   }
   test.executor.stop();
 }
+// What a program writes reaches a Terminal's screen with a carriage return before each newline.
+void writeTo(terminal::Escape &escape, std::string_view text) {
+  auto processed = terminal::Discipline::processed(text);
+  escape.write(processed.data(), processed.size());
+}
+
+void endLine(terminal::Screen &screen) {
+  screen.put('\r');
+  screen.put('\n');
+}
+
 base::Task terminalTests(Harness &test) {
   test.service.reconfigure(120, 80, 120);
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
@@ -2245,7 +2257,7 @@ base::Task terminalTests(Harness &test) {
   auto showing = screen.show(true);
   co_await test.submitted;
   terminal::Escape escape(screen);
-  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto write = [&](std::string_view text) { writeTo(escape, text); };
   write("\33]2;during presentation\7");
   screen.put('B');
   screen.moveTo(0, 0);
@@ -2290,7 +2302,7 @@ base::Task terminalTests(Harness &test) {
     screen.put(character);
   }
   screen.resetForeground();
-  screen.put('\n');
+  endLine(screen);
   for (char32_t character : std::u32string_view(U"→44°F")) {
     screen.put(character);
   }
@@ -2429,7 +2441,7 @@ base::Task terminalTests(Harness &test) {
     screen.moveTo(0, 0);
     for (uint32_t row = 0; row < screen.rows() + 2; ++row) {
       screen.put(static_cast<char>('A' + row));
-      screen.put('\n');
+      endLine(screen);
     }
     screen.put('Z');
     test.check(co_await screen.show(true), "present scrolled Terminal");
@@ -2451,7 +2463,7 @@ base::Task terminalTests(Harness &test) {
     // again, with the cursor lifted from the row it was on.
     screen.moveTo(screen.rows() - 1, 1);
     for (char line : {'1', '2', '3'}) {
-      screen.put('\n');
+      endLine(screen);
       screen.setBackground({0x20, 0x40, 0x60});
       screen.put(line);
       screen.resetBackground();
@@ -2525,7 +2537,7 @@ base::Task terminalScrollbackTests(Harness &test) {
   uint32_t next = 0;
   for (; next < screen.rows() + 4; ++next) {
     row(screen, next);
-    screen.put('\n');
+    endLine(screen);
   }
   test.check(screen.scrollbackRows() == 5, "rows leaving the live grid enter history");
   test.check(screen.columns() == columns && screen.scrollBar().shown,
@@ -2541,7 +2553,7 @@ base::Task terminalScrollbackTests(Harness &test) {
              "scrollback retains text and colors and hides the cursor");
   for (uint32_t count = 0; count < 2; ++count, ++next) {
     row(screen, next);
-    screen.put('\n');
+    endLine(screen);
   }
   auto anchored = test.pixels;
   test.check(screen.viewOffset() == 4 && co_await screen.show(true) &&
@@ -2630,7 +2642,7 @@ base::Task terminalScrollbackTests(Harness &test) {
   // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
   for (uint32_t count = 0; count < terminal::Screen::kDefaultScrollback; ++count, ++next) {
     row(screen, next);
-    screen.put('\n');
+    endLine(screen);
   }
   test.check(screen.scrollbackRows() == terminal::Screen::kDefaultScrollback,
              "scrollback discards rows beyond its bound");
@@ -2641,7 +2653,7 @@ base::Task terminalScrollbackTests(Harness &test) {
   test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "the oldest view contains the oldest retained rows");
   row(screen, next++);
-  screen.put('\n');
+  endLine(screen);
   expected(next - (screen.rows() - 1) - terminal::Screen::kDefaultScrollback);
   test.check(co_await reference.flush(), "paint expired history reference");
   history = test.pixels;
@@ -2683,7 +2695,7 @@ base::Task terminalSelectionTests(Harness &test) {
     co_return;
   }
   terminal::Escape escape(screen);
-  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto write = [&](std::string_view text) { writeTo(escape, text); };
 
   // The window is at unit scale, so logical units are pixels. `at` is a column boundary; `in` is a
   // cell's middle, which word and line selection go by.
@@ -2887,7 +2899,7 @@ base::Task terminalSelectionTests(Harness &test) {
     terminal::Screen again;
     test.check(again.attach(test.window, ui::Appearance{}.monospace), "attach a second screen");
     terminal::Escape rewrite(again);
-    rewrite.write(transcript.data(), transcript.size());
+    writeTo(rewrite, transcript);
     test.check(again.transcript() == transcript, "a transcript writes the same text again");
     test.check(again.jumpPrompt(true) && again.selectOutput() && again.selection() == wide &&
                    again.jumpPrompt(true) && again.selectOutput() &&
@@ -2966,7 +2978,7 @@ base::Task terminalTableTests(Harness &test) {
     co_return;
   }
   terminal::Escape escape(screen);
-  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto write = [&](std::string_view text) { writeTo(escape, text); };
   description::Output output;
   output.table.columns = {{.key = "name", .title = "Name"},
                           {.key = "size", .title = "Size", .alignEnd = true, .numeric = true}};
@@ -3067,7 +3079,7 @@ base::Task terminalTableTests(Harness &test) {
     terminal::Screen again;
     test.check(again.attach(test.window, ui::Appearance{}.monospace), "attach a second screen");
     terminal::Escape rewrite(again);
-    rewrite.write(kept.data(), kept.size());
+    writeTo(rewrite, kept);
     test.check(kept.find("\33_") != std::string::npos && again.transcript() == kept &&
                    again.jumpPrompt(true) && again.selectOutput() &&
                    again.selection() == "beta file\nalpha\ngamma\nafter",
@@ -3129,7 +3141,7 @@ base::Task terminalEditingTests(Harness &test) {
     co_return;
   }
   terminal::Escape escape(screen);
-  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto write = [&](std::string_view text) { writeTo(escape, text); };
 
   // Every row's text, without the rows past the last that has any.
   auto contents = [&] {
@@ -3281,7 +3293,7 @@ base::Task terminalReflowTests(Harness &test) {
     co_return;
   }
   terminal::Escape escape(screen);
-  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  auto write = [&](std::string_view text) { writeTo(escape, text); };
   auto sized = [&](uint32_t columns, uint32_t rows) -> base::Async<bool> {
     test.service.reconfigure(
         columns * screen.cellWidth() +

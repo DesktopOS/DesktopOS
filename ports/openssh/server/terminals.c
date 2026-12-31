@@ -165,7 +165,7 @@ static void serve_over(struct ssh *ssh, struct over *over) {
   Channel *c = channel_lookup(ssh, over->channel);
   char text[8 * 1024];
   size_t got, room;
-  int ends[2];
+  int ends[2], r;
 
   if (c == NULL || c->type != SSH_CHANNEL_OPEN || c->istate != CHAN_INPUT_OPEN) {
     close_over(ssh, over);
@@ -173,8 +173,9 @@ static void serve_over(struct ssh *ssh, struct over *over) {
   }
   do {
     room = sshbuf_len(c->input) < OUTPUT_HELD ? sizeof(text) : 0;
-    if ((got = second_output(over->second, text, room)) > 0)
-      terminal_output(ssh, c, text, got);
+    if ((got = second_output(over->second, text, room)) > 0 &&
+        (r = sshbuf_put(c->input, text, got)) != 0)
+      fatal_fr(r, "channel %d", c->self);
   } while (got > 0);
 
   switch (second_now(over->second)) {

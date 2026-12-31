@@ -334,29 +334,7 @@ do_exec_no_pty(struct ssh *ssh, Session *s, const char *command)
 }
 """
 
-# A terminal's output is passed on through a filter: a newline starts the next line on this system's
-# terminals (services/terminal.md#screen-operations), and on others only once a carriage return has
-# gone back to the first column.
 SESSION_DO_EXEC_PTY = r"""
-terminal_output(struct ssh *ssh, struct Channel *c, char *text, int length)
-{
-    int at, start = 0, r = 0;
-
-    for (at = 0; at < length && r == 0; at++) {
-        if (text[at] != '\n' || (at > 0 && text[at - 1] == '\r'))
-            continue;
-        if ((r = sshbuf_put(c->input, text + start, at - start)) == 0)
-            r = sshbuf_put(c->input, "\r", 1);
-        start = at;
-    }
-    if (r == 0)
-        r = sshbuf_put(c->input, text + start, length - start);
-    if (r != 0)
-        fatal_fr(r, "channel %d", c->self);
-    return 0;
-}
-
-int
 do_exec_pty(struct ssh *ssh, Session *s, const char *command)
 {
     const char *run = command_to_run(command);
@@ -396,7 +374,6 @@ do_exec_pty(struct ssh *ssh, Session *s, const char *command)
 
     s->ptymaster = ptymaster;
     session_set_fds(ssh, s, s->ptyfd, fdout, -1, 1, 1);
-    channel_register_filter(ssh, s->chanid, terminal_output, NULL, NULL, NULL);
     session_started(s->chanid);
     return 0;
 }

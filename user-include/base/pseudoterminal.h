@@ -25,7 +25,8 @@
 // - What the master writes goes through the line discipline (library/base-cpp/discipline.h), which
 //   runs in the master's process: canonical editing, echo, and the interrupt character. What it
 //   lets a reader have goes into the input ring, and its echo into the output ring.
-// - What the slave's holders write goes into the output ring, which the master reads.
+// - What the slave's holders write goes into the output ring, which the master reads, each newline
+//   after a carriage return unless the mode says otherwise.
 // - Either end may set the mode; the master sets the window size and says whether it draws tables.
 // - The master's process posts the interrupt character, its window changes and its going away to
 //   the terminal's session, a process it was given, as attention events (kernel/attention.md).
@@ -57,7 +58,8 @@ struct TerminalLine {
 // the low bits and the minimum read size above them.
 inline constexpr uint32_t encodeTerminalMode(const TerminalSettings &mode) {
   return (mode.canonical ? 1u : 0u) | (mode.echo ? 2u : 0u) | (mode.signals ? 4u : 0u) |
-         (mode.translateReturn ? 8u : 0u) | (uint32_t{mode.minimum} << 8);
+         (mode.translateReturn ? 8u : 0u) | (mode.processOutput ? 16u : 0u) |
+         (mode.translateNewline ? 32u : 0u) | (uint32_t{mode.minimum} << 8);
 }
 
 inline constexpr TerminalSettings decodeTerminalMode(uint32_t word) {
@@ -66,6 +68,8 @@ inline constexpr TerminalSettings decodeTerminalMode(uint32_t word) {
   mode.echo = (word & 2u) != 0;
   mode.signals = (word & 4u) != 0;
   mode.translateReturn = (word & 8u) != 0;
+  mode.processOutput = (word & 16u) != 0;
+  mode.translateNewline = (word & 32u) != 0;
   mode.minimum = static_cast<uint8_t>(word >> 8);
   return mode;
 }

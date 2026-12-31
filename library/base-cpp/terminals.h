@@ -107,6 +107,7 @@ private:
   bool inputReady() const;
 
   int readInput(void *into, size_t count, long *transferred);
+  int writeOutput(const char *from, size_t count, long *transferred);
   int type(const void *from, size_t count, long *transferred);
 
   // Puts the discipline's echo in the output ring, as much as fits.

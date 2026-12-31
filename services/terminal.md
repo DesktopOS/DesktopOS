@@ -328,11 +328,11 @@ Limitations:
 
 ## Modes and reads
 
-The mode contains canonical mode, echo, signal-key handling, carriage-return translation and a
-minimum read size; `tcgetattr` reports them as `ICANON`, `ECHO`, `ISIG`, `ICRNL` and `VMIN`, beside
-fixed flags and control characters that `tcsetattr` cannot change. A new pseudoterminal has all
-four flags set and a minimum of one. Changing canonical mode preserves queued input, converting buffered
-lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
+The mode contains canonical mode, echo, signal-key handling, carriage-return translation, output
+processing, newline translation and a minimum read size; `tcgetattr` reports them as `ICANON`, `ECHO`,
+`ISIG`, `ICRNL`, `OPOST`, `ONLCR` and `VMIN`, beside fixed flags and control characters that
+`tcsetattr` cannot change. A new pseudoterminal has every flag set and a minimum of one. Changing
+canonical mode preserves queued input, converting buffered lines to raw bytes or raw bytes to lines. The mode stays as it was last set when the program that
 set it exits; zsh sets its own before each prompt.
 
 A key sends the same bytes in every mode of the line discipline. What a key types is the text its
@@ -363,8 +363,14 @@ character), and raw mode shows bytes as they are queued.
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as
 bytes are queued. There is no `VTIME` deadline, so an isolated Escape can leave a
 line editor waiting to distinguish it from a sequence.
-There is no software flow control, output processing, asynchronous signal masking or general
-termios implementation.
+
+With `OPOST` and `ONLCR` both set, each newline written to the slave end, or echoed, reaches the master
+after a carriage return, so a line a program ends starts the next at the first column. The slave end
+does this as it writes, in pieces the output ring takes whole. A program that clears either, as
+`cfmakeraw` does, has its output passed as it is: `ssh` does while the far end's terminal has already
+put the carriage returns in. No other output is processed.
+
+There is no software flow control, asynchronous signal masking or general termios implementation.
 
 ## Interrupts and window changes
 
@@ -449,10 +455,9 @@ installed font, and one no font has is drawn as the font's missing-glyph box.
 | `ESC ] 7501 ; key=value:… ST`, `ESC ] 9 ; 4 ; state ; percent ST` | Say what the program is [doing](#status) |
 | `ESC _ describe ; writer ; more ; base64 ST`, and `last` in place of `more` for the last | Give a piece of a [table](#tables) |
 
-An erase leaves blanks in the background color and no style. A newline also moves to the first
-column, whatever the mode of the pseudoterminal, so a program that expects one to keep its column,
-as one at the other end of a raw `ssh` session may, draws what follows in the wrong one. No other
-question is answered but OSC 7501's: one such as `ESC [ c` for the kind of terminal is not.
+An erase leaves blanks in the background color and no style. A newline moves down and keeps the
+column; the [pseudoterminal](#modes-and-reads) puts a carriage return before one a program ends a line
+with. No other question is answered but OSC 7501's: one such as `ESC [ c` for the kind of terminal is not.
 
 SGR supports reset, bold (`1`), italic (`3`), underline (`4`), reverse (`7`) and strikethrough
 (`9`), each of which its number from `22` to `29` ends, foreground/background defaults, basic and

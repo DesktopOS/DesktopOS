@@ -63,6 +63,5 @@ void session_released(int channel);
 /* session.c's: what a client's terminal is, for a channel whose session has one. */
 int session_terminal(int channel, unsigned *rows, unsigned *columns, const char **type,
                      const char **color);
-int terminal_output(struct ssh *, struct Channel *, char *text, int length);
 
 #endif

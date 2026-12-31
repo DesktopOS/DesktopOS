@@ -77,7 +77,6 @@ those of `sshd` and the monitor.
   own](../../services/terminal.md#pseudoterminals) that it owns from the start. Its environment
   begins with SshSession's, and `PATH` has the applications' folders. There is no mail spool, login
   record, `~/.ssh/rc` or `~/.ssh/environment`.
-- **Terminal output** has a carriage return put before each line feed, by a filter on the channel.
 - **Terminals of others' programs.** [terminals.c](server/terminals.c) has SshServer start programs
   on [a second terminal](../../services/ssh.md#a-second-terminal), which
   [second.cpp](server/second.cpp) holds, and on a session's own for

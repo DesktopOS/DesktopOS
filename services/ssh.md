@@ -56,10 +56,6 @@ A session's environment begins with `initialEnvironment` in the `system.boot` se
 system's programs and then the folder of each application in `/User/Apps`, so that a command given
 to `ssh` finds what a Terminal's shell would. The client sets `TERM`, `COLORTERM`, `LANG` and `LC_*`.
 
-A program ends its line with a line feed alone, which this system's
-[terminals](terminal.md#pseudoterminals) take for a new line, so SshSession sends a carriage return
-before each on a terminal.
-
 **Files.** `scp` and `sftp` are served by OpenSSH's `sftp-server`, which SshSession starts as it
 starts a command, so they reach the files the key's profile shows.
 

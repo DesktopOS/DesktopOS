@@ -1573,9 +1573,11 @@ void Screen::put(char32_t character) {
   lift();
 
   switch (character) {
+  // Keeps the column: a program's newline comes after a carriage return unless it asked for its
+  // output as it is. See services/terminal.md#pseudoterminals.
   case '\n':
     pending_ = false;
-    newline();
+    down();
     return;
 
   case '\r':

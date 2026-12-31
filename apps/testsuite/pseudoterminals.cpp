@@ -142,7 +142,7 @@ void edits(Checks &checks, int master, int slave) {
   checks.check(!readable(slave, 100), "a partial canonical line was readable");
   checks.check(type(master, "\177c\025de\r"), "typing failed");
   checks.check(readSome(slave) == "de\n", "erase, kill and Enter did not leave the expected line");
-  checks.check(drain(master) == "ab\b \bc\b \b\b \bde\n", "the master did not read the echo");
+  checks.check(drain(master) == "ab\b \bc\b \b\b \bde\r\n", "the master did not read the echo");
 
   checks.check(type(master, "\4"), "typing failed");
   char byte = 0;
@@ -152,8 +152,32 @@ void edits(Checks &checks, int master, int slave) {
                "input did not resume after end of file");
   (void)drain(master);
 
-  checks.check((write(slave, "out\n", 4) == 4) && (drain(master) == "out\n"),
-               "the master did not read what the slave end wrote");
+  checks.check((write(slave, "out\n", 4) == 4) && (drain(master) == "out\r\n"),
+               "the master did not read what the slave end wrote, its line ended with a return");
+
+  // Longer than one piece of what is translated, and ending each with a line.
+  std::string lines, processed;
+  for (int line = 0; line < 1500; ++line) {
+    lines += std::to_string(line) + "\n";
+    processed += std::to_string(line) + "\r\n";
+  }
+  checks.check(write(slave, lines.data(), lines.size()) == static_cast<ssize_t>(lines.size()) &&
+                   drain(master) == processed,
+               "a write of many lines did not reach the master with each ended");
+
+  termios mode{};
+  (void)tcgetattr(slave, &mode);
+  for (auto flag : {OPOST, ONLCR}) {
+    auto plain = mode;
+    plain.c_oflag &= ~static_cast<tcflag_t>(flag);
+    termios reported{};
+    checks.check(!tcsetattr(slave, TCSANOW, &plain) && !tcgetattr(master, &reported) &&
+                     reported.c_oflag == plain.c_oflag,
+                 "clearing an output flag did not change the mode");
+    checks.check(write(slave, "as\nis\n", 6) == 6 && drain(master) == "as\nis\n",
+                 "output was processed with an output flag clear");
+  }
+  checks.check(!tcsetattr(slave, TCSANOW, &mode), "the output flags could not be set");
 }
 
 // Raw mode, and typed input carried across a change of mode.
@@ -228,7 +252,7 @@ void signals(Checks &checks, int master, int slave) {
   }
   checks.check(type(master, "kept\r") && (readSome(slave) == "kept\n"),
                "the interrupt did not drop what was typed before it");
-  checks.check(drain(master) == "lost^C\nkept\n", "the interrupt was not echoed");
+  checks.check(drain(master) == "lost^C\r\nkept\r\n", "the interrupt was not echoed");
 
   // SA_RESTART: the handler runs and the read waits on.
   counting.sa_flags = SA_RESTART;

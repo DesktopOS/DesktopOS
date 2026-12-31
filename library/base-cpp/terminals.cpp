@@ -304,8 +304,44 @@ int TerminalEnd::write(const void *from, size_t count, long *transferred) {
   if (master_) {
     return type(from, count, transferred);
   }
-  // A terminal that has gone is EIO rather than EPIPE, as a hangup is. See services/output.md.
-  return writeRing(output(), from, count, transferred, nonblocking, EIO);
+  return writeOutput(static_cast<const char *>(from), count, transferred);
+}
+
+// A terminal that has gone is EIO rather than EPIPE, as a hangup is. See services/output.md.
+int TerminalEnd::writeOutput(const char *from, size_t count, long *transferred) {
+  auto mode = base::decodeTerminalMode(header_->mode.load(std::memory_order_acquire));
+  if (!mode.endsLines() || !memchr(from, '\n', count)) {
+    return writeRing(output(), from, count, transferred, nonblocking, EIO);
+  }
+
+  // A piece at a time, each written whole where the ring takes a write whole, so that lines of two
+  // programs are not mixed.
+  size_t done = 0;
+  while (done < count) {
+    char bytes[base::kPipeAtomicWrite];
+    size_t length = 0;
+    auto next = done;
+    for (; next < count; ++next) {
+      auto line = from[next] == '\n';
+      if (length + (line ? 2 : 1) > sizeof(bytes)) {
+        break;
+      }
+      if (line) {
+        bytes[length++] = '\r';
+      }
+      bytes[length++] = from[next];
+    }
+    long moved = 0;
+    if (auto error = writeRing(output(), bytes, length, &moved, nonblocking, EIO)) {
+      if (!done) {
+        return error;
+      }
+      break;
+    }
+    done = next;
+  }
+  *transferred = static_cast<long>(done);
+  return 0;
 }
 
 int TerminalEnd::readInput(void *into, size_t count, long *transferred) {
@@ -406,6 +442,7 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
     uint32_t signals = 0;
     auto added = false;
     auto ready = false;
+    auto endsLines = false;
     size_t taken = 0;
     std::optional<Setting> setting;
     {
@@ -413,6 +450,7 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
       setting.emplace(header_->input.readable);
       InputRing queue(*header_, input_, false);
       auto mode = base::decodeTerminalMode(header_->mode.load(std::memory_order_relaxed));
+      endsLines = mode.endsLines();
       auto line = takeLine(header_->line);
       taken = terminal::Discipline::accept(
           mode, line, queue, std::string_view(bytes + done, count - done), echoed, signals);
@@ -438,7 +476,7 @@ int TerminalEnd::type(const void *from, size_t count, long *transferred) {
               [this] { return writableRoom(input().room()); });
     }
     if (!echoed.empty()) {
-      echo(echoed);
+      echo(endsLines ? terminal::Discipline::processed(echoed) : echoed);
     }
 
     done += taken;

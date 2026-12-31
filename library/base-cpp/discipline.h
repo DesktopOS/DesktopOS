@@ -89,6 +89,10 @@ public:
   static void change(const base::TerminalSettings &from, const base::TerminalSettings &to,
                      EditedLine &line, InputQueue &queue);
 
+  // What a program writes as the terminal is sent it with output processed: a carriage return
+  // before each newline, so that a line ends at the first column.
+  static std::string processed(std::string_view output);
+
 private:
   static bool insert(EditedLine &line, const InputQueue &queue, std::string_view bytes);
   static bool commit(EditedLine &line, InputQueue &queue, bool newline);

@@ -2651,7 +2651,7 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
 
   *attr = {};
   attr->c_iflag = mode.translateReturn ? ICRNL : 0;
-  attr->c_oflag = OPOST | ONLCR;
+  attr->c_oflag = (mode.processOutput ? OPOST : 0) | (mode.translateNewline ? ONLCR : 0);
   attr->c_cflag = B38400 | CS8 | CREAD;
   attr->c_lflag =
       (mode.canonical ? ICANON : 0) | (mode.echo ? ECHO : 0) | (mode.signals ? ISIG : 0);
@@ -2681,6 +2681,8 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
   mode.echo = (attr->c_lflag & ECHO) != 0;
   mode.signals = (attr->c_lflag & ISIG) != 0;
   mode.translateReturn = (attr->c_iflag & ICRNL) != 0;
+  mode.processOutput = (attr->c_oflag & OPOST) != 0;
+  mode.translateNewline = (attr->c_oflag & ONLCR) != 0;
   mode.minimum = attr->c_cc[VMIN];
   return files->setTerminalMode(fd, &mode);
 }

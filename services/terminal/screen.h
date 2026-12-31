@@ -166,7 +166,7 @@ public:
   const std::string &directory() const { return directory_; }
   void commandMark(CommandMark mark, std::optional<int> status) override;
 
-  // The scrollback and the screen as the bytes that write them again, in a window of any width:
+  // The scrollback and the screen as a program would write them again, in a window of any width:
   // the text with its colors, links and the shell's marks, but not the prompt a shell waits at. Of
   // a program with a screen of its own, the screen beneath it. See
   // services/terminal.md#after-a-restart.
