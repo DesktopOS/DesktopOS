@@ -34,16 +34,18 @@ bindkey '^[[Z' reverse-menu-complete
 
 # Tells the terminal what the shell is doing (services/terminal.md#shell-integration): the working
 # directory and how the last command ended before each prompt, where each prompt and what is typed
-# after it begin, and where each command's output begins. A percent sign in the directory is written
-# as %25, so the terminal can decode the rest as it is. The prompt's marks are in the prompt so they
-# are written wherever zsh writes it, as often as it does, and are kept if a later .zshrc sets its
-# own PROMPT.
+# after it begin, and where each command's output begins. A percent sign or control character in the
+# directory is written as % and two hex digits, which the terminal decodes, so that no name can end
+# the sequence and begin another. The prompt's marks are in the prompt so they are written wherever
+# zsh writes it, as often as it does, and are kept if a later .zshrc sets its own PROMPT.
 _desktop_prompt_start=$'%{\e]133;A\a%}'
 _desktop_prompt_end=$'%{\e]133;B\a%}'
 _desktop_precmd() {
-  local code=$?
+  local code=$? MATCH MBEGIN MEND
+  setopt localoptions extendedglob
+  local directory=${PWD//(#m)[%$'\x01'-$'\x1f'$'\x7f']/%${(l:2::0:)$(([##16]#MATCH))}}
   print -rn -- $'\e]133;D;'$code$'\a'
-  print -rn -- $'\e]7;file://'"${HOST}${PWD//\%/%25}"$'\e\\'
+  print -rn -- $'\e]7;file://'"${HOST}${directory}"$'\e\\'
   if [[ $PROMPT != $_desktop_prompt_start* ]]; then
     PROMPT=$_desktop_prompt_start$PROMPT$_desktop_prompt_end
   fi

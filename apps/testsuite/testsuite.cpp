@@ -9291,6 +9291,10 @@ static int useZle() {
           Step{"frob al\t\r"},
           // The system's settings, which a user's .zshrc sources, parse.
           Step{"/Desktop/Tools/zsh -n /Desktop/Data/Zsh/zshrc && print -- system-zshrc\r"},
+          // They name the directory to the terminal with its control characters encoded, so a name
+          // cannot hold a sequence of its own.
+          Step{"/Desktop/Tools/zsh -c 'source /Desktop/Data/Zsh/zshrc; mkdir -p $1 && cd $1 && "
+               "_desktop_precmd' zsh $'/tmp/a%\\e]2;b\\a\\x7f\u00e9'\r"},
           // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
           Step{"echo xy\33[D\4\r"},
           // On an empty line the same byte tells ZLE to exit.
@@ -9426,6 +9430,10 @@ static int useZle() {
   }
   if (!hasOutputLine("system-zshrc")) {
     debugf("  /Desktop/Data/Zsh/zshrc is not there for a .zshrc to source, or does not parse.\n");
+    ++failures;
+  }
+  if (text.find("/tmp/a%25%1B]2;b%07%7F\u00e9\33\\") == std::string::npos) {
+    debugf("  a directory's name was not encoded as the terminal was told of it.\n");
     ++failures;
   }
   if (!hasOutputLine("widget-: fc-target")) {
