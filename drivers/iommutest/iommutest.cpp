@@ -273,6 +273,27 @@ private:
     if (transfer(gone) != kRefused) {
       failures.emplace_back("a write to unmapped memory was not refused");
     }
+
+    // Enough for a large page: one run from a multiple of its size, which the unit may map with one
+    // where the memory behind it is one too.
+    constexpr size_t kLarge = 2 << 20;
+    std::vector<uint64_t> addresses(kLarge / kPageSize);
+    auto large = map(access_.allocate(kLarge, 0, addresses.data()), kLarge);
+    if ((addresses.front() % kLarge) ||
+        (addresses.back() != addresses.front() + kLarge - kPageSize)) {
+      failures.emplace_back("2 MB of memory is not one aligned run");
+    }
+
+    large.words[(kLarge - kPageSize) / sizeof(uint32_t)] = 0;
+    if ((transfer(addresses.back()) == kRefused) ||
+        (large.words[(kLarge - kPageSize) / sizeof(uint32_t)] != kPattern)) {
+      failures.emplace_back("a write to the last page of 2 MB did not land");
+    }
+
+    access_.unmap(large.pages);
+    if (transfer(addresses.back()) != kRefused) {
+      failures.emplace_back("a write to 2 MB of unmapped memory was not refused");
+    }
   }
 
   base::Device access_;

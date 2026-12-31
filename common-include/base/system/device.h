@@ -103,9 +103,11 @@ SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescrip
 //
 // For a translated device (kDeviceTranslated) the addresses are the translation's own, by default
 // taken from the ranges the memory map gives as RAM, and the pages behind them come from anywhere;
-// a run is contiguous only in device addresses. Where the IOMMU's pages are larger than the
-// processor's, the pageset is `size` rounded up to whole ones, and `addresses` still receives one
-// for each page of `size`. Otherwise the addresses are the pages' physical ones.
+// a run is contiguous only in device addresses. Without kDeviceContiguous they are one run too,
+// from a multiple of 2 MB for memory at least that long, and of 64 KB for memory at least that, so
+// a device with pages of those sizes can map it with them. Where the IOMMU's pages are larger than
+// the processor's, the pageset is `size` rounded up to whole ones, and `addresses` still receives
+// one for each page of `size`. Otherwise the addresses are the pages' physical ones.
 //
 // Requires kAllocate on the device. The pages are charged to the calling process, as
 // pagesetCreate's are. kOutOfBounds for a contiguous size larger than the allocator's largest

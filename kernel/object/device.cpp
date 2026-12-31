@@ -29,6 +29,19 @@ size_t runAlignment(size_t pages) {
 
   return alignment;
 }
+
+// The alignment of the rest of a device's memory in a translation: the largest page a device maps
+// that the memory fills, 2 MB or 64 KB, as a GPU's page tables have. Its pages come in blocks as
+// large, so the IOMMU can map them with pages of its own as large too.
+size_t scatterAlignment(size_t pages) {
+  for (auto large : {size_t{2} << 20, size_t{64} << 10}) {
+    if (pages * kPageSize >= large) {
+      return large;
+    }
+  }
+
+  return kPageSize;
+}
 } // namespace
 
 Device::Device(uint32_t requester, iommu::Translation *translation, const DevicePorts *ports,
@@ -109,7 +122,7 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
     std::vector<physaddr_t> frames;
     created = Pageset::createScatter(size, kNoAddressLimit, frames,
                                      static_cast<unsigned>(std::countr_zero(unitPage / kPageSize)));
-    auto alignment = contiguous ? runAlignment(frames.size()) : kPageSize;
+    auto alignment = contiguous ? runAlignment(frames.size()) : scatterAlignment(frames.size());
     auto address = translation_->map(frames.data(), frames.size(), limit, alignment);
     created->deviceAddress_ = address;
 

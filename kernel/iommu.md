@@ -55,7 +55,7 @@ none.
 
 A translated device's addresses are allocated per translation from the ranges the memory map gives
 as RAM, lowest first, above the first megabyte (`Unit::deviceAddresses` in
-[iommu.h](include/kernel/iommu.h)). That rule does three things:
+[iommu.h](include/kernel/iommu.h)). These rules do four things:
 
 - **A device address never names device registers.** Without ACS on the path, a switch routes a
   write inside a peer's BAR straight to the peer without passing the IOMMU, and AMD-Vi takes writes
@@ -70,6 +70,9 @@ as RAM, lowest first, above the first megabyte (`Unit::deviceAddresses` in
   allocator's largest block applies only to untranslated devices. A run is aligned as an allocator
   block of its size would be, up to the largest block's 4 MB, so drivers see the same alignment
   either way.
+- **Other memory is one run too,** starting at a multiple of 2 MB if it is at least that long, and of
+  64 KB if it is at least that. Its pages come from the largest blocks free, so a GPU can map it with
+  pages of those sizes.
 
 Physical pages are taken highest region first ([memory.md](memory/memory.md#physical-memory-layout))
 and device addresses lowest first, so a device address is rarely its page's physical address. An

@@ -731,9 +731,10 @@ selects PPGTT mode.
   address aligned alike, and no table holds the place; otherwise 4 KB entries, each marked as
   one of a 64 KB run (`XE_PTE_PS64`) where its aligned 64 KB lies within the mapping and its
   memory runs on from a 64 KB-aligned address, so the GPU can hold the run as one translation.
-  The kernel gives a buffer its pages in the largest blocks free up to 2 MB, each aligned to its
-  size (`deviceAllocate`), so how much of it takes larger entries depends on how fragmented memory
-  is. xe's compact tables of 64 KB entries are not used.
+  Behind the IOMMU a buffer is one run of device addresses, aligned to 2 MB or 64 KB if it is that
+  long (`deviceAllocate`), so all of it but its end can take larger entries. With `iommugpu=0` the
+  addresses are its pages', in the largest blocks free up to 2 MB, and how much of it can depends
+  on how fragmented memory is. xe's compact tables of 64 KB entries are not used.
 - A mapping or unmapping that covers part of a larger leaf splits it into a table of its pieces,
   and one that covers part of a hinted 64 KB run takes the hint off the rest of it.
 - Mapping needs no invalidation: a job in a VM with scratch pages invalidates the engine's
