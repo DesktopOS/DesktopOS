@@ -25,6 +25,19 @@ void TrashView::hold(Items items) {
   }
   auto row = current_.get();
   auto current = row && *row < items_.size() ? items_[*row].held : std::string();
+
+  std::set<std::string_view> kept;
+  for (const auto &item : items) {
+    kept.insert(item.held);
+  }
+  auto stays = [&](size_t index) { return kept.contains(items_[index].held); };
+  if (auto rows = selection_.get();
+      !held.empty() &&
+      std::ranges::none_of(held, [&](const auto &one) { return kept.contains(one); })) {
+    auto next = ui::files::beside(*rows.begin(), *rows.rbegin(), items_.size(), stays);
+    held = next ? std::set{items_[*next].held} : std::set<std::string>();
+  }
+
   items_ = std::move(items);
   std::map<std::string, uint64_t> sizes;
   for (auto &item : items_) {

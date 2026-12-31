@@ -4402,6 +4402,22 @@ void trashView() {
   click(tree, ui::TableGeometry::of(list).columns[0].x + 20, list.bounds.y + 9);
   show();
   check(names() == "a.txt,b.txt*,new.txt,set,", "a header sorts it, keeping the selection");
+
+  // The next row is selected once what was has gone, or else the one before.
+  auto drop = [&](std::string_view from) {
+    std::erase_if(items, [&](const auto &item) { return item.from == from; });
+    trash.hold(items);
+    show();
+  };
+  drop("/Home/Notes/b.txt");
+  check(names() == "a.txt,new.txt*,set,", "an item gone leaves the next one selected");
+  drop("/Home/a.txt");
+  check(names() == "new.txt*,set,", "one not selected leaves the selection");
+  click(tree, 40, y(1));
+  drop("/Home/set");
+  check(names() == "new.txt*,", "the last leaves the one before it");
+  drop("/Home/new.txt");
+  check(names().empty(), "and an empty Trash nothing");
   tree.find("toolbar/back")->element.action.invoke();
   check(left == 1, "Back leaves it");
 }
@@ -5750,6 +5766,54 @@ void browsing() {
   ui::Lifetime carrierOwner;
   carrierTree.update(carrier.view("browser", carrierOwner));
   carrierTree.layout(400, 300, 0);
+
+  // Entries on their way out leave the one in the next row selected.
+  int told = 0;
+  files::Browser leaving(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .selected = [&] { ++told; },
+       .outline = true,
+       .multiple = true});
+  auto give = [&](std::vector<files::Entry> listed) {
+    leaving.listed(asked.back().second, {files::Listing::Status::Listed, std::move(listed)});
+  };
+  auto now = [&] {
+    std::string result;
+    for (const auto *item : leaving.selectedItems()) {
+      result += item->name + (item == leaving.selection() ? "*" : "") + ",";
+    }
+    return result;
+  };
+  leaving.go("/Home");
+  give(entries);
+  leaving.disclose("/Home/Alpha", true);
+  give({{"inner", true, 0, 1}, {"b.txt", false, 1, 1}});
+  // Alpha, inner, b.txt, zed, .hidden, alpha.txt, beta.txt, Gamma.txt.
+  told = 0;
+  leaving.selectPath("/Home/beta.txt");
+  leaving.leave({"/Home/alpha.txt"});
+  check(now() == "beta.txt*," && told == 0, "one not selected changes nothing");
+  leaving.leave({"/Home/beta.txt"});
+  check(now() == "Gamma.txt*," && told == 1, "the next row is selected, and its owner hears");
+  leaving.leave({"/Home/Gamma.txt"});
+  check(now() == "beta.txt*,", "or the one before the last");
+  leaving.selectPath("/Home/Alpha");
+  leaving.leave({"/Home/Alpha"});
+  check(now() == "zed*,", "a folder takes what it holds with it");
+  leaving.selectPaths({"/Home/Alpha/inner", "/Home/zed", "/Home/alpha.txt"}, "/Home/zed");
+  leaving.leave({"/Home/Alpha/inner", "/Home/zed"});
+  check(now() == "alpha.txt*,", "others selected stay so");
+  leaving.selectPaths({"/Home/Alpha/inner", "/Home/alpha.txt"}, "/Home/Alpha/inner");
+  leaving.leave({"/Home/Alpha/inner", "/Home/alpha.txt"});
+  check(now() == "beta.txt*,", "and several leave the one after the last of them");
+  leaving.viewAs(files::View::Columns);
+  leaving.selectPath("/Home/beta.txt");
+  leaving.leave({"/Home/beta.txt"});
+  check(now() == "Gamma.txt*,", "in columns too");
+  leaving.selectPaths({"/Home/Alpha", "/Home/zed", "/Home/.hidden", "/Home/alpha.txt",
+                       "/Home/beta.txt", "/Home/Gamma.txt"});
+  leaving.leave(leaving.selectedPaths());
+  check(now().empty(), "and nothing is selected once everything goes");
   auto zed = ui::TableGeometry::of(*carrierTree.find("files")).row(3);
   carrierTree.press(zed.x + 40, zed.y + 9);
   carrierTree.hover(zed.x + 60, zed.y + 9);

@@ -284,6 +284,21 @@ std::vector<std::string> landed(const std::vector<std::string> &paths, std::stri
 }
 } // namespace
 
+std::optional<size_t> beside(size_t first, size_t last, size_t count,
+                             const std::function<bool(size_t)> &stays) {
+  for (auto row = last + 1; row < count; ++row) {
+    if (stays(row)) {
+      return row;
+    }
+  }
+  for (auto row = first; row-- > 0;) {
+    if (stays(row)) {
+      return row;
+    }
+  }
+  return std::nullopt;
+}
+
 bool Filter::matches(std::string_view file) const {
   if (foldersOnly) {
     return false;
@@ -955,6 +970,54 @@ void Browser::reveal(std::string path) {
   revealing_ = std::move(path);
   rebuild();
   if (revealing_.empty() && options_.selected) {
+    options_.selected();
+  }
+}
+void Browser::leave(const std::vector<std::string> &paths) {
+  const auto &shown = pane().shown;
+  std::set<std::string_view> named(paths.begin(), paths.end());
+  // What is within a folder goes with it, and comes right after it in the table's order.
+  std::vector<bool> leaving(shown.size());
+  std::string_view folder;
+  for (size_t row = 0; row < shown.size(); ++row) {
+    const std::string_view path = shown[row].path;
+    bool with = !folder.empty() && beneath(path, folder);
+    leaving[row] = with || named.contains(path);
+    if (leaving[row] && !with) {
+      folder = path;
+    }
+  }
+
+  auto rows = pane().selection.get();
+  if (auto current = pane().selected.get()) {
+    rows.insert(*current);
+  }
+  std::vector<std::string> left;
+  std::optional<size_t> first, last;
+  for (auto row : rows) {
+    if (row >= shown.size()) {
+      continue;
+    }
+    if (!leaving[row]) {
+      left.push_back(shown[row].path);
+      continue;
+    }
+    first = first.value_or(row);
+    last = row;
+  }
+  if (!last) {
+    return;
+  }
+  if (left.empty()) {
+    auto stays = [&](size_t row) { return !leaving[row]; };
+    if (auto next = beside(*first, *last, shown.size(), stays)) {
+      left.push_back(shown[*next].path);
+    }
+  }
+  const auto *current = selection();
+  selectPaths(left, current ? current->path : std::string());
+  arrange();
+  if (options_.selected) {
     options_.selected();
   }
 }

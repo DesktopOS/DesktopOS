@@ -244,6 +244,10 @@ is deleted and removed once it holds nothing. Nothing leaves it by itself. FAT v
 asks before deleting those for good, as Shift+Delete always does: everything in them goes at once,
 and cannot be undone.
 
+As entries begin to go, either way, the one in the row after the last of them is selected, or the one
+before the first when they end the list, so pressing Delete again deletes the next
+(`Browser::leave`). It stays selected if they cannot be deleted.
+
 What one request deletes is in a folder of the Trash named for the Unix time, with the items in
 folders numbered from 0, beside a record of the same name:
 

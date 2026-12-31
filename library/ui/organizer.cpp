@@ -679,7 +679,10 @@ void Organizer::remove(std::vector<std::string> paths, bool permanently) {
     return;
   }
   if (!permanently) {
-    host_.perform([this, paths = std::move(paths)] { return weighRemoval(paths); });
+    if (paths != weighing_) {
+      weighing_ = paths;
+      host_.perform([this, paths = std::move(paths)] { return weighRemoval(paths); });
+    }
     return;
   }
   bool folders = std::ranges::any_of(paths, [this](const std::string &path) {
@@ -704,12 +707,14 @@ base::Async<bool> Organizer::weighRemoval(std::vector<std::string> paths) {
     co_return false;
   }
   edits_.untrashable(paths, places, false, [this, paths, places](std::vector<std::string> lost) {
+    weighing_.clear();
     if (!lost.empty()) {
       remove(paths, true);
       host_.invalidate();
       return;
     }
     auto what = named(paths);
+    browser_.leave(paths);
     began("Deleting " + what, "Deleted " + what,
           transfers_.trash(paths, places, [this, what](Operations::Result done) {
             did("Delete of " + what, std::move(done.steps));
@@ -813,6 +818,7 @@ void Organizer::removeAsked() {
     return;
   }
   auto what = named(paths);
+  browser_.leave(paths);
   began("Deleting " + what, "Deleted " + what,
         transfers_.remove(std::move(paths), [this](Operations::Result done) { ended(done); }));
 }

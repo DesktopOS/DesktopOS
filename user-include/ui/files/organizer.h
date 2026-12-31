@@ -95,7 +95,8 @@ public:
   // Files `pasted` from the clipboard as cut leave it, unless something else is there by then.
   void transfer(FileList files, std::string folder, bool pasted = false);
   // Moves the selected entries to the Trash, or asks whether to delete them for good where there is
-  // none, or when `permanently` is asked for.
+  // none, or when `permanently` is asked for. As they begin to go, the entry in the next row is
+  // selected (Browser::leave).
   void remove(bool permanently);
   // The same for `paths`, whatever is selected.
   void remove(std::vector<std::string> paths, bool permanently);
@@ -233,6 +234,9 @@ private:
   // undoing, or redoing, that would.
   std::vector<std::string> deleting_;
   bool deletingFolders_ = false;
+  // What was last asked to go to the Trash, until it is known whether it can, so that asking again
+  // meanwhile, as a key held down does, asks once.
+  std::vector<std::string> weighing_;
   bool deletingToUndo_ = false;
   // The pastes whose names clash, the first asked about.
   std::deque<std::unique_ptr<Clashing>> clashing_;

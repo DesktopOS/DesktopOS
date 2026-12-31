@@ -75,6 +75,8 @@ sidebar, leaves it.
 - **Delete…** asks whether to delete the items selected for good.
 - **Empty Trash…** asks whether to delete everything listed for good.
 
+Once the items selected have gone, the one in the next row is selected, as in a folder.
+
 Undo and Redo work as they do in a folder, so putting back is undone by deleting again.
 
 ## Commands

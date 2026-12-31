@@ -116,6 +116,11 @@ inline constexpr std::string_view kUriList = "text/uri-list";
 Export std::vector<window::ClipboardItem> dragItems(const std::vector<std::string> &paths,
                                                     size_t reserve = 0);
 
+// The row to select in a table of `count` once those selected, from `first` to `last`, have gone:
+// the nearest after them that `stays`, or else before them, or none.
+Export std::optional<size_t> beside(size_t first, size_t last, size_t count,
+                                    const std::function<bool(size_t row)> &stays);
+
 // A kind of file a dialog offers, by its name's extension: "Pictures" for png, jpg, jpeg and bmp.
 // No extensions means every file.
 struct Filter {
@@ -297,6 +302,9 @@ public:
   // Selects the shown items with these paths, with the keyboard on `current`, or on the first of
   // them shown when `current` is not. Only the first is selected unless Options::multiple.
   void selectPaths(const std::vector<std::string> &paths, std::string_view current = {});
+  // Entries are on their way out, as those being deleted are, and are no longer selected. With
+  // nothing else selected, the one in the row after the last of them is, or else before the first.
+  void leave(const std::vector<std::string> &paths);
   // Selects the item with this path alone once the table shows it, as an entry just made or
   // renamed is once its folder is listed again: at once if it is shown already. Showing another
   // folder forgets it.

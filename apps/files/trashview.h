@@ -46,7 +46,8 @@ public:
   bool shown() const { return shown_; }
   void show(bool shown) { shown_ = shown; }
 
-  // What is in the Trash. Items selected stay selected, and folders measured keep their sizes.
+  // What is in the Trash. Items selected stay selected, or once they have all gone, the one in the
+  // row after them is, or else before them. Folders measured keep their sizes.
   void hold(Items items);
   // The sizes of folders by where they are held, which are blank until they are given; and the
   // folders without one.
