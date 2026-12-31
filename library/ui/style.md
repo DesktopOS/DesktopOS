@@ -216,23 +216,21 @@ application's. Their colors are a scheme's `hud`: a background covering part of 
 and opaque text, secondary text, search field, selection and rules. `ui::hudColors` makes their
 palette for one of three kinds of surface:
 
-- **The bar** covers `hud.opacity` percent, 88 by default, and rules its own bottom edge. It
-  sits over the wallpaper or a window's title bar, rarely over text.
+- **The bar** covers `hud.barOpacity` percent, 40 by default, so the wallpaper shows through it, and
+  rules its own bottom edge.
 - **What opens over windows**, the launcher, the bar's menus and sliders, the key guide,
-  notifications, windows' menus and the lock screen, covers `hud.popupOpacity` percent, 95 by
-  default, so the text of a window beneath does not ghost through its rows, and has a one-unit
-  `hud.rule` outline (`Colors::outline`), so it has an edge over a dark window. `ui::paint` draws
-  the outline around the window's edge, over what its tree draws.
+  notifications, windows' menus and the lock screen, covers `hud.menuOpacity` percent, 65 by
+  default, and has a one-unit `hud.rule` outline (`Colors::outline`), so it has an edge over a dark
+  window. `ui::paint` draws the outline around the window's edge, over what its tree draws.
 - **A panel within a window** ([`ui::hud`](README.md#layers)), as a film's controls are over the
-  film, covers `hud.panelOpacity` percent, 75 by default, so more of the picture beneath shows
-  through, and draws its own face and one-unit rule.
+  film, covers 75 percent, or everything where `hud.menuOpacity` is 100, and draws its own face and
+  one-unit rule.
 
 With GPU composition the first two are smoked glass: what is beneath them is blurred and darkened
 ([smoked glass](../../services/windows.md#smoked-glass)), so nothing ghosts through however little
-they cover, and they cover `hud.glassOpacity` percent, 75 by default, or their own opacity where
-that is less. At 100 percent they are not glass, and neither is a surface whose own opacity is 100,
-as High Contrast's are. The palette names the glass as `Colors::backdrop`, with the plain color that
-makes up the difference between the two opacities where the compositor draws no glass.
+they cover. Where the compositor draws no glass, a plain color beneath them, `Colors::backdrop`,
+leaves a fifth of what they would let through: by default the bar then covers 88 percent and the
+rest 93. At 100 percent a surface is solid and not glass, as High Contrast's are.
 
 The palette's `Colors::faceOpacity` carries the opacity to the UI host, which then draws into
 [translucent buffers](../../services/windows.md#translucent-windows), and its `Colors::flat` draws
@@ -301,7 +299,8 @@ and unfocused title bar to go with it. The `declarative controls` host test
 ([controls_test.cpp](../../apps/settings/controls_test.cpp)) checks that in each shipped scheme the
 text on the window, face and selection rows, secondary text, selected text, both title bars' text
 and the HUD's text, over glass with white behind it as well, reach WCAG 2's 4.5:1 contrast for text,
-and that disabled text contrasts with the face as much as Standard's does.
+and that disabled text contrasts with the face as much as Standard's does. The bar's secondary text,
+which names empty workspaces, reaches 3:1 over white.
 
 ## Icons
 

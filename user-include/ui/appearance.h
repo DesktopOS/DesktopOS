@@ -60,9 +60,8 @@ struct Colors {
   // buffers.
   uint8_t faceOpacity = 0xff;
 
-  // What window::Window::setBackdrop is given for a window in this palette, whose face then lets
-  // more through than its opacity alone would: with the plain color beneath it, the face is as
-  // opaque as the scheme makes one with nothing blurred behind it.
+  // What window::Window::setBackdrop is given for a window in this palette: what is behind it is
+  // blurred, or where the compositor blurs nothing, this color is drawn over it.
   std::optional<uint32_t> backdrop;
 
   // Whether controls are flat plates rather than bevels: true only in a palette hudColors() makes,
@@ -79,13 +78,11 @@ struct Colors {
   // library/ui/style.md#hud-surfaces.
   struct Hud {
     uint32_t background = 0x00181e2a; // from the accent
-    uint32_t opacity = 88;            // percent, the bar's
-    uint32_t popupOpacity = 95;       // percent, the launcher's, menus' and notifications'
-    uint32_t glassOpacity = 75;       // percent, the bar's and those' over glass; 100 for none
-    uint32_t panelOpacity = 75;       // percent, a HUD panel's within a window, as over a film
+    uint32_t barOpacity = 40;         // percent, as the other; at 100 a surface is not glass
+    uint32_t menuOpacity = 65;        // of all that opens over windows, as the launcher
     uint32_t field = 0x00272e3b;      // from the accent
     uint32_t text = 0x00eef1f5;
-    uint32_t secondaryText = 0x0098a2b0;
+    uint32_t secondaryText = 0x00abb4c1;
     uint32_t selection = 0x00375db7; // from the accent
     uint32_t selectionText = 0x00ffffff;
     uint32_t rule = 0x00383e4c; // from the accent
@@ -119,9 +116,10 @@ Export Colors accented(Colors colors);
 
 // Which of the desktop's own surfaces a HUD palette is for.
 enum class HudSurface : uint8_t {
-  Bar,   // The panel, at `hud.opacity`, which draws its own rule along its bottom edge.
-  Popup, // What opens over windows: at `hud.popupOpacity`, outlined (Colors::outline).
-  Panel, // A panel within a window, as over a film (ui::hud): at `hud.panelOpacity`, outlined.
+  Bar,   // The panel, at `hud.barOpacity`, which draws its own rule along its bottom edge.
+  Popup, // What opens over windows: at `hud.menuOpacity`, outlined (Colors::outline).
+  Panel, // A panel within a window, as over a film (ui::hud): at 75 percent, or opaque where
+         // `hud.menuOpacity` is 100, with nothing behind it blurred, and outlined.
 };
 
 // A palette for one of the desktop's own surfaces, from `colors.hud`: the face is the HUD's

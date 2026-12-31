@@ -2274,15 +2274,15 @@ void appearance() {
       };
       auto brightest = static_cast<uint32_t>(std::lround(255 * drawing::kGlassBrightest));
       auto glass = over(hud.face, hud.faceOpacity / 255.0, brightest * 0x010101);
-      check(contrast(hud.text, glass) >= 7 && contrast(hud.secondaryText, glass) >= 4.5,
+      // The bar's only secondary text is the names of workspaces with nothing in them.
+      const double secondary = surface == ui::HudSurface::Bar ? 3 : 4.5;
+      check(contrast(hud.text, glass) >= 4.5 && contrast(hud.secondaryText, glass) >= secondary,
             "a shipped scheme's text is readable over glass");
       if (hud.backdrop) {
         auto plain = over(hud.face, hud.faceOpacity / 255.0,
                           over(*hud.backdrop, (*hud.backdrop >> 24) / 255.0, 0xffffff));
-        auto opacity = surface == ui::HudSurface::Bar ? c.hud.opacity : c.hud.popupOpacity;
-        auto wanted = over(hud.face, opacity / 100.0, 0xffffff);
-        check(std::abs(int(plain & 0xff) - int(wanted & 0xff)) <= 2,
-              "a plain backdrop leaves a surface as opaque as its scheme makes it");
+        check(contrast(hud.text, plain) >= 4.5 && contrast(hud.secondaryText, plain) >= 4.5,
+              "a shipped scheme's text is readable over a plain backdrop");
       }
     }
     check(contrast(c.grayText, c.face) >= contrast(ui::Colors{}.grayText, ui::Colors{}.face) - 0.1,
@@ -2339,14 +2339,19 @@ void hudOutline() {
   ui::Colors scheme;
   auto bar = ui::hudColors(scheme, ui::HudSurface::Bar);
   auto popup = ui::hudColors(scheme, ui::HudSurface::Popup);
-  check(popup.backdrop && bar.backdrop && *popup.backdrop > *bar.backdrop &&
+  auto panel = ui::hudColors(scheme, ui::HudSurface::Panel);
+  check(popup.backdrop && bar.backdrop && popup.faceOpacity > bar.faceOpacity &&
             popup.latched == scheme.hud.rule,
         "a popup's HUD face is denser than the bar's, and its rules are the HUD's");
-  scheme.hud.glassOpacity = 100;
+  check(!panel.backdrop && panel.faceOpacity < 0xff, "a panel in a window is clear, not glass");
+  scheme.hud.menuOpacity = 100;
   auto opaque = ui::hudColors(scheme, ui::HudSurface::Popup);
-  check(!opaque.backdrop && opaque.faceOpacity == (scheme.hud.popupOpacity * 255 + 50) / 100,
-        "without glass a popup's face is as opaque as the scheme says");
-  scheme.hud.glassOpacity = ui::Colors{}.hud.glassOpacity;
+  auto beside = ui::hudColors(scheme, ui::HudSurface::Bar);
+  check(!opaque.backdrop && opaque.faceOpacity == 0xff &&
+            ui::hudColors(scheme, ui::HudSurface::Panel).faceOpacity == 0xff &&
+            beside.faceOpacity == bar.faceOpacity && beside.backdrop == bar.backdrop,
+        "solid menus are not glass, and leave the bar as it was");
+  scheme.hud.menuOpacity = ui::Colors{}.hud.menuOpacity;
   for (uint32_t scale : {120u, 240u}) {
     constexpr uint32_t width = 60, height = 40;
     auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);

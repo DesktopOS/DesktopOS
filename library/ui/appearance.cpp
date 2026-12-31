@@ -145,10 +145,8 @@ Colors schemeColors(const Value &scheme) {
   color(scheme, "hud.text", c.hud.text);
   color(scheme, "hud.secondaryText", c.hud.secondaryText);
   color(scheme, "hud.selectionText", c.hud.selectionText);
-  percent(scheme, "hud.opacity", c.hud.opacity);
-  percent(scheme, "hud.popupOpacity", c.hud.popupOpacity);
-  percent(scheme, "hud.glassOpacity", c.hud.glassOpacity);
-  percent(scheme, "hud.panelOpacity", c.hud.panelOpacity);
+  percent(scheme, "hud.barOpacity", c.hud.barOpacity);
+  percent(scheme, "hud.menuOpacity", c.hud.menuOpacity);
   c = accented(c);
   color(scheme, "selection", c.selection);
   color(scheme, "selectionRow", c.selectionRow);
@@ -185,23 +183,27 @@ Colors accented(Colors colors) {
   return colors;
 }
 
+// How opaque a panel within a window is, in percent, unless the scheme's menus are solid.
+constexpr uint32_t kPanelOpacity = 75;
+
+// How opaque the plain color is that is drawn beneath a surface where the compositor blurs nothing,
+// out of 255. A fifth of what the surface lets through stays, so sharp text below does not ghost
+// through the surface's own.
+constexpr uint32_t kUnblurred = 0xcc;
+
 Colors hudColors(const Colors &colors, HudSurface surface) {
   const auto &hud = colors.hud;
   Colors made = colors;
   made.face = hud.background;
-  const auto opacity = std::min<uint32_t>(surface == HudSurface::Bar     ? hud.opacity
-                                          : surface == HudSurface::Popup ? hud.popupOpacity
-                                                                         : hud.panelOpacity,
-                                          100);
-  auto face = opacity;
-  made.backdrop.reset();
-  if (surface != HudSurface::Panel && opacity < 100 && hud.glassOpacity < 100) {
-    face = std::min(opacity, hud.glassOpacity);
-    // What the face lets through, the plain color covers enough of to leave what `opacity` does.
-    auto plain = 255 - ((100 - opacity) * 255 + (100 - face) / 2) / (100 - face);
-    made.backdrop = plain << 24 | hud.background;
+  auto opacity = std::min(surface == HudSurface::Bar ? hud.barOpacity : hud.menuOpacity, 100u);
+  if (surface == HudSurface::Panel && opacity < 100) {
+    opacity = kPanelOpacity;
   }
-  made.faceOpacity = static_cast<uint8_t>((face * 255 + 50) / 100);
+  made.faceOpacity = static_cast<uint8_t>((opacity * 255 + 50) / 100);
+  made.backdrop.reset();
+  if (surface != HudSurface::Panel && opacity < 100) {
+    made.backdrop = kUnblurred << 24 | hud.background;
+  }
   made.flat = true;
   made.fieldRule.reset();
   made.outline = surface != HudSurface::Bar;

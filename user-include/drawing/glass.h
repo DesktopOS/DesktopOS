@@ -15,8 +15,7 @@
 namespace desktop::drawing {
 
 // The brightest anything seen through the glass gets, as a share of white in sRGB's curve: dark
-// enough that light text over a dark face covering three quarters of it stays readable whatever is
-// behind.
+// enough that light text over a dark face covering part of it stays readable whatever is behind.
 inline constexpr float kGlassBrightest = 0.52f;
 
 // `behind` as it is seen through smoked glass: blurred, by a Gaussian of `sigma` of its pixels that
