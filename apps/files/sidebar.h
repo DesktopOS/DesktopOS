@@ -48,6 +48,10 @@ public:
     // A favorite or volume was opened, or the Trash (kTrash).
     std::function<void(const std::string &path)> opened;
 
+    // A favorite or volume is to be opened aside from the folder shown, in another tab: a middle
+    // press on it, or Open in New Tab in its context menu.
+    std::function<void(const std::string &folder)> aside;
+
     // Files were dropped on the Trash.
     std::function<void(std::vector<std::string> paths)> trashed;
 
@@ -121,7 +125,7 @@ private:
   ui::TableDrop dropping(const ui::TableSpot &at, const ui::DragOffer &offer) const;
   void drop(const ui::TableSpot &at, uint8_t action, std::vector<window::ClipboardItem> items);
 
-  // The folder files dropped on a row go into: the favorite or volume there, or empty for none.
+  // The folder a row stands for: the favorite or volume there, or empty for none.
   std::string folderAt(std::optional<size_t> row) const;
   // Which favorite a drop near a gap between rows goes before.
   size_t landing(size_t gap) const;

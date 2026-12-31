@@ -52,6 +52,8 @@ struct Listing {
   enum class Status : uint8_t { Listed, NotFound, File, Failed };
   Status status = Status::Failed;
   std::vector<Entry> entries;
+  // The volume the folder is on, as stat() numbers it, or zero if that is not known.
+  uint64_t device = 0;
 };
 
 // Paths are absolute and written with single slashes, without a trailing one except for the root.
@@ -179,6 +181,17 @@ public:
     // A file was opened: double-clicked, or Enter pressed on it.
     std::function<void(const Item &)> opened;
 
+    // Enter was pressed with several entries selected. Without it, only the one the keyboard is on
+    // is opened.
+    std::function<void(std::vector<Item>)> several;
+
+    // A folder was opened aside from the one shown, as in another tab: a middle press on it in the
+    // table, or on a part of the path. Without it, a middle press does nothing.
+    std::function<void(const std::string &folder)> aside;
+
+    // The folder `~` stands for in the address bar.
+    std::string home = "/Home";
+
     // The selection changed, by input or by a listing arriving.
     std::function<void()> selected;
 
@@ -211,7 +224,8 @@ public:
     // One of those buttons changed the view, for an owner that keeps it.
     std::function<void()> viewed;
 
-    // A press on a header changed what the entries are sorted by (sorting()).
+    // A press on a header, or sortOn() or reverse(), changed what the entries are sorted by
+    // (sorting()).
     std::function<void()> sorted;
 
     // Rows dragged out of the table carry their entries (dragItems), to be moved or copied: a
@@ -288,6 +302,15 @@ public:
   bool showsHidden() const { return showHidden_; }
   void filter(Filter filter);
 
+  // Opens a field in the toolbar, with the keyboard in it, that narrows the folder shown to the
+  // entries whose names hold what is typed there, ignoring case; a folder opened in the outline
+  // stays while something in it does. The first entry left is selected when none was, and Enter
+  // opens the selection. widen() closes it, as showing another folder does.
+  void narrow();
+  void widen();
+  bool narrowing() const { return asked_ != 0; }
+  static constexpr std::string_view kFilter = "filter"; // the field's key
+
   // The folder shown, which among columns is the one the selection is in, and its entries as its
   // table shows them: filtered and sorted, with the contents of each folder opened in the outline
   // beneath it.
@@ -334,9 +357,12 @@ public:
   bool canForward() const { return history_.canForward(); }
   bool canUp() const { return !folder_.empty() && folder_ != "/"; }
 
-  // What the status line says: how many items there are, how many are hidden and how many
-  // selected, when more than one is, or why a folder could not be shown.
+  // What the status line says: how many items there are, how many are selected, when more than one
+  // is, and what the files among them come to, how many are hidden and how much room the volume
+  // has, or why a folder could not be shown.
   std::string status() const;
+  // How many bytes are free on the volume of `folder`, for the status line, once its owner knows.
+  void room(std::string_view folder, uint64_t bytes);
   // Says something in the status line until another folder is shown, as an application does about
   // a file it cannot open.
   void report(std::string message) { message_ = std::move(message); }
@@ -368,8 +394,13 @@ public:
   // columns the one for the folder shown.
   std::string keyboard() const;
 
-  // Opens the selected entry: a folder is shown, and a file goes to `opened`.
+  // Opens the selected entry: a folder is shown, and a file goes to `opened`. Several go to
+  // Options::several.
   void open();
+
+  // A path as a person types one, with a `~` it begins with, alone or before a slash, made the home
+  // folder.
+  std::string expand(std::string_view typed) const;
 
   // Where files dropped on the table go, for the row at an index or for none below the rows: into a
   // folder, into the folder holding a file, and into the folder shown below the rows. `row` is the
@@ -391,6 +422,10 @@ public:
   // and gives it back.
   TableSort sorting() const { return sort_.get(); }
   void sortBy(TableSort by);
+  // Sorts by a column as a press on its header does, which turns the order around when it is the
+  // one sorted by; and turns it around. Both tell Options::sorted.
+  void sortOn(std::string_view column);
+  void reverse();
 
   // Sorts and writes the table by another locale's conventions.
   void conventions(locale::Locale locale);
@@ -436,6 +471,25 @@ private:
            unsigned depth);
   static void select(Pane &pane, std::set<size_t> rows, std::optional<size_t> keyboard);
 
+  // Whether an entry is shown at all, and whether what is typed in the filter field keeps it.
+  bool visible(const Entry &entry) const;
+  bool kept(const Entry &entry, const std::string &path) const;
+  // What was typed in the filter field changed.
+  void narrowed();
+
+  // What was typed in the address bar changed: lists the folder it is in, to complete it from.
+  void typing();
+  // The folder what is typed there is in, and the name begun there, or nothing to complete.
+  struct Begun {
+    std::string folder;
+    std::string name;
+    size_t at = 0; // where the name begins
+  };
+  std::optional<Begun> begun() const;
+  // The entries of a folder listed for the table or for completing a path, or null.
+  const std::vector<Entry> *entriesOf(const std::string &folder) const;
+  Completion completion() const;
+
   // The column view: the panes there are for the folder shown, and then for a folder selected in
   // it, listing those not listed yet; going to another column, to the one after with its first
   // entry selected, and hearing that the selection in one changed; and scrolling one into view.
@@ -471,6 +525,15 @@ private:
   uint64_t arrivals_ = 0; // how many times a folder gone to has been shown (Crumbs::edition)
   bool showHidden_ = true;
   Filter filter_;
+  State<std::string> sought_{std::string()}; // what is typed in the filter field
+  uint64_t asked_ = 0;                       // how many times it was asked for, or 0 while closed
+  std::optional<uint64_t> room_;             // free on the volume of the folder shown
+  // The folder being typed in the address bar, listed to complete it from.
+  struct Completing {
+    std::string folder;
+    uint64_t request = 0;
+    std::vector<Entry> entries;
+  } completing_;
   std::string message_, activity_;
   std::set<std::string> dimmed_;
   // The name being edited: whose, what is typed, whether the entry has been shown since, and what

@@ -29,9 +29,20 @@ bar](#the-address-bar), and with `Options::views` a button for each of the [view
 Forward go through the folders shown, and Up shows the folder holding this one with this one
 selected.
 `commands` gives the window these and Refresh as [commands](commands.md), on Super+[, Super+],
-Alt+Up and F5, each enabled while the browser can do it. Alt+Left and Alt+Right go back and forward
+Alt+Up and F5, each enabled while the browser can do it, with [Filter](#filtering) on Super+F and the
+Sort By menu ([Details](#details)). Alt+Left and Alt+Right go back and forward
 too ([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word. Backspace when focus is not in a text field
 goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
+
+The status line says how many entries are shown, how many of them are selected and how large the
+files among those are, how many are [hidden](#hidden-files), and how much room is free on the
+folder's volume: `12 items, 3 selected (4.5 MB), 2 hidden, 120 GB free`. The room is asked of the
+namespace after each listing (`Browser::room`), and left out where the volume is read only or does
+not say.
+
+A middle press on a folder in the table, or on a part of the path, gives it to `Options::aside`,
+which the Files application opens in [another
+tab](../../apps/files/README.md#opening-files), and leaves the folder shown as it is.
 
 An owner can put parts of its own left of the table (`Options::beside`), as the Files application puts
 its [sidebar](../../apps/files/README.md#the-sidebar).
@@ -43,9 +54,24 @@ The address bar is a [path field](README.md#path-fields): it shows the folder's 
 the folder left selected, as Up does. Pressing beside them edits the path as text; Enter goes to it,
 relative to the folder shown, with `.` and `..` resolved. A path naming a file shows its folder with
 the file selected. A path that cannot be listed leaves the folder as it was and the path as it was
-typed, and the status line says why. Escape, or going elsewhere in the window, puts back the
+typed, and the status line says why. A path that begins with `~`, alone or before a slash, begins at
+the home folder (`Options::home`). Escape, or going elsewhere in the window, puts back the
 folder's path. The folder being listed again as something in it changes leaves alone what is being
 typed.
+
+As a folder's name is typed, the rest of the first by name that begins so, ignoring case, is shown
+after the caret in gray, and Tab, Right or End takes it, with a slash after it for the next. The names
+come from the folder the path typed so far names, listed through the owner where the browser has not
+listed it already. A hidden folder is offered only while hidden files are shown or once a dot is
+typed.
+
+### Filtering
+
+Filter, on Super+F, opens a field after the address bar (`Browser::narrow`) that leaves in the folder
+shown only the entries whose names hold what is typed in it, ignoring case. A folder open in the
+outline stays while something in it does. The first entry left is selected when none was, Enter opens
+the selection, and Down moves to the entries. Escape closes the field and shows everything again, and
+so does showing another folder. Columns beside the folder shown are not filtered.
 
 ### Views
 
@@ -89,10 +115,11 @@ whichever column the table is sorted by and whichever way; within each, names an
 the locale's collation, with runs of digits by their value (`file2` before `file10`) and then by
 their bytes, so the order is the same every time, and ties in size, type or time go by name;
 descending turns all of that around. The table starts sorted by name, A to Z, and pressing a column's
-header sorts by it or turns the order around.
+header sorts by it or turns the order around, as choosing it in the Sort By menu does in any view
+(`sortOn`), where Descending turns it around too (`reverse`).
 Sorting keeps the selected entry selected. The sort is the browser's, whichever folder it shows:
 `sorting` gives it, `sortBy` takes it back, so an owner can keep it, and `Options::sorted` says when
-a press on a header changed it. Sizes are in units of 1024 with one decimal below ten
+a person changed it. Sizes are in units of 1024 with one decimal below ten
 (`1.5 KB`, `12 KB`), and times are the locale's short local date and time, both in the locale's
 numbers. The locale is `Options::locale`, en-US unless the owner gives another, and
 `conventions` changes it: the Files window follows the [region settings](../locale.md), and the Open
@@ -161,34 +188,36 @@ status line counts the hidden entries left out.
 
 A browser selects one entry unless it is made with `Options::multiple`, which lets its table
 select several as a [table](README.md#tables) does: Control with a press adds an entry or takes
-one away, Shift with a press or a navigation key selects a run of them, and Super+A selects every
-entry shown. `selection` is the entry the keyboard is on, which a preview follows and which
+one away, Shift with a press or a navigation key selects a run of them, a drag from beside the names
+or between tiles selects those the box it draws touches, and Super+A selects every entry shown.
+Typing selects the next entry whose name begins with what is typed, or else holds it. `selection` is the entry the keyboard is on, which a preview follows and which
 opening, the toolbar's Up and the file dialogs act on; `selectedItems` is every entry selected, in
 the table's order. `selectedPaths` leaves out an entry within a folder also selected, which goes
 with the folder, and is what cutting, copying, dragging and deleting take. The selection is kept by
 path as the rows change: when the folder is listed again, sorted or filtered, and when a folder
 opened beneath it is listed or closed, which leaves out what was selected among its contents and,
-when the keyboard was on one of them, selects the folder. With more than one selected, the status
-line counts them. The Files application's browser and a file dialog's select several; a dialog
-chooses only the entry the keyboard is on.
+when the keyboard was on one of them, selects the folder. The Files application's browser and a file
+dialog's select several. Enter gives them all to `Options::several`, which the Files application
+opens; a dialog, which has none, chooses only the entry the keyboard is on.
 
 ## Cut, copy, paste and delete
 
 An `Organizer` does these for a browser in the window showing it, the Files application's and each
 file dialog's alike. Its items close the table's context menu (`Organizer::menu`), after the
 owner's own, which open and preview the selection: Cut, Copy and Paste, Paste Into Folder on a
-folder, then Rename and Delete, then New Folder ([below](#new-folders-and-renaming)). A secondary
-press selects the row under it first, unless it is among several selected, or nothing below the
-rows, where only Paste and New Folder are offered; with several selected, the menu offers Preview,
-Cut, Copy, Paste, Delete and New Folder, and Paste Into Folder, Rename and opening are left out.
-Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, Delete moving
-to [the Trash](#the-trash) and Shift+Delete deleting for good, while the table has focus, as the
-owner says, and `Organizer::history` gives Super+Z and Super+Shift+Z [undoing and redoing](#undo),
-unless text is being edited; in the address bar or a dialog's File name field they edit its text as
-usual.
+folder, Duplicate, then Rename and Delete, then New Folder ([below](#new-folders-and-renaming)). A
+secondary press selects the row under it first, unless it is among several selected, or nothing below
+the rows, where only Paste and New Folder can be chosen; with several selected, Paste Into Folder is
+left out and Rename cannot be chosen.
+Its commands (`Organizer::commands`) give Super+X, Super+C and Super+V the first three, Super+D
+Duplicate, Delete moving to [the Trash](#the-trash) and Shift+Delete deleting for good, while the
+table has focus, as the owner says, and `Organizer::history` gives Super+Z and Super+Shift+Z [undoing
+and redoing](#undo), unless text is being edited; in the address bar or a dialog's File name field
+they edit its text as usual.
 Paste goes into the folder holding the selection, which in an outline may be one opened beneath
 the folder shown, or into the folder shown when nothing is selected; Paste Into Folder goes into
-the selected folder. Cut, Copy and Delete take every entry selected (`selectedPaths`).
+the selected folder. Cut, Copy, Duplicate and Delete take every entry selected (`selectedPaths`).
+Duplicate copies each into the folder it is in, under a copy name, and leaves the clipboard as it was.
 
 Cutting or copying writes the clipboard in [two formats](../../services/windows.md#clipboard):
 `application/x-desktop-files` (`kClipboardFiles`), holding `cut` or `copy` and then each path,
@@ -850,10 +879,8 @@ a decode another overtakes.
 
 ## Limitations
 
-- Only the details view has a header to change the sort with; the others keep the one it was given.
-- A rubber band dragged over the rows does not select them.
 - What was replaced is put back with the capitals the file that replaced it had, where they differ.
-- Opening acts on the entry the keyboard is on, not on every entry selected.
+- A file dialog opens or chooses the entry the keyboard is on, not every entry selected.
 - A file that fails to copy cannot be tried again from the notice. Closing a file dialog during a
   paste or delete cancels it without asking.
 - A preview of a document other than a PDF shows only the picture it carries, if any, never its

@@ -5372,6 +5372,162 @@ void notices() {
         "a name too long for a status is cut");
 }
 
+// Finding what is in a folder and going on from it: the filter field, sorting from the menu, what
+// the status line counts, opening several entries and folders aside, and completing a path.
+void finding() {
+  namespace files = ui::files;
+  std::vector<std::pair<std::string, uint64_t>> asked;
+  std::vector<std::string> aside, opened;
+  std::vector<size_t> several;
+  int sorts = 0;
+  files::Browser browser(
+      {.load = [&](std::string path, uint64_t request) { asked.emplace_back(path, request); },
+       .opened = [&](const files::Item &item) { opened.push_back(item.name); },
+       .several = [&](std::vector<files::Item> items) { several.push_back(items.size()); },
+       .aside = [&](const std::string &folder) { aside.push_back(folder); },
+       .home = "/Users/me",
+       .outline = true,
+       .multiple = true,
+       .sorted = [&] { ++sorts; }});
+  auto answer = [&](std::vector<files::Entry> listed) {
+    auto [path, request] = asked.back();
+    browser.listed(request, {files::Listing::Status::Listed, std::move(listed)});
+    return path;
+  };
+  auto names = [&] {
+    std::string result;
+    for (const auto &item : browser.shown()) {
+      result += item.name + ",";
+    }
+    return result;
+  };
+  browser.go("/Home");
+  answer({{"Music", true, 0, 9},
+          {"Movies", true, 0, 1},
+          {"holiday music.txt", false, 2048, 3},
+          {"notes.txt", false, 1024, 2},
+          {".config", true, 0, 1}});
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto show = [&] {
+    check(tree.update(browser.view("browser", owner)), "the browser declares");
+    tree.layout(600, 300, 0);
+  };
+  show();
+  tree.focusOn(tree.find("files")->id);
+
+  // The filter field, which narrows the folder shown and leaves with it.
+  check(!tree.find(files::Browser::kFilter), "there is no filter field until it is asked for");
+  browser.narrow();
+  show();
+  check(browser.narrowing() && ui::names(tree.focus(), files::Browser::kFilter),
+        "the filter field has the keyboard as it appears");
+  tree.text("MUS");
+  show();
+  check(names() == "Music,holiday music.txt," && browser.selection() &&
+            browser.selection()->name == "Music",
+        "typing leaves the entries holding it, the first selected");
+  check(browser.status().starts_with("2 items"), "which the status line counts");
+  tree.key(ui::Key::Enter);
+  check(asked.back().first == "/Home/Music", "Enter opens the one selected");
+  browser.go("/Home");
+  answer({{"Music", true, 0, 9}, {"notes.txt", false, 1024, 2}});
+  browser.disclose("/Home/Music", true);
+  answer({{"song.flac", false, 1, 1}, {"list.txt", false, 1, 1}});
+  tree.text("ic");
+  tree.key(ui::Key::Backspace);
+  tree.key(ui::Key::Backspace);
+  tree.key(ui::Key::Backspace);
+  tree.key(ui::Key::Backspace);
+  tree.key(ui::Key::Backspace);
+  tree.text("song");
+  check(names() == "Music,song.flac,", "a folder opened stays for what is in it");
+  browser.widen();
+  show();
+  check(!browser.narrowing() && names() == "Music,list.txt,song.flac,notes.txt,",
+        "closing the field shows everything");
+  browser.narrow();
+  show();
+  tree.text("zzz");
+  browser.disclose("/Home/Music", false);
+  browser.go("/Elsewhere");
+  answer({{"b.txt", false, 1, 1}});
+  check(!browser.narrowing() && names() == "b.txt,", "as showing another folder does");
+
+  // Sorting other than from a header.
+  browser.go("/Home");
+  answer({{"b", false, 1, 1}, {"a", false, 3, 1}, {"c", false, 2, 1}});
+  browser.sortOn(files::kSize);
+  check(names() == "a,c,b," && sorts == 1, "sorting by size starts with the largest");
+  browser.sortOn(files::kSize);
+  check(names() == "b,c,a," && sorts == 2, "and again turns it around");
+  browser.sortOn(files::kName);
+  check(names() == "a,b,c,", "names start with the first");
+  browser.reverse();
+  check(names() == "c,b,a," && browser.sorting().descending, "or the last once reversed");
+  browser.reverse();
+
+  // The status line's size of the files selected, and the room there is.
+  browser.selectPath("/Home/a");
+  check(browser.status() == "3 items, 1 selected (3 bytes)", "a file selected has its size");
+  browser.room("/Elsewhere", 5);
+  check(browser.status() == "3 items, 1 selected (3 bytes)", "room elsewhere is not this one's");
+  browser.room("/Home", 2048);
+  check(browser.status() == "3 items, 1 selected (3 bytes), 2.0 KB free", "nor is this one's lost");
+
+  // Opening several at once, and folders aside.
+  show();
+  tree.focusOn(tree.find("files")->id);
+  tree.selectAll();
+  tree.key(ui::Key::Enter);
+  check(several == std::vector<size_t>{3} && opened.empty(), "Enter opens all of those selected");
+  browser.go("/Home/Music");
+  answer({{"Albums", true, 0, 1}, {"a.flac", false, 1, 1}});
+  show();
+  auto rows = ui::TableGeometry::of(*tree.find("files"));
+  check(tree.aside(40, rows.row(0).y + 9) &&
+            aside == std::vector<std::string>{"/Home/Music/Albums"} &&
+            browser.folder() == "/Home/Music",
+        "a middle press on a folder opens it aside");
+  tree.aside(40, rows.row(1).y + 9);
+  check(aside.size() == 1, "but not on a file");
+
+  // The address bar's completion.
+  auto type = [&](std::string_view text) {
+    tree.act("address", ui::Act::Focus);
+    tree.selectAll();
+    tree.text(std::string(text));
+    show();
+  };
+  auto address = [&] {
+    tree.selectAll();
+    auto target = tree.textTarget();
+    return target ? target->selected : std::string();
+  };
+  auto requests = asked.size();
+  type("al");
+  check(asked.size() == requests && tree.key(ui::Key::Tab) && address() == "Albums/",
+        "a folder's name is completed from the folder shown, ignoring case");
+  type("/Vol");
+  check(asked.back().first == "/", "or from the folder typed, once it is listed");
+  answer({{"Volumes", true, 0, 1}, {"Volatile.txt", false, 1, 1}});
+  show();
+  tree.key(ui::Key::End);
+  check(address() == "/Volumes/", "as End does, passing over files");
+  type("~/Doc");
+  check(asked.back().first == "/Users/me", "the home folder is typed as ~");
+  answer({{"Documents", true, 0, 1}});
+  show();
+  tree.key(ui::Key::Right);
+  check(address() == "~/Documents/", "and stays so as it is completed");
+  tree.key(ui::Key::Enter);
+  check(asked.back().first == "/Users/me/Documents", "until it is shown");
+  answer({});
+  type("zz");
+  tree.key(ui::Key::Tab);
+  check(!ui::names(tree.focus(), "address"), "with nothing to complete, Tab leaves the field");
+}
+
 // Browsing folders without a volume: paths, sorting, sizes, and a Browser and FileDialog given
 // listings by hand, as the Files application and the dialogs are given them by the system.
 void browsing() {
@@ -6974,6 +7130,7 @@ int tests(const char *output) {
   editingNames();
   trashView();
   tableSelections();
+  finding();
   browsing();
   browserViews();
   notices();

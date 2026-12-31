@@ -36,6 +36,11 @@
 // The Files application: a window browsing folders. See apps/files/README.md.
 namespace desktop {
 namespace {
+std::string homeFolder() {
+  const char *home = std::getenv("HOME");
+  return home && *home == '/' ? ui::files::normalize(home) : "/Home";
+}
+
 class Files {
   // Counts a coroutine of this application's, so stopping waits for it.
   struct Work {
@@ -56,6 +61,9 @@ public:
                    ui::files::load(executor_, host, browser_, lifetime_, std::move(path), request);
                  },
              .opened = [this](const ui::files::Item &item) { openFile(item.path); },
+             .several = [this](std::vector<ui::files::Item> items) { openAll(std::move(items)); },
+             .aside = [this](const std::string &folder) { openAside(folder); },
+             .home = homeFolder(),
              .selected =
                  [this] {
                    titled();
@@ -270,7 +278,7 @@ private:
   std::vector<ui::Command> commands() {
     auto commands = ui::files::commands(browser_);
     bool table = ui::names(host.tree().focus(), contents());
-    bool asked = choosing_ || shares_.asking() || volumes_.asking();
+    bool asked = choosing_ || shares_.asking() || volumes_.asking() || !many_.empty();
     if (trash_.shown()) {
       for (auto &command : commands) {
         command.enabled = command.id == "back" || command.id == "refresh";
@@ -317,11 +325,30 @@ private:
                           .enabled = chosen,
                           .run = [this] { erase(trash_.selected()); }});
     } else {
+      bool free = !browser_.folder().empty() && !asked && !organizer_.asking();
+      commands.push_back({.id = "open-tab",
+                          .title = "Open in New Tab",
+                          .separated = true,
+                          .keywords = {"window", "folder", "duplicate"},
+                          .chord = chord("Super+T"),
+                          .enabled = free,
+                          .run = [this] { openAside(folderMeant()); }});
+      commands.push_back({.id = "terminal",
+                          .title = "Open Terminal Here",
+                          .keywords = {"shell", "console", "command", "zsh"},
+                          .chord = chord("Super+Shift+T"),
+                          .enabled = free,
+                          .run = [this] { openFile(folderMeant(), "Terminal"); }});
       commands.push_back(preview_.command(browser_, table && !asked && !organizer_.asking()));
-      commands.back().separated = true;
       std::ranges::move(organizer_.history(!host.tree().textTarget(), asked),
                         std::back_inserter(commands));
       std::ranges::move(organizer_.commands(table, asked), std::back_inserter(commands));
+      commands.push_back({.id = "copy-path",
+                          .title = "Copy Path",
+                          .keywords = {"clipboard", "name", "location"},
+                          .chord = chord("Super+Shift+C"),
+                          .enabled = free,
+                          .run = [this] { copyPath(); }});
     }
     commands.push_back(
         {.id = "empty-trash",
@@ -435,6 +462,9 @@ private:
     }
     if (volumes_.asking()) {
       root.popups.push_back(volumes_.question());
+    }
+    if (!many_.empty()) {
+      root.popups.push_back(manyQuestion());
     }
     if (organizer_.asking()) {
       root.popups.push_back(organizer_.question());
@@ -597,10 +627,11 @@ private:
   }
 
   // The table's context menu: opening the selected entry, with the application chosen for it or
-  // another, previewing it, then cutting, copying and deleting it and pasting beside it, or into it
-  // when it is a folder, as the organizer offers, and keeping the folders selected, or with nothing
-  // selected the folder shown, as favorites. With several selected, it offers only previewing the
-  // one pressed, and cutting, copying, pasting, deleting and keeping them all.
+  // another, or a folder in another tab or a Terminal, previewing it, then cutting, copying and
+  // deleting it and pasting beside it, or into it when it is a folder, as the organizer offers,
+  // copying its path, and keeping the folders selected as favorites. With several selected, it
+  // offers previewing the one pressed, and the rest that acts on them all. With nothing selected,
+  // it is about the folder shown, and offers what to sort by.
   std::vector<ui::Element> contextMenu() {
     const auto *item = browser_.selection();
     bool many = browser_.selectedItems().size() > 1;
@@ -611,6 +642,15 @@ private:
                         }};
     };
     std::vector<ui::Element> items;
+    auto terminal = [&](const std::string &folder) {
+      items.push_back(ui::menuItem("terminal", "Open Terminal Here",
+                                   act([this, folder] { openFile(folder, "Terminal"); }),
+                                   !folder.empty(), ui::MenuMark::None, keys("terminal")));
+    };
+    if (item && many) {
+      items.push_back(ui::menuItem("open", "Open", act([this] { browser_.open(); }), true,
+                                   ui::MenuMark::None, "Enter"));
+    }
     if (item && !many) {
       items.push_back(ui::menuItem("open", "Open",
                                    act([this, path = item->path, folder = item->folder] {
@@ -624,6 +664,11 @@ private:
       if (!item->folder) {
         items.push_back(ui::menuItem("open-with", "Open With\u2026",
                                      act([this, path = item->path] { chooseApplication(path); })));
+      } else {
+        items.push_back(ui::menuItem("open-tab", "Open in New Tab",
+                                     act([this, path = item->path] { openAside(path); }), true,
+                                     ui::MenuMark::None, keys("open-tab")));
+        terminal(item->path);
       }
     }
     if (item) {
@@ -633,6 +678,21 @@ private:
       items.push_back(ui::separator("opening"));
     }
     std::ranges::move(organizer_.menu(commands_), std::back_inserter(items));
+    if (!item) {
+      terminal(browser_.folder());
+      items.push_back(ui::separator("sorting"));
+      for (const auto &command : commands_.all()) {
+        if (command.menu == "Sort By" && command.radio) {
+          auto mark = command.checked.value_or(false) ? ui::MenuMark::Radio : ui::MenuMark::None;
+          items.push_back(ui::menuItem(command.id, "Sort by " + command.title, act(command.run),
+                                       command.enabled, mark));
+        }
+      }
+    }
+    items.push_back(ui::separator("keeping"));
+    items.push_back(ui::menuItem("copy-path", "Copy Path", act([this] { copyPath(); }),
+                                 !browser_.folder().empty(), ui::MenuMark::None,
+                                 keys("copy-path")));
     std::vector<std::string> folders;
     for (const auto *selected : browser_.selectedItems()) {
       if (selected->folder) {
@@ -646,7 +706,6 @@ private:
       bool held =
           std::ranges::all_of(folders, [this](const auto &path) { return sidebar_.holds(path); });
       std::string what = item ? "" : "This Folder ";
-      items.push_back(ui::separator("keeping"));
       items.push_back(held ? ui::menuItem("remove-favorite", "Remove " + what + "from Favorites",
                                           act([this, folders] { sidebar_.remove(folders); }))
                            : ui::menuItem("add-favorite", "Add " + what + "to Favorites",
@@ -719,15 +778,85 @@ private:
     host.invalidate();
   }
 
+  // The folder a command about one acts on: the one selected, or else the one shown.
+  std::string folderMeant() const {
+    const auto *item = browser_.selection();
+    return item && item->folder && browser_.selectedItems().size() == 1 ? item->path
+                                                                        : browser_.folder();
+  }
+
+  // Shows a folder in a window of its own, as a tab beside this one.
+  void openAside(std::string folder) {
+    host.perform([this, folder = std::move(folder)] { return openWith(folder, "Files", true); });
+  }
+
+  // Opens each of several entries, asking first where they are many: a folder as openAside does and
+  // a file as openFile does, one after another so their windows open in order.
+  void openAll(std::vector<ui::files::Item> items) {
+    if (items.size() > kMostUnasked && many_.empty()) {
+      many_ = std::move(items);
+      host.invalidate();
+      return;
+    }
+    host.perform([this, items = std::move(items)] { return openEach(items); });
+  }
+  base::Async<bool> openEach(std::vector<ui::files::Item> items) {
+    for (const auto &item : items) {
+      if (!running_) {
+        co_return false;
+      }
+      (void)co_await openWith(item.path, item.folder ? "Files" : "", item.folder);
+    }
+    co_return true;
+  }
+  ui::Popup manyQuestion() {
+    auto cancel = ui::Action{lifetime_.token(), [this] { many_.clear(); }};
+    auto open = ui::Action{
+        lifetime_.token(), [this] {
+          host.perform([this, items = std::exchange(many_, {})] { return openEach(items); });
+        }};
+    return ui::question(
+        "open-many", "Open",
+        {ui::paragraph("question", "Open " + std::to_string(many_.size()) + " items?")},
+        {ui::defaultButton("open", "Open", open), ui::button("keep", "Cancel", cancel)}, cancel);
+  }
+
+  // Puts the paths of the entries selected on the clipboard as text, a line each, or the path of
+  // the folder shown.
+  void copyPath() {
+    std::string text;
+    for (const auto *item : browser_.selectedItems()) {
+      text += (text.empty() ? "" : "\n") + item->path;
+    }
+    if (text.empty()) {
+      text = browser_.folder();
+    }
+    host.perform([this, text = std::move(text)] { return writePath(text); });
+  }
+  base::Async<bool> writePath(std::string text) {
+    bool written = co_await host.window().writeClipboard(text);
+    if (!running_) {
+      co_return false;
+    }
+    if (written) {
+      // Files cut before are no longer there to paste.
+      organizer_.readClipboard();
+    } else {
+      browser_.report("Could not copy the path.");
+    }
+    co_return written;
+  }
+
   // Opens a file through the Open service, with the application the person chose for its type or
-  // the one the system would choose, or with `application`, as Handler.application names one. The
-  // application may change the file where this window could. See services/open.md#handlers.
+  // the one the system would choose, or with `application`, as Handler.application names one, in a
+  // tab beside this window with `tab`. The application may change the file where this window could.
+  // See services/open.md#handlers.
   void openFile(std::string path, std::string application = {}) {
     host.perform([this, path = std::move(path), application = std::move(application)] {
       return openWith(path, application);
     });
   }
-  base::Async<bool> openWith(std::string path, std::string application) {
+  base::Async<bool> openWith(std::string path, std::string application, bool tab = false) {
     auto named = ui::files::leaf(path);
     auto opened = co_await base::openService(executor_, "open");
     if (!opened.ok()) {
@@ -745,6 +874,7 @@ private:
     files[0].setPath(path.c_str());
     files[0].setWrite(::access(path.c_str(), W_OK) == 0);
     request.setApplication(application.c_str());
+    request.setTab(tab);
     auto answer = co_await request.send();
     transport.stop();
     if (!running_) {
@@ -1020,9 +1150,14 @@ private:
     ui::State<bool> always{false};
   };
   std::unique_ptr<Choosing> choosing_;
+  // The entries Enter was pressed on, while it is asked whether to open so many, and how many are
+  // opened without asking.
+  std::vector<ui::files::Item> many_;
+  static constexpr size_t kMostUnasked = 10;
   // The favorites and volumes left of the folder shown.
   files::Sidebar sidebar_{
       {.opened = [this](const std::string &path) { visit(path); },
+       .aside = [this](const std::string &folder) { openAside(folder); },
        .trashed =
            [this](std::vector<std::string> paths) {
              organizer_.remove(std::move(paths), false);
@@ -1118,8 +1253,7 @@ std::string startingFolder(const char *named) {
   if (named) {
     return ui::files::normalize(named, base);
   }
-  const char *home = std::getenv("HOME");
-  return home && *home ? ui::files::normalize(home, base) : "/Home";
+  return homeFolder();
 }
 } // namespace
 

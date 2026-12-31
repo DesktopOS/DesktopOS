@@ -197,6 +197,10 @@ std::vector<ui::Element> Sidebar::menu(std::optional<size_t> row, const ui::Life
   if (at.kind == Place::Kind::Trash) {
     return items;
   }
+  if (options_.aside) {
+    items.push_back(ui::menuItem("open-tab", "Open in New Tab",
+                                 {owner.token(), [this, path] { options_.aside(path); }}));
+  }
   items.push_back(ui::separator("opening"));
   if (holds(path)) {
     items.push_back(ui::menuItem("remove-favorite", "Remove from Favorites",
@@ -325,6 +329,11 @@ std::vector<ui::Element> Sidebar::view(const std::string &folder, bool focused, 
   table.header = false;
   table.openOnPress = true;
   table.menu = [this, &owner](std::optional<size_t> row) { return menu(row, owner); };
+  table.aside = [this](size_t row) {
+    if (auto folder = folderAt(row); !folder.empty() && options_.aside) {
+      options_.aside(folder);
+    }
+  };
   table.drag = [this](size_t row) { return drag(row); };
   table.dropping = [this](const ui::TableSpot &at, const ui::DragOffer &offer) {
     return dropping(at, offer);

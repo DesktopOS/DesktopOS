@@ -35,7 +35,8 @@ namespace desktop::ui::files {
 Export base::Async<Listing> list(base::Executor &executor, std::string path);
 
 // Lists `path` as a host's asynchronous work, so the host draws the listing when it arrives, and
-// gives it to the browser's listed() unless `owner` has been canceled. For Browser::Options::load.
+// gives it to the browser's listed() unless `owner` has been canceled, and then how much room its
+// volume has to room() where it is the folder shown. For Browser::Options::load.
 Export void load(base::Executor &executor, WindowHost &host, Browser &browser,
                  const Lifetime &owner, std::string path, uint64_t request);
 
@@ -66,12 +67,13 @@ private:
 };
 
 // A browser's commands, for the window it is in (library/ui/commands.md): Back, Forward and Up,
-// on Alt+Left, Alt+Right and Alt+Up, each enabled while the browser can go there, and Refresh, on
-// F5, which lists the folder again.
+// each enabled while the browser can go there; Refresh, which lists the folder again; Filter, which
+// narrows it (Browser::narrow); and in a Sort By submenu, what the entries are sorted by.
 Export std::vector<Command> commands(Browser &browser);
 
-// The key a browser answers that is no command's: Backspace outside a text field goes up, as Up
-// does. For a window host's intercept, before the host sees the event.
+// The keys a browser answers that are no command's: Backspace outside a text field goes up, as Up
+// does; and while the filter field is open, Escape closes it, and Down in it moves to the entries.
+// For a window host's intercept, before the host sees the event.
 class Export Shortcuts {
 public:
   // Whether the event was one of these keys, which the caller then consumes.

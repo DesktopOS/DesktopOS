@@ -61,16 +61,16 @@ public:
   // something, or a request is under way. Undo comes after a separator.
   std::vector<Command> history(bool free, bool asked = false);
 
-  // Cut, Copy, Paste, Rename, Delete and Delete Permanently, on Super+X, Super+C, Super+V, F2,
-  // Delete and Shift+Delete, enabled while the browser's table has the keyboard, and New Folder, on
-  // Control+Shift+N, enabled while a folder is shown; none of them while something is asked. Cut
-  // comes after a separator.
+  // Cut, Copy, Paste, Duplicate, Rename, Delete and Delete Permanently, on Super+X, Super+C,
+  // Super+V, Super+D, F2, Delete and Shift+Delete, enabled while the browser's table has the
+  // keyboard, and New Folder, on Control+Shift+N, enabled while a folder is shown; none of them
+  // while something is asked. Cut comes after a separator.
   std::vector<Command> commands(bool focused, bool asked = false);
 
   // The context menu's items for what the browser has selected: Cut, Copy, Paste, Paste Into
-  // Folder for one folder, after a separator Rename for one entry and Delete, and after another New
-  // Folder, each showing the keys `commands` gives the command of the same id, as rebound. Without
-  // a selection, Paste and New Folder go into the folder shown.
+  // Folder for one folder, Duplicate, after a separator Rename for one entry and Delete, and after
+  // another New Folder, each showing the keys `commands` gives the command of the same id, as
+  // rebound. Without a selection, Paste and New Folder go into the folder shown.
   std::vector<Element> menu(const Commands &commands);
 
   // The question deleting for good, undoing, pasting where names are taken or mayClose asks: a
@@ -91,6 +91,8 @@ public:
   // Where a paste goes without a folder named: the folder holding the selection, which in an
   // outline may be one opened beneath the folder shown, or the folder shown.
   std::string pasteFolder() const;
+  // Copies each selected entry beside itself, under a copy name.
+  void duplicate();
   // Moves files into a folder, or copies them, as a drop on the browser asks (Options::dropped).
   // Files `pasted` from the clipboard as cut leave it, unless something else is there by then.
   void transfer(FileList files, std::string folder, bool pasted = false);

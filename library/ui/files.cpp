@@ -20,6 +20,9 @@ constexpr float kColumnWidth = 200;
 constexpr float kLeastColumn = 100;
 constexpr float kMostColumn = 800;
 
+// How wide the field that narrows the folder is.
+constexpr float kFilterWidth = 140;
+
 char lower(char c) { return static_cast<char>(std::tolower(static_cast<unsigned char>(c))); }
 
 // Orders names by the locale's collation, digits by value, then by their bytes where the collation
@@ -583,6 +586,11 @@ void Browser::request(std::string path, std::string select, bool visit, bool ref
 }
 
 void Browser::listed(uint64_t request, Listing listing) {
+  if (request == completing_.request && request != 0) {
+    completing_.request = 0;
+    completing_.entries = std::move(listing.entries);
+    return;
+  }
   for (const auto &[path, opened] : opened_) {
     if (opened.request == request && request != 0) {
       auto folder = path;
@@ -676,11 +684,15 @@ void Browser::settle(std::string folder, std::vector<Entry> entries) {
     }
     folder_ = std::move(folder);
     revealing_.clear();
+    sought_.set({});
+    asked_ = 0;
+    room_.reset();
   }
   entries_ = std::move(entries);
 }
 void Browser::arrived() {
   address_.set(folder_);
+  completing_ = {};
   ++arrivals_;
 }
 
@@ -696,6 +708,125 @@ void Browser::filter(Filter filter) {
 void Browser::sortBy(TableSort by) {
   sort_.set(std::move(by));
   rebuild();
+}
+void Browser::sortOn(std::string_view column) {
+  auto now = sort_.get();
+  // As the headers have it, sizes and times start with the largest and the latest.
+  bool numeric = column == kSize || column == kModified;
+  sortBy({std::string(column), now.column == column ? !now.descending : numeric});
+  if (options_.sorted) {
+    options_.sorted();
+  }
+}
+void Browser::reverse() { sortOn(sort_.get().column); }
+
+void Browser::narrow() { ++asked_; }
+void Browser::widen() {
+  asked_ = 0;
+  if (!sought_.get().empty()) {
+    sought_.set({});
+    rebuild();
+  }
+}
+void Browser::narrowed() {
+  auto before = selectedPathsShown();
+  rebuild();
+  if (selectedItems().empty() && !sought_.get().empty() && !pane().shown.empty()) {
+    select(pane(), {0}, 0);
+    arrange();
+  }
+  if (selectedPathsShown() != before && options_.selected) {
+    options_.selected();
+  }
+}
+bool Browser::visible(const Entry &entry) const {
+  return (showHidden_ || !entry.hidden()) && (entry.folder || filter_.matches(entry.name));
+}
+bool Browser::kept(const Entry &entry, const std::string &path) const {
+  if (filesystem::nameHolds(entry.name, sought_.get())) {
+    return true;
+  }
+  auto opened = view_ == View::Details && entry.folder ? opened_.find(path) : opened_.end();
+  return opened != opened_.end() && opened->second.entries &&
+         std::ranges::any_of(*opened->second.entries, [&](const Entry &inner) {
+           return visible(inner) && kept(inner, join(path, inner.name));
+         });
+}
+void Browser::room(std::string_view folder, uint64_t bytes) {
+  if (folder == folder_) {
+    room_ = bytes;
+  }
+}
+
+std::string Browser::expand(std::string_view typed) const {
+  if (typed == "~" || typed.starts_with("~/")) {
+    return options_.home + std::string(typed.substr(1));
+  }
+  return std::string(typed);
+}
+
+std::optional<Browser::Begun> Browser::begun() const {
+  const auto &typed = address_.get();
+  auto slash = typed.rfind('/');
+  auto at = slash == std::string::npos ? 0 : slash + 1;
+  auto name = typed.substr(at);
+  if (typed == folder_ || typed.starts_with(' ') || name.empty() || name == "~" || name == "." ||
+      name == "..") {
+    return std::nullopt;
+  }
+  auto folder = at == 0 ? folder_ : normalize(expand(typed.substr(0, at)), folder_);
+  return Begun{std::move(folder), std::move(name), at};
+}
+
+const std::vector<Entry> *Browser::entriesOf(const std::string &folder) const {
+  if (folder == folder_) {
+    return &entries_;
+  }
+  if (auto opened = opened_.find(folder); opened != opened_.end() && opened->second.entries) {
+    return &*opened->second.entries;
+  }
+  return folder == completing_.folder ? &completing_.entries : nullptr;
+}
+
+void Browser::typing() {
+  auto typed = begun();
+  if (!typed || typed->folder.empty() || entriesOf(typed->folder)) {
+    return;
+  }
+  completing_ = {typed->folder, ++requests_, {}};
+  if (options_.load) {
+    options_.load(typed->folder, completing_.request);
+  }
+}
+
+// The first folder by name that begins with what is typed, or the one with that very name, spelled
+// as it is and ready for the next.
+Completion Browser::completion() const {
+  auto typed = begun();
+  const auto *entries = typed ? entriesOf(typed->folder) : nullptr;
+  if (!entries) {
+    return {};
+  }
+  const Entry *found = nullptr;
+  for (const auto &entry : *entries) {
+    if (!entry.folder || !filesystem::nameBegins(entry.name, typed->name) ||
+        (entry.hidden() && !showHidden_ && !typed->name.starts_with('.'))) {
+      continue;
+    }
+    if (!found || compareNames(entry.name, found->name, options_.locale) < 0) {
+      found = &entry;
+    }
+  }
+  if (!found) {
+    return {};
+  }
+  size_t nameAt = 0;
+  for (size_t at = 0; at < typed->name.size();) {
+    (void)filesystem::nextFolded(typed->name, at);
+    (void)filesystem::nextFolded(found->name, nameAt);
+  }
+  return {address_.get(), found->name.substr(nameAt) + "/",
+          address_.get().substr(0, typed->at) + found->name + "/"};
 }
 
 void Browser::conventions(locale::Locale locale) {
@@ -1019,14 +1150,16 @@ void Browser::leave(const std::vector<std::string> &paths) {
 }
 void Browser::add(Pane &pane, const std::vector<Entry> &entries, const std::string &folder,
                   unsigned depth) {
-  std::vector<Entry> kept;
+  // Only the folder shown is narrowed, and not the columns beside it.
+  const bool narrow = !sought_.get().empty() && &pane == panes_[current_].get();
+  std::vector<Entry> listed;
   for (const auto &entry : entries) {
-    if ((showHidden_ || !entry.hidden()) && (entry.folder || filter_.matches(entry.name))) {
-      kept.push_back(entry);
+    if (visible(entry) && (!narrow || kept(entry, join(folder, entry.name)))) {
+      listed.push_back(entry);
     }
   }
-  sort(kept, sort_.get(), options_.locale);
-  for (auto &entry : kept) {
+  sort(listed, sort_.get(), options_.locale);
+  for (auto &entry : listed) {
     auto path = join(folder, entry.name);
     auto opened = view_ == View::Details && entry.folder ? opened_.find(path) : opened_.end();
     bool open = opened != opened_.end();
@@ -1150,8 +1283,18 @@ std::string Browser::status() const {
   }
   auto count = pane().shown.size();
   auto result = std::to_string(count) + (count == 1 ? " item" : " items");
-  if (auto selected = selectedItems().size(); selected > 1) {
-    result += ", " + std::to_string(selected) + " selected";
+  uint64_t bytes = 0;
+  bool files = false;
+  auto selected = selectedItems();
+  for (const auto *item : selected) {
+    files = files || !item->folder;
+    bytes += item->folder ? 0 : item->size;
+  }
+  if (files || selected.size() > 1) {
+    result += ", " + std::to_string(selected.size()) + " selected";
+  }
+  if (files) {
+    result += " (" + formatSize(bytes, options_.locale) + ")";
   }
   if (!showHidden_) {
     auto isHidden = [](const Entry &entry) { return entry.hidden(); };
@@ -1165,10 +1308,21 @@ std::string Browser::status() const {
       result += ", " + std::to_string(hidden) + " hidden";
     }
   }
+  if (room_) {
+    result += ", " + formatSize(*room_, options_.locale) + " free";
+  }
   return result;
 }
 
 void Browser::open() {
+  if (auto selected = selectedItems(); selected.size() > 1 && options_.several) {
+    std::vector<Item> items;
+    for (const auto *item : selected) {
+      items.push_back(*item);
+    }
+    options_.several(std::move(items));
+    return;
+  }
   if (const auto *selected = selection()) {
     openEntry(*selected);
   }
@@ -1191,17 +1345,23 @@ void Browser::openEntry(const Item &item) {
 }
 
 Element Browser::toolbar(std::string key, const Lifetime &owner) {
-  Crumbs crumbs{.after = keyboard(), .edition = arrivals_};
+  Crumbs crumbs{.after = keyboard(),
+                .edition = arrivals_,
+                .completion = completion(),
+                .changed = {owner.token(), [this] { typing(); }}};
   auto folders = folder_.empty() ? std::vector<std::string>{} : lineage(folder_);
   for (size_t index = 0; index < folders.size(); ++index) {
     const auto &folder = folders[index];
     auto child = index + 1 < folders.size() ? leaf(folders[index + 1]) : std::string();
     crumbs.parts.push_back({index ? leaf(folder) : folder,
                             {owner.token(), [this, folder, child] { ascend(folder, child); }}});
+    if (options_.aside) {
+      crumbs.parts.back().aside = {owner.token(), [this, folder] { options_.aside(folder); }};
+    }
   }
   auto address = pathField("address", "Address", address_.bind(), std::move(crumbs),
                            {owner.token(), [this] { address_.set(folder_); }});
-  address.action = {owner.token(), [this] { go(trimmed(address_.get())); }};
+  address.action = {owner.token(), [this] { go(expand(trimmed(address_.get()))); }};
   address.width = fill();
   auto back = icon("back", Icon::Back, "Back", {owner.token(), [this] { this->back(); }});
   back.enabled = canBack();
@@ -1215,6 +1375,14 @@ Element Browser::toolbar(std::string key, const Lifetime &owner) {
   up.tooltip = "Up one level";
   std::vector<Element> parts{std::move(back), std::move(forward), std::move(up),
                              std::move(address)};
+  if (narrowing()) {
+    auto sought = field(
+        std::string(kFilter), "Filter", sought_.bind(),
+        {.compact = true, .changed = {owner.token(), [this] { narrowed(); }}, .asked = asked_});
+    sought.action = {owner.token(), [this] { open(); }};
+    sought.width = fixed(kFilterWidth);
+    parts.push_back(std::move(sought));
+  }
   if (options_.views) {
     auto view = [&](const char *key, Icon glyph, const char *name, View as) {
       auto button = latch(key, glyph, name, view_ == as, {owner.token(), [this, as] {
@@ -1421,6 +1589,14 @@ Element Browser::paneTable(std::string key, size_t index, const Lifetime &owner)
   };
   if (options_.menu) {
     table.menu = [this](std::optional<size_t>) { return options_.menu(); };
+  }
+  if (options_.aside) {
+    table.aside = [this, at](size_t row) {
+      if (const auto *pane = at(); pane && row < pane->shown.size() && pane->shown[row].folder) {
+        auto path = pane->shown[row].path;
+        options_.aside(path);
+      }
+    };
   }
   if (options_.drag) {
     // Only from the folder shown, which a press on a column has made its.

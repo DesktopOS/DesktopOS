@@ -15,6 +15,8 @@
 #include <ui/files/listing.h>
 #include <ui/host.h>
 #include <utility>
+#include <vfs.capnp.h>
+#include <vfs.rpc.h>
 
 // Listing folders for a Browser, the system.files settings, and a browser's keys. Kept apart from
 // files.cpp because these use the system's services, which the build machine's tests do not have.
@@ -23,11 +25,64 @@ namespace {
 constexpr const char *kDomain = "system.files";
 constexpr const char *kShowHidden = "showHidden";
 
-base::Async<bool> listInto(base::Executor &executor, Browser *browser, std::weak_ptr<bool> owner,
-                           std::string path, uint64_t request) {
+// How many bytes are free on the volume `device`, or nothing where it cannot be said.
+base::Async<std::optional<uint64_t>> freeOn(base::Executor &executor, uint64_t device) {
+  std::optional<uint64_t> free;
+  auto opened = co_await base::openService(executor, "vfs");
+  if (!opened.ok()) {
+    co_return free;
+  }
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Vfs::kInterfaceId);
+  rpc::Vfs::Client vfs(transport);
+  transport.start();
+  auto mounts = co_await vfs.mountsRequest().send();
+  std::string target;
+  if (mounts.ok()) {
+    for (auto mount : mounts.results().getMounts()) {
+      if (mount.getDevice() == device && !mount.getReadOnly()) {
+        target = mount.getTarget().cStr();
+      }
+    }
+  }
+  if (!target.empty()) {
+    auto request = vfs.spaceRequest();
+    request.setTarget(target.c_str());
+    auto space = co_await request.send();
+    if (space.ok()) {
+      free = space.results().getFreeBlocks() * space.results().getBlockSize();
+    }
+  }
+  transport.stop();
+  co_return free;
+}
+
+bool alive(const std::weak_ptr<bool> &owner) {
+  auto held = owner.lock();
+  return held && *held;
+}
+
+base::Async<bool> weigh(base::Executor &executor, Browser *browser, std::weak_ptr<bool> owner,
+                        std::string path, uint64_t device) {
+  auto free = co_await freeOn(executor, device);
+  if (free && alive(owner)) {
+    browser->room(path, *free);
+  }
+  co_return free.has_value();
+}
+
+// The free space is asked for as work of its own, so the listing is drawn without waiting for it.
+base::Async<bool> listInto(base::Executor &executor, WindowHost *host, Browser *browser,
+                           std::weak_ptr<bool> owner, std::string path, uint64_t request) {
   auto listing = co_await list(executor, path);
-  if (auto alive = owner.lock(); alive && *alive) {
-    browser->listed(request, std::move(listing));
+  if (!alive(owner)) {
+    co_return true;
+  }
+  auto device = listing.device;
+  browser->listed(request, std::move(listing));
+  if (device && browser->folder() == path) {
+    host->perform([&executor, browser, owner, path, device] {
+      return weigh(executor, browser, owner, path, device);
+    });
   }
   co_return true;
 }
@@ -74,6 +129,7 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
       rootTransport.close();
       co_return result;
     }
+    result.device = walked.device;
     transport = std::make_unique<base::rpc::Client>(executor, std::move(walked.directory),
                                                     rpc::Directory::kInterfaceId);
     opened = std::make_unique<rpc::Directory::Client>(*transport);
@@ -124,8 +180,9 @@ base::Async<Listing> list(base::Executor &executor, std::string path) {
 
 void load(base::Executor &executor, WindowHost &host, Browser &browser, const Lifetime &owner,
           std::string path, uint64_t request) {
-  host.perform([&executor, browser = &browser, token = owner.token(), path = std::move(path),
-                request] { return listInto(executor, browser, token, path, request); });
+  host.perform([&executor, host = &host, browser = &browser, token = owner.token(),
+                path = std::move(path),
+                request] { return listInto(executor, host, browser, token, path, request); });
 }
 
 FileSettings::FileSettings() {
@@ -197,6 +254,38 @@ std::vector<Command> commands(Browser &browser) {
                       .keywords = {"reload", "list again"},
                       .chord = chord("F5"),
                       .run = [&browser] { browser.refresh(); }});
+  commands.push_back({.id = "filter",
+                      .title = "Filter",
+                      .keywords = {"find", "search", "narrow"},
+                      .chord = chord("Super+F"),
+                      .enabled = !browser.folder().empty(),
+                      .run = [&browser] { browser.narrow(); }});
+  struct Sort {
+    std::string_view column;
+    const char *id;
+    const char *title;
+  };
+  static constexpr Sort kSorts[] = {{kName, "sort-name", "Name"},
+                                    {kSize, "sort-size", "Size"},
+                                    {kType, "sort-type", "Type"},
+                                    {kModified, "sort-modified", "Modified"}};
+  auto sorting = browser.sorting();
+  for (const auto &sort : kSorts) {
+    commands.push_back({.id = sort.id,
+                        .title = sort.title,
+                        .menu = "Sort By",
+                        .keywords = {"sort", "order", "arrange"},
+                        .checked = sorting.column == sort.column,
+                        .radio = true,
+                        .run = [&browser, column = sort.column] { browser.sortOn(column); }});
+  }
+  commands.push_back({.id = "sort-descending",
+                      .title = "Descending",
+                      .menu = "Sort By",
+                      .separated = true,
+                      .keywords = {"sort", "order", "reverse"},
+                      .checked = sorting.descending,
+                      .run = [&browser] { browser.reverse(); }});
   return commands;
 }
 
@@ -218,12 +307,25 @@ bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event)
     rightAlt_ = press;
     return false;
   }
-  if (!press || !tree.active() || leftAlt_ || rightAlt_ || key != ::Key::BACKSPACE ||
-      tree.textTarget()) {
+  if (!press || !tree.active() || leftAlt_ || rightAlt_) {
     return false;
   }
-  browser.up();
-  return true;
+  // Escape is an open menu's first, and the address bar's and a name's being edited.
+  bool filtering = names(tree.focus(), Browser::kFilter);
+  if (key == ::Key::ESCAPE && browser.narrowing() && tree.overlay().empty() &&
+      (filtering || !tree.textTarget())) {
+    tree.act(browser.keyboard(), Act::Focus);
+    browser.widen();
+    return true;
+  }
+  if (key == ::Key::DOWN && filtering) {
+    return tree.act(browser.keyboard(), Act::Focus);
+  }
+  if (key == ::Key::BACKSPACE && !tree.textTarget()) {
+    browser.up();
+    return true;
+  }
+  return false;
 }
 
 void FolderWatch::follow(Browser &browser, const std::string &folder) {

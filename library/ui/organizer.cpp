@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem/name.h>
+#include <map>
 #include <memory>
 #include <set>
 #include <ui/files/organizer.h>
@@ -106,7 +107,7 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .run = [this] { cut(true); }});
   commands.push_back({.id = "copy",
                       .title = "Copy",
-                      .keywords = {"clipboard", "duplicate"},
+                      .keywords = {"clipboard"},
                       .chord = Chord::request('c'),
                       .enabled = selected,
                       .run = [this] { cut(false); }});
@@ -116,6 +117,12 @@ std::vector<Command> Organizer::commands(bool focused, bool asked) {
                       .chord = Chord::request('v'),
                       .enabled = focused && canPaste_,
                       .run = [this] { paste(pasteFolder()); }});
+  commands.push_back({.id = "duplicate",
+                      .title = "Duplicate",
+                      .keywords = {"copy", "clone"},
+                      .chord = Chord::parse("Super+D").value_or(Chord()),
+                      .enabled = selected,
+                      .run = [this] { duplicate(); }});
   commands.push_back({.id = "rename",
                       .title = "Rename",
                       .keywords = {"name", "move"},
@@ -167,6 +174,8 @@ std::vector<Element> Organizer::menu(const Commands &commands) {
     items.push_back(menuItem("paste-into", "Paste Into Folder",
                              act([this, into = item->path] { paste(into); }), canPaste_));
   }
+  items.push_back(menuItem("duplicate", "Duplicate", act([this] { duplicate(); }), item != nullptr,
+                           MenuMark::None, keys("duplicate")));
   items.push_back(separator("gap"));
   items.push_back(menuItem("rename", "Rename", act([this] { rename(); }), item && !many,
                            MenuMark::None, keys("rename")));
@@ -380,6 +389,17 @@ base::Async<bool> Organizer::pasteInto(std::string folder) {
   }
   transfer(std::move(*files), std::move(folder), true);
   co_return true;
+}
+
+void Organizer::duplicate() {
+  // Copied into the folder it is in, each is given a copy name without asking.
+  std::map<std::string, std::vector<std::string>> folders;
+  for (auto &path : browser_.selectedPaths()) {
+    folders[parent(path)].push_back(std::move(path));
+  }
+  for (auto &[folder, paths] : folders) {
+    transfer({false, std::move(paths)}, folder);
+  }
 }
 
 void Organizer::transfer(FileList files, std::string folder, bool pasted) {

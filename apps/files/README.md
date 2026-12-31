@@ -55,6 +55,8 @@ narrower, and in a narrow window it gives way to the table.
   folder selected is a favorite.
 - **Reordering.** A favorite dragged within the list goes where the line shows. It carries only its place
   in the list, so dropped anywhere else it does nothing.
+- **Opening in a tab.** A middle click on a favorite or a volume, or **Open in New Tab** in its context
+  menu, opens it in [another tab](#opening-files).
 
 A favorite is a path. It stays when its folder is moved, renamed or on a volume that is not there,
 and the status line says so when it is clicked. The favorites are the setting `apps.files.favorites`
@@ -105,16 +107,22 @@ Super+M, lists in this order and its keys run:
 |---|---|---|---|
 | Back, Forward, Up | `back`, `forward`, `up` | Super+[, Super+], Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
+| Filter | `filter` | Super+F | Open the field that [narrows the folder](../../library/ui/files.md#filtering) as it is typed in |
+| Sort By | `sort-name`, `sort-size`, `sort-type`, `sort-modified`, `sort-descending` | | A submenu of what entries are sorted by, for every folder. Choosing the one in use, or Descending, turns the order around |
 | View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one in use is checked |
 | Trash | `trash` | | Show [the Trash](#the-trash) |
+| Open in New Tab | `open-tab` | Super+T | Open the folder selected, or the one shown, in [another tab](#opening-files) |
+| Open Terminal Here | `terminal` | Super+Shift+T | Open a [Terminal](../../services/terminal.md#opening-files) in the folder selected, or the one shown |
 | Preview | `preview` | Space | Open a window showing the selected entry, which follows the selection, or close it, while the table has focus; see [previews](../../library/ui/files.md#previews) |
 | Undo, Redo | `undo`, `redo` | Super+Z, Super+Shift+Z | Take back what the window last did to files, or do it again, unless text is being edited; see [undo](../../library/ui/files.md#undo) |
 | Cut, Copy, Paste | `cut`, `copy`, `paste` | Super+X, Super+C, Super+V | Enabled while the table has focus, with something selected, or for Paste, with files to paste; Cut and Copy take every entry selected |
+| Duplicate | `duplicate` | Super+D | Copy every entry selected beside itself, under a copy name, while the table has focus |
 | Rename | `rename` | F2 | Edit the name of the one entry selected where it is shown, while the table has focus; see [renaming](../../library/ui/files.md#new-folders-and-renaming) |
 | Delete | `delete` | Delete | Move the selected entries to [the Trash](../../library/ui/files.md#the-trash), or ask to delete them where there is none, while the table has focus |
 | Delete Permanently… | `delete-permanently` | Shift+Delete | Ask to delete the selected entries for good, while the table has focus. In the Trash its key is Delete |
 | Put Back | `put-back` | | In the Trash, move the selected items back to where they were |
 | New Folder | `new-folder` | Ctrl+Shift+N | Make a folder beside the selection, or in the folder shown, and edit its name |
+| Copy Path | `copy-path` | Super+Shift+C | Copy the paths of the entries selected as text, a line each, or the path of the folder shown |
 | Empty Trash… | `empty-trash` | | In the Trash, ask to delete everything in it for good |
 | Connect to Server… | `connect` | Super+K | Connect a share another machine serves; see [Shares](#shares) |
 | Disconnect | `disconnect` | | Disconnect the share selected, or the one the folder shown is on |
@@ -129,9 +137,10 @@ address bar also go back and forward ([standard ids](../../library/ui/commands.m
 Open service shows.
 
 Super+A in the table selects every entry shown, and in the address bar selects its text. In the
-address bar, Super+X, C and V, Delete and Space edit its text instead, and the table's context
-menu offers the same as Preview, Cut, Copy, Paste, Rename, Delete and New Folder with their keys,
-and adding to and removing from [the favorites](#the-sidebar). Escape closes the
+address bar, Super+X, C and V, Delete and Space edit its text instead. The table's context menu has
+the commands that act on what is selected, with their keys, and adding to and removing from [the
+favorites](#the-sidebar); with nothing selected it is about the folder shown, and has what to sort by
+too. Escape closes the
 preview window, which never has the keyboard itself. The Settings window shows the
 hidden files setting under Files.
 
@@ -177,7 +186,6 @@ disconnect, so a window that does neither starts nothing. Files declares `smb` t
 
 ## Opening files
 
-
 Opening a file, by double-clicking it, pressing Enter on it or choosing **Open** from the table's
 context menu, asks the Open service to open it with the application chosen for its type
 (`Open.files`), and gives the file to write where this window may write it. The status line says
@@ -189,6 +197,13 @@ for that type in `system.opening` (see
 shows it. Super+Shift+O in the address bar [plumbs](../../services/open.md#plumbing) its text, or what is
 selected in it, a relative path taken from the folder shown, and the status line says when nothing
 opens it.
+
+With several entries selected, Enter and **Open** open each: a file with the application for its type
+and a folder in another tab. More than ten are asked about first.
+
+**Open in New Tab**, and a middle click on a folder, on a part of the path or in the sidebar, show the
+folder in a Files window of its own, which joins the window's
+[stack](../../services/windows.md#layout-and-decorations) as a tab.
 
 `Files --smoke` lists its starting folder, presents a frame and exits, failing if the folder could
 not be listed; the target window tests run it through the Loader.

@@ -205,7 +205,8 @@ ui::WindowHost::Options Chooser::hostOptions() {
   options.automation = false;
   // Escape closes the preview window, which never has the keyboard, and otherwise cancels, as it
   // does a declared dialog, unless a question of the dialog's is open, whose own Escape answers it,
-  // or the address bar or a name in the table is being edited, which it ends; Backspace next, and
+  // the address bar or a name in the table is being edited, which it ends, or the filter field is
+  // open, which it closes; Backspace next, and
   // the commands' keys once the controls have had them. Focusing the dialog reads the clipboard
   // again, for what Paste offers.
   options.intercept = [this](const window::Event &event) {
@@ -216,7 +217,7 @@ ui::WindowHost::Options Chooser::hostOptions() {
     if ((event.kind == window::Input::kKey) &&
         (event.key == static_cast<uint16_t>(::Key::ESCAPE)) &&
         (event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) && !dialog_.confirming() &&
-        !organizer_.asking() && !dialog_.browser().editing() &&
+        !organizer_.asking() && !dialog_.browser().editing() && !dialog_.browser().narrowing() &&
         !ui::names(host.tree().focus(), "address")) {
       dialog_.cancel();
       return true;
