@@ -14,6 +14,7 @@ details with a triangle on each folder that shows its contents beneath it, or as
 each folder from the root to the one shown. Its behavior, the sorting rules and the keys it answers are described there; this
 program adds the window, its menus, the settings, a [preview](../../library/ui/files.md#previews) of
 the selected entry, selecting several entries ([selecting](../../library/ui/files.md#selecting)),
+[searching](../../library/ui/files.md#searching) the folders below the one shown,
 and cutting, copying, pasting, deleting and renaming files and making folders, which
 [Cut, copy, paste and delete](../../library/ui/files.md#cut-copy-paste-and-delete) and
 [New folders and renaming](../../library/ui/files.md#new-folders-and-renaming) describe, and dragging files to move them, or with Control held to copy them, into a folder in
@@ -107,9 +108,11 @@ Super+M, lists in this order and its keys run:
 |---|---|---|---|
 | Back, Forward, Up | `back`, `forward`, `up` | Super+[, Super+], Alt+Up | The browser's ([files.md](../../library/ui/files.md#browsing)), enabled while it can go there |
 | Refresh | `refresh` | F5 | List the folder again |
-| Filter | `filter` | Super+F | Open the field that [narrows the folder](../../library/ui/files.md#filtering) as it is typed in |
+| Search | `search` | Super+F | Open the field that [finds files](../../library/ui/files.md#searching) by name in the folder shown and below it |
+| Search Contents | `search-contents` | | While the field is open, also find the text files that hold what is typed; checked while on |
+| Show in Folder | `locate` | Super+R | Go to the folder that the one entry selected was found in |
 | Sort By | `sort-name`, `sort-size`, `sort-type`, `sort-modified`, `sort-descending` | | A submenu of what entries are sorted by, for every folder. Choosing the one in use, or Descending, turns the order around |
-| View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one in use is checked |
+| View as Icons, View as Details, View as Columns | `view-icons`, `view-details`, `view-columns` | Ctrl+1, Ctrl+2, Ctrl+3 | Show folders so, in this window and those opened after; the one chosen is checked. Disabled while something is sought, which is shown as details |
 | Trash | `trash` | | Show [the Trash](#the-trash) |
 | Open in New Tab | `open-tab` | Super+T | Open the folder selected, or the one shown, in [another tab](#opening-files) |
 | Open Terminal Here | `terminal` | Super+Shift+T | Open a [Terminal](../../services/terminal.md#opening-files) in the folder selected, or the one shown |

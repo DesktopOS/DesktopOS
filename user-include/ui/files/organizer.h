@@ -112,7 +112,7 @@ public:
   // remembers its own requests alone, while it is open.
   void undo(bool again = false);
   // Makes a folder in pasteFolder(), named "New Folder", or "New Folder 2" and so on where that is
-  // taken, and then has the browser edit its name.
+  // taken, and then has the browser edit its name. Closes the browser's search field first.
   void newFolder();
   // Has the browser edit the name of the one entry selected.
   void rename();
@@ -194,6 +194,9 @@ private:
   // Selects what the request made in the browser once it is listed, or adds why it did not to the
   // notice.
   void made(Operations::Result done);
+  // Has the browser show what a request left: its folders listed again, and what a search found
+  // without what has gone and with what is there now.
+  void settle(const Operations::Result &done);
 
   base::Executor &executor_;
   WindowHost &host_;

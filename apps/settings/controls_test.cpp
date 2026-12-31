@@ -5379,7 +5379,254 @@ void notices() {
         "a name too long for a status is cut");
 }
 
-// Finding what is in a folder and going on from it: the filter field, sorting from the menu, what
+// Searching below a folder, with what is found given by hand as the owner's search gives it: the
+// folder's own entries narrowed, what is found under them, how it is laid out and sorted, what
+// acting on it does, and when it ends.
+void searching() {
+  namespace files = ui::files;
+  std::map<std::string, std::vector<files::Entry>> volume = {
+      {"/", {{"Home", true}}},
+      {"/Home", {{"Music", true, 0, 9}, {"holiday.txt", false, 5, 2}, {"notes.txt", false, 7, 1}}},
+      {"/Home/Music", {{"Albums", true}, {"song.mp3", false, 9, 9}}},
+      {"/Home/Work/plans", {{"holidays.md", false, 30, 5}, {"other.md", false, 1, 1}}},
+  };
+  std::optional<files::Query> query;
+  uint64_t asked = 0;
+  int ends = 0, selections = 0, sorts = 0;
+  std::vector<std::string> opened;
+  files::Browser *self = nullptr;
+  files::Browser browser(
+      {.load =
+           [&](std::string path, uint64_t request) {
+             auto found = volume.find(path);
+             self->listed(request,
+                          found == volume.end()
+                              ? files::Listing{files::Listing::Status::NotFound, {}}
+                              : files::Listing{files::Listing::Status::Listed, found->second});
+           },
+       .search =
+           [&](std::optional<files::Query> sought, uint64_t request) {
+             ends += !sought;
+             query = std::move(sought);
+             asked = request;
+           },
+       .opened = [&](const files::Item &item) { opened.push_back(item.path); },
+       .selected = [&] { ++selections; },
+       .outline = true,
+       .multiple = true,
+       .views = true,
+       .sorted = [&] { ++sorts; },
+       .dropped = [](files::FileList, std::string) {}});
+  self = &browser;
+  ui::Lifetime owner;
+  ui::Tree tree;
+  auto show = [&] {
+    check(tree.update(browser.view("browser", owner)), "a search declares");
+    tree.layout(900, 400, 0);
+  };
+  auto names = [&] {
+    std::string result;
+    for (const auto &item : browser.shown()) {
+      result += item.name + ",";
+    }
+    return result;
+  };
+  auto item = [](std::string path, bool folder, uint64_t size = 0, uint64_t modified = 0) {
+    files::Item made;
+    made.name = files::leaf(path);
+    made.path = std::move(path);
+    made.folder = folder;
+    made.size = size;
+    made.modified = modified;
+    return made;
+  };
+  auto cells = [&](size_t row) {
+    const auto *node = tree.find("files");
+    auto rows = node->element.control->rows(tree, *node, 0, 99);
+    return row < rows.size() ? rows[row].cells : std::vector<std::string>{};
+  };
+
+  browser.go("/Home");
+  browser.disclose("/Home/Music", true);
+  show();
+  browser.narrow();
+  show();
+  check(!query && ends == 0 && tree.find("contents"), "nothing is sought until something is typed");
+  tree.text("holi");
+  show();
+  check(query && query->folder == "/Home" && query->text == "holi" && !query->contents &&
+            query->hidden && query->paths.empty(),
+        "what is typed is sought below the folder shown");
+  check(names() == "holiday.txt," && browser.leading() &&
+            browser.status().starts_with("Searching, 1 item"),
+        "the folder's own entries are narrowed at once, without the outline");
+  auto first = asked;
+  browser.found(first, {.items = {item("/Home/Work/plans/holidays.md", false, 30, 5),
+                                  item("/Home/Music/Holiday", true, 0, 4)}});
+  show();
+  check(names() == "holiday.txt,Holiday,holidays.md," && cells(1).at(1) == "Music" &&
+            cells(2).at(1) == "Work/plans" && cells(0).at(1).empty(),
+        "what is found below comes after them, folders first, with the folder each is in");
+  check(browser.selection()->path == "/Home/holiday.txt", "the first entry stays selected");
+  browser.found(first, {.items = {item("/Home/a/holiday", false)}, .done = true});
+  check(names() == "holiday.txt,Holiday,holiday,holidays.md," &&
+            browser.status().starts_with("4 items"),
+        "what is found later goes where it sorts, until the search is done");
+  browser.found(first, {.items = {item("/Home/b/holiday", false)}});
+  check(names() == "holiday.txt,Holiday,holiday,holidays.md,", "and nothing comes after that");
+
+  // Typing more keeps what still fits until the next search has something.
+  tree.focusOn(tree.find(files::Browser::kSearch)->id);
+  tree.key(ui::Key::End);
+  tree.text("days");
+  check(names() == "holidays.md," && browser.leading() &&
+            browser.selection()->path == "/Home/Work/plans/holidays.md" && asked != first,
+        "typing more keeps what was found that still fits");
+  browser.found(first, {.items = {item("/Home/late/holidays", false)}});
+  check(names() == "holidays.md,", "what an earlier search finds is dropped");
+  browser.found(asked, {.done = true, .unread = 2});
+  check(names().empty() && browser.status().contains("2 could not be read"),
+        "what the new one does not find goes once it is done");
+  for (int i = 0; i < 4; ++i) {
+    tree.key(ui::Key::Backspace);
+  }
+  std::vector<files::Item> all = {
+      item("/Home/Work/plans/holidays.md", false, 30, 5), item("/Home/Music/Holiday", true, 0, 4),
+      item("/Home/Music/Holiday/holiday.png", false, 90, 6), item("/Home/a/holiday", false, 1, 7)};
+  browser.found(asked, {.items = all, .done = true, .cut = true});
+  show();
+  check(names() == "holiday.txt,Holiday,holiday,holiday.png,holidays.md," &&
+            browser.status().starts_with("5 items, more not shown"),
+        "a search that found all it may says so");
+
+  // Sorting, where by folder lasts only as long as the search.
+  browser.sortOn(files::kSize);
+  check(names() == "holiday.txt,holiday.png,holidays.md,holiday,Holiday," ||
+            names() == "holiday.txt,Holiday,holiday.png,holidays.md,holiday,",
+        "what is found is sorted by the column the folder is");
+  browser.sortOn(files::kName);
+  auto before = sorts;
+  browser.sortOn(files::kFolder);
+  check(names() == "holiday.txt,Holiday,holiday,holiday.png,holidays.md," && sorts == before,
+        "and by where it is, which the owner does not keep");
+
+  // Acting on what was found.
+  auto rows = ui::TableGeometry::of(*tree.find("files"));
+  ui::DragOffer offer{{std::string(files::kClipboardFiles)},
+                      window::kDragCopy | window::kDragMove | window::kDragLink};
+  check(browser.dropping(1, offer).action == window::kDragMove &&
+            !browser.dropping(2, offer).action && !browser.dropping(std::nullopt, offer).action &&
+            rows.columns.size() == 5,
+        "files are dropped only on a folder found");
+  browser.selectPaths({"/Home/Music/Holiday", "/Home/Music/Holiday/holiday.png"});
+  check(browser.selectedPaths() == std::vector<std::string>{"/Home/Music/Holiday"},
+        "what is in a folder selected goes with it, wherever it is listed");
+  browser.leave({"/Home/Music/Holiday"});
+  check(browser.selection()->path == "/Home/Work/plans/holidays.md" && !browser.leading(),
+        "as it does when it is deleted, which selects what comes after");
+  browser.changed({"/Home/Music/Holiday"}, {"/Elsewhere/holiday"});
+  check(names() == "holiday.txt,holiday,holidays.md,", "what has gone is no longer found");
+  browser.changed({"/Home/a/holiday"}, {"/Home/a/holiday 2"});
+  check(query && query->paths == std::vector<std::string>{"/Home/a/holiday 2"} &&
+            query->text == "holi" && browser.status().starts_with("Searching"),
+        "and what is there now is looked at");
+  browser.found(asked, {.items = {item("/Home/a/holiday 2", false),
+                                  item("/Home/Work/plans/holidays.md", false, 31, 5)},
+                        .done = true});
+  check(names() == "holiday.txt,holiday 2,holidays.md,", "once, though it was found before");
+  check(browser.find("/Home/Work/plans", "HOLIDAYS.md") && !browser.lists("/Home/Work/plans") &&
+            browser.lists("/Home"),
+        "only what was found is known of the folders it is in");
+  browser.selectPath("/Home/Work/plans/holidays.md");
+  browser.locate("/Home/Work/plans/holidays.md");
+  show();
+  check(browser.folder() == "/Home/Work/plans" && names() == "holidays.md,other.md," &&
+            browser.selection()->name == "holidays.md" && !browser.narrowing() && !query &&
+            browser.sorting().column == files::kName,
+        "showing one in its folder ends the search");
+
+  // Looking in files, and views other than details.
+  browser.viewAs(files::View::Columns);
+  browser.go("/Home");
+  show();
+  check(tree.find("files/1"), "the folder is shown in columns");
+  browser.narrow();
+  show();
+  tree.text("tune");
+  show();
+  check(browser.viewAs() == files::View::Columns &&
+            tree.find("files")->element.role() == ui::Role::Table &&
+            !tree.find("view-icons")->element.enabled && names().empty(),
+        "what is sought is shown as details");
+  tree.act("contents", ui::Act::Activate);
+  check(browser.contents() && query && query->contents,
+        "files are looked in once that is asked for");
+  auto had = selections;
+  browser.found(asked, {.items = {item("/Home/notes.txt", false, 7, 1),
+                                  item("/Home/Music/song.mp3", false, 9, 9)},
+                        .done = true});
+  show();
+  check(names() == "notes.txt,song.mp3," && cells(0).at(1).empty() && selections == had + 1 &&
+            browser.selection()->name == "notes.txt",
+        "one in the folder shown is among its own entries, and the first is selected");
+  browser.selectPath("/Home/Music/song.mp3");
+  show();
+  tree.act("files", ui::Act::Focus);
+  had = ends;
+  browser.widen();
+  show();
+  check(browser.selection() && browser.selection()->path == "/Home/Music" && tree.find("files/1") &&
+            ui::names(tree.focus(), "files/1") && ends == had + 1 && !browser.contents(),
+        "closing the field brings the view back, with the folder holding what was selected");
+  browser.found(asked, {.items = {item("/Home/x/tune", false)}});
+  check(!names().contains("tune"), "and nothing more is found");
+
+  // A Save dialog keeps its name and its folder when searching selects a file.
+  std::string saved;
+  uint64_t searched = 0;
+  files::FileDialog *shown = nullptr;
+  files::FileDialog dialog(
+      {.load =
+           [&](std::string path, uint64_t request) {
+             auto found = volume.find(path);
+             shown->browser().listed(
+                 request, found == volume.end()
+                              ? files::Listing{files::Listing::Status::File, {}}
+                              : files::Listing{files::Listing::Status::Listed, found->second});
+           },
+       .search = [&](std::optional<files::Query>, uint64_t request) { searched = request; }});
+  shown = &dialog;
+  auto start = [&](files::FileDialog::Mode mode) {
+    dialog.show(
+        {.mode = mode, .path = "/Home", .name = "draft.txt", .chosen = [&](std::string path) {
+           saved = std::move(path);
+         }});
+    tree.update(dialog.view());
+    dialog.browser().narrow();
+    check(tree.update(dialog.view()), "a dialog's search declares");
+    tree.layout(600, 420, 0);
+    tree.text("holidays");
+    dialog.browser().found(
+        searched, {.items = {item("/Home/Work/plans/holidays.md", false, 30)}, .done = true});
+  };
+  start(files::FileDialog::Mode::Save);
+  check(dialog.name() == "draft.txt" && dialog.where() == "/Home",
+        "a search in a Save dialog names nothing by itself");
+  dialog.accept();
+  check(saved == "/Home/draft.txt", "so it saves where it would have");
+  start(files::FileDialog::Mode::Open);
+  check(dialog.name() == "holidays.md" && dialog.where() == "/Home/Work/plans",
+        "an Open dialog takes the first file found");
+  dialog.name("other.md");
+  dialog.accept();
+  check(dialog.browser().folder() == "/Home/Work/plans" && dialog.shown(),
+        "a name in a folder not listed is looked for there");
+  start(files::FileDialog::Mode::Open);
+  dialog.accept();
+  check(saved == "/Home/Work/plans/holidays.md", "and what was found is opened from where it is");
+}
+
+// Finding what is in a folder and going on from it: the search field, sorting from the menu, what
 // the status line counts, opening several entries and folders aside, and completing a path.
 void finding() {
   namespace files = ui::files;
@@ -5423,12 +5670,13 @@ void finding() {
   show();
   tree.focusOn(tree.find("files")->id);
 
-  // The filter field, which narrows the folder shown and leaves with it.
-  check(!tree.find(files::Browser::kFilter), "there is no filter field until it is asked for");
+  // The search field, which narrows the folder shown and leaves with it.
+  check(!tree.find(files::Browser::kSearch), "there is no search field until it is asked for");
   browser.narrow();
   show();
-  check(browser.narrowing() && ui::names(tree.focus(), files::Browser::kFilter),
-        "the filter field has the keyboard as it appears");
+  check(browser.narrowing() && ui::names(tree.focus(), files::Browser::kSearch) &&
+            !tree.find("contents"),
+        "the search field has the keyboard as it appears");
   tree.text("MUS");
   show();
   check(names() == "Music,holiday music.txt," && browser.selection() &&
@@ -5440,15 +5688,15 @@ void finding() {
   browser.go("/Home");
   answer({{"Music", true, 0, 9}, {"notes.txt", false, 1024, 2}});
   browser.disclose("/Home/Music", true);
+  check(browser.opened().empty(), "nothing is opened in the outline while something is sought");
+  browser.widen();
+  show();
+  browser.disclose("/Home/Music", true);
   answer({{"song.flac", false, 1, 1}, {"list.txt", false, 1, 1}});
-  tree.text("ic");
-  tree.key(ui::Key::Backspace);
-  tree.key(ui::Key::Backspace);
-  tree.key(ui::Key::Backspace);
-  tree.key(ui::Key::Backspace);
-  tree.key(ui::Key::Backspace);
-  tree.text("song");
-  check(names() == "Music,song.flac,", "a folder opened stays for what is in it");
+  browser.narrow();
+  show();
+  tree.text("not");
+  check(names() == "notes.txt,", "a folder opened is not, while something is sought");
   browser.widen();
   show();
   check(!browser.narrowing() && names() == "Music,list.txt,song.flac,notes.txt,",
@@ -7138,6 +7386,7 @@ int tests(const char *output) {
   trashView();
   tableSelections();
   finding();
+  searching();
   browsing();
   browserViews();
   notices();

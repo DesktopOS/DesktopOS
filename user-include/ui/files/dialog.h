@@ -1,6 +1,7 @@
 #pragma once
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <ui/controls.h>
 #include <ui/files/browser.h>
@@ -63,6 +64,9 @@ public:
   struct Options {
     // Lists folders, as Browser::Options::load does, through the owner's window host.
     std::function<void(std::string path, uint64_t request)> load;
+
+    // Looks for something below the folder shown, as Browser::Options::search does. Optional.
+    std::function<void(std::optional<Query> query, uint64_t request)> search;
 
     // Where a dialog starts without a usable path.
     std::string home = "/Home";
@@ -143,7 +147,8 @@ public:
   // for a Folder, Choose.
   void choose(const Item &item);
   // The folder a name is taken in: the one holding the selection, which may be one opened beneath
-  // the folder shown, or the folder shown when nothing is selected.
+  // the folder shown or found below it, or the folder shown when nothing is selected. A Save takes
+  // neither its folder nor its name from a selection only searching made (Browser::leading).
   std::string where() const;
   // Whether a Save or a Folder waits for the person to agree to replace a file, or to the check's
   // caution.
@@ -164,6 +169,8 @@ public:
   std::function<void(const std::string &folder)> folderShown;
 
 private:
+  // The selection, where a person or an Open means it.
+  const Item *selected() const;
   // Accept with a name in a folder, and Choose with a folder's name in one.
   void acceptIn(const std::string &folder, const std::string &typed);
   void acceptFolder(const std::string &folder, const std::string &typed);

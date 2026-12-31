@@ -72,6 +72,8 @@ inline constexpr std::string_view kName = "name";
 inline constexpr std::string_view kSize = "size";
 inline constexpr std::string_view kType = "type";
 inline constexpr std::string_view kModified = "modified";
+// The folder an entry is in, by its path from the one shown, while something is sought.
+inline constexpr std::string_view kFolder = "folder";
 
 // Sorts entries by a column: folders before files, whichever way, and within each the column's
 // order. Names and types go by the locale's collation, with runs of digits by their value, so file2
@@ -142,6 +144,32 @@ struct Filter {
   Export std::string label() const;
 };
 
+// What a browser looks for below the folder it shows: entries whose names hold what was typed,
+// ignoring case. See library/ui/files.md#searching.
+struct Query {
+  std::string folder;
+  // Only these and what they hold, as files just moved or made are looked at, rather than
+  // everything below the folder.
+  std::vector<std::string> paths;
+  std::string text;
+  // Files whose contents hold it too, those in the folder itself among them.
+  bool contents = false;
+  // Whether names beginning with a dot, and what is in folders with such names, are looked at.
+  bool hidden = true;
+  // Which files; folders are always looked for.
+  Filter filter;
+  // Folders passed over with everything in them.
+  std::vector<std::string> without;
+};
+
+// Some of what a search found, as it goes on.
+struct Found {
+  std::vector<Item> items;
+  bool done = false; // There is no more to come.
+  bool cut = false;  // It ended at as many as it finds.
+  size_t unread = 0; // Folders and files that could not be read, besides those said before.
+};
+
 // The folders a browser has shown, for going back and forward through them.
 class Export History {
 public:
@@ -165,6 +193,9 @@ private:
 // one for each folder it is within, with another for a folder selected in it.
 enum class View : uint8_t { Icons, Details, Columns };
 
+// The keys of the command that goes from something found to the folder it is in.
+inline constexpr std::string_view kLocateKeys = "Super+R";
+
 // A folder's contents under a toolbar of Back, Forward and Up and an address bar, in one of three
 // views. Navigation asks the owner to list a folder through `load`, and the owner gives the listing
 // back to listed(); until then the browser shows the folder it had. Activating a folder opens it,
@@ -177,6 +208,12 @@ public:
     // Lists `path` and calls listed() with the same `request`, now or later. An owner that has
     // stopped need not answer.
     std::function<void(std::string path, uint64_t request)> load;
+
+    // Looks for something below the folder shown, in place of what it was looking for, and calls
+    // found() with the same `request` as it finds it, now or later. A query with paths, whose
+    // request is the last one's, is looked for besides that. Without a query, it ends what is under
+    // way. Without this, typing in the search field only narrows the folder shown.
+    std::function<void(std::optional<Query> query, uint64_t request)> search;
 
     // A file was opened: double-clicked, or Enter pressed on it.
     std::function<void(const Item &)> opened;
@@ -281,9 +318,12 @@ public:
   // Lists one of those folders again: the folder shown, as refresh() does, or another, which closes
   // in the outline if it can no longer be listed.
   void refresh(std::string_view folder);
+  // Lists them all as refresh() does, and looks again for what is sought.
+  void reload();
 
   // How the folder is shown, as an owner keeps it between runs. Changing it keeps the folder and
-  // the selection, and does not run `viewed`.
+  // the selection, and does not run `viewed`. While something is sought the folder is shown as
+  // details, and this is how it is shown after.
   View viewAs() const { return view_; }
   void viewAs(View view);
 
@@ -302,18 +342,35 @@ public:
   bool showsHidden() const { return showHidden_; }
   void filter(Filter filter);
 
-  // Opens a field in the toolbar, with the keyboard in it, that narrows the folder shown to the
-  // entries whose names hold what is typed there, ignoring case; a folder opened in the outline
-  // stays while something in it does. The first entry left is selected when none was, and Enter
-  // opens the selection. widen() closes it, as showing another folder does.
+  // Opens a field in the toolbar, with the keyboard in it, for what is sought: the folder shown is
+  // narrowed to the entries whose names hold what is typed there, ignoring case, in details without
+  // the outline, and what Options::search finds below it is shown under them. The first entry is
+  // selected until a person selects one, and Enter opens the selection. widen() closes it, as
+  // showing another folder does, and selects the folder shown that holds what was selected.
+  // See library/ui/files.md#searching.
   void narrow();
   void widen();
   bool narrowing() const { return asked_ != 0; }
-  static constexpr std::string_view kFilter = "filter"; // the field's key
+  static constexpr std::string_view kSearch = "search"; // the field's key
+  // Whether something is typed there.
+  bool seeking() const { return !sought_.get().empty(); }
+  // Whether files whose contents hold it are found too, which starts off each time the field opens.
+  bool contents() const { return contents_.get(); }
+  void contents(bool sought);
+  // What a search found. What answers a request since superseded is ignored.
+  void found(uint64_t request, Found found);
+  // Files are no longer where they were, or are where nothing was: found entries at the first, or
+  // within them, go, and the second are looked at. Does nothing while nothing is sought.
+  void changed(const std::vector<std::string> &gone, std::vector<std::string> made);
+  // Whether what is selected is the first entry, selected as something was sought, rather than what
+  // a person selected.
+  bool leading() const { return led_; }
+  // Shows the folder holding an entry, with the entry selected: Show in Folder, on kLocateKeys.
+  void locate(const std::string &path);
 
   // The folder shown, which among columns is the one the selection is in, and its entries as its
   // table shows them: filtered and sorted, with the contents of each folder opened in the outline
-  // beneath it.
+  // beneath it, or, while something is sought, with what was found below the folder after them.
   const std::string &folder() const { return folder_; }
   const std::vector<Item> &shown() const { return pane().shown; }
   // The selected item the keyboard is on, which is the one selected when there is only one.
@@ -350,16 +407,19 @@ public:
   // The entry with this name in the folder, shown or not: spelled so, or else ignoring case, as
   // volumes compare names.
   const Entry *find(std::string_view name) const;
-  // The same in `folder`, the folder shown or one of opened().
+  // The same in `folder`: the folder shown, one of opened(), or one something found is in, of which
+  // only what was found is known.
   const Entry *find(std::string_view folder, std::string_view name) const;
+  // Whether every name in `folder` is known, as they are in the first two.
+  bool lists(std::string_view folder) const;
   bool loading() const { return pending_ != 0; }
   bool canBack() const { return history_.canBack(); }
   bool canForward() const { return history_.canForward(); }
   bool canUp() const { return !folder_.empty() && folder_ != "/"; }
 
-  // What the status line says: how many items there are, how many are selected, when more than one
-  // is, and what the files among them come to, how many are hidden and how much room the volume
-  // has, or why a folder could not be shown.
+  // What the status line says: how many items there are, whether more are being looked for, how
+  // many are selected, when more than one is, and what the files among them come to, how many are
+  // hidden and how much room the volume has, or why a folder could not be shown.
   std::string status() const;
   // How many bytes are free on the volume of `folder`, for the status line, once its owner knows.
   void room(std::string_view folder, uint64_t bytes);
@@ -419,7 +479,8 @@ public:
   void drop(std::optional<size_t> row, uint8_t action, std::vector<window::ClipboardItem> items);
 
   // What the entries are sorted by, one of the columns above, as an owner keeps it between runs
-  // and gives it back.
+  // and gives it back. Sorting by kFolder lasts as long as something is sought, and Options::sorted
+  // does not hear of it.
   TableSort sorting() const { return sort_.get(); }
   void sortBy(TableSort by);
   // Sorts by a column as a press on its header does, which turns the order around when it is the
@@ -471,11 +532,28 @@ private:
            unsigned depth);
   static void select(Pane &pane, std::set<size_t> rows, std::optional<size_t> keyboard);
 
-  // Whether an entry is shown at all, and whether what is typed in the filter field keeps it.
+  // Whether an entry is shown at all, and whether what is sought keeps one in the folder shown.
   bool visible(const Entry &entry) const;
-  bool kept(const Entry &entry, const std::string &path) const;
-  // What was typed in the filter field changed.
+  bool kept(const Entry &entry) const;
+
+  // Lays the folder out in the view chosen, or as details while something is sought. Whether that
+  // is another than it had, whose panes are then filled.
+  bool layOut();
+  // Selects these, or for those the table does not show, the nearest folder it shows holding each.
+  void reselect(const std::vector<std::string> &paths, const std::string &current);
+
+  // What is typed in the search field changed; has the owner look for it, or stop; and what asking
+  // for it, or for what is at `paths` alone, takes.
   void narrowed();
+  void seek();
+  Query query(std::vector<std::string> paths) const;
+  // Selects the first entry, unless a person selected one.
+  void lead();
+  // Is done with what is sought and what was found.
+  void forget();
+  // What the entries are sorted by, or how they compare, changed.
+  void arrangeFound();
+  void resorted();
 
   // What was typed in the address bar changed: lists the folder it is in, to complete it from.
   void typing();
@@ -512,7 +590,8 @@ private:
   History history_;
   std::string folder_;
   std::vector<Entry> entries_; // of the folder shown, as listed
-  View view_ = View::Details;
+  // The view chosen, and the one the folder is shown in.
+  View view_ = View::Details, layout_ = View::Details;
   float columnWidth_;
   std::vector<std::unique_ptr<Pane>> panes_;
   size_t current_ = 0; // the pane of the folder shown
@@ -520,14 +599,31 @@ private:
   size_t faced_ = 0;
   uint64_t faces_ = 0;
   State<TableSort> sort_{TableSort{std::string(kName), false}};
+  TableSort lasting_{std::string(kName), false}; // the last but for kFolder
   State<TableWidths> widths_{TableWidths{}};
   State<std::string> address_{std::string()};
   uint64_t arrivals_ = 0; // how many times a folder gone to has been shown (Crumbs::edition)
   bool showHidden_ = true;
   Filter filter_;
-  State<std::string> sought_{std::string()}; // what is typed in the filter field
+  State<std::string> sought_{std::string()}; // what is typed in the search field
+  State<bool> contents_{false};              // whether it is looked for in files too
   uint64_t asked_ = 0;                       // how many times it was asked for, or 0 while closed
-  std::optional<uint64_t> room_;             // free on the volume of the folder shown
+  bool led_ = false;                         // whether lead() made the selection
+  // What was found below the folder shown, sorted, and the names in that folder of files whose
+  // contents hold what is sought.
+  std::vector<Item> found_;
+  std::set<std::string, std::less<>> holding_;
+  // The search: the request found() must answer; how many times it was asked of the owner and not
+  // done; whether what is shown was found by the one before, which stays until this one has
+  // something; whether something was looked at again, which may have been found already; and what
+  // the status line says of it.
+  struct Seeking {
+    uint64_t request = 0;
+    unsigned asked = 0;
+    bool stale = false, again = false, cut = false;
+    size_t unread = 0;
+  } seeking_;
+  std::optional<uint64_t> room_; // free on the volume of the folder shown
   // The folder being typed in the address bar, listed to complete it from.
   struct Completing {
     std::string folder;

@@ -123,6 +123,8 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
                  ui::files::load(executor_, host, dialog_.browser(), lifetime_, std::move(path),
                                  asked);
                },
+           .search = [this](std::optional<ui::files::Query> query,
+                            uint64_t asked) { search_.look(std::move(query), asked); },
            .home = "/Home",
            .preview = {.decode =
                            [this](std::string path, ui::files::Decoding decoding, uint64_t asked) {
@@ -154,7 +156,8 @@ Chooser::Chooser(base::Executor &executor, Look &look, ui::files::FileDialog::Re
            .renamed = [this](const std::string &path,
                              const std::string &name) { return organizer_.rename(path, name); },
            .resized = [this] { resized_ = true; }}),
-      organizer_(executor, host, dialog_.browser(), lifetime_), waiters_(executor),
+      organizer_(executor, host, dialog_.browser(), lifetime_),
+      search_(executor, host, dialog_.browser()), waiters_(executor),
       media_(executor,
              [this](window::MediaKey key) {
                if (!done_ && dialog_.preview().pane().press(key)) {
@@ -205,7 +208,7 @@ ui::WindowHost::Options Chooser::hostOptions() {
   options.automation = false;
   // Escape closes the preview window, which never has the keyboard, and otherwise cancels, as it
   // does a declared dialog, unless a question of the dialog's is open, whose own Escape answers it,
-  // the address bar or a name in the table is being edited, which it ends, or the filter field is
+  // the address bar or a name in the table is being edited, which it ends, or the search field is
   // open, which it closes; Backspace next, and
   // the commands' keys once the controls have had them. Focusing the dialog reads the clipboard
   // again, for what Paste offers.
@@ -279,9 +282,11 @@ base::Async<std::optional<std::string>> Chooser::run(base::Channel window) {
   // A paste or delete under way is canceled. The program waits for it to end, and this service does
   // not.
   auto organized = organizer_.finish();
+  auto searched = search_.finish();
   co_await host.drain();
   host.close();
   co_await organized;
+  co_await searched;
   co_return std::move(chosen_);
 }
 

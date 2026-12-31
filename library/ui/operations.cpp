@@ -859,13 +859,15 @@ void undoSteps(const std::vector<Step> &steps, const TrashPlaces &places, Operat
   }
 }
 
-void removeFiles(const std::vector<std::string> &paths, Operations::Job &job) {
+void removeFiles(const std::vector<std::string> &paths, Operations::Job &job,
+                 Operations::Result &result) {
   Doing doing(job, "delete");
   count(paths, false, doing);
   for (const auto &path : paths) {
     doing.come(path);
     if (removeTree(AT_FDCWD, path.c_str(), path, doing)) {
       leftTrash(path);
+      result.gone.push_back(path);
     }
   }
 }
@@ -1007,8 +1009,9 @@ void Operations::rename(std::string path, std::string name, Done done) {
 }
 
 std::shared_ptr<Operations::Job> Operations::remove(std::vector<std::string> paths, Done done) {
-  return queue([paths = std::move(paths)](Job &job, Result &) { removeFiles(paths, job); },
-               std::move(done));
+  return queue(
+      [paths = std::move(paths)](Job &job, Result &result) { removeFiles(paths, job, result); },
+      std::move(done));
 }
 
 std::shared_ptr<Operations::Job> Operations::queue(Work work, Done done) {

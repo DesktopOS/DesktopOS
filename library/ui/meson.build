@@ -46,6 +46,7 @@ foreach build, options : library_builds
       'preview.cpp',
       'preview_pane.cpp',
       'preview_window.cpp',
+      'search.cpp',
       'slider.cpp',
       'splitter.cpp',
       'table.cpp',
@@ -177,3 +178,16 @@ document_test = executable(
   ] + first_party_warning_flags,
 )
 test('editor document', document_test)
+
+# Finding text in files read a piece at a time, for the file browser's search.
+textsearch_test = executable(
+  'textsearch-test',
+  files('textsearch_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.project_source_root() / 'common-include',
+  ] + first_party_warning_flags,
+)
+test('text search', textsearch_test)

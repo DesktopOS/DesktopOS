@@ -452,7 +452,7 @@ void Organizer::start(FileList files, std::string folder, bool pasted, Choices c
                              held(std::nullopt);
                              host_.perform([this, files] { return clearClipboard(files); });
                            }
-                           did(past, std::move(done.steps));
+                           did(past, done.steps);
                            ended(done);
                          }));
 }
@@ -514,7 +514,7 @@ void Organizer::startUndo() {
         transfers_.undo(undoing_->steps, std::move(undoPlaces_), [this](Operations::Result done) {
           // What could not be undone is left as it is, and what was done before it can be undone.
           if (!done.steps.empty()) {
-            (redoing_ ? done_ : undone_).push_back({undoing_->what, std::move(done.steps)});
+            (redoing_ ? done_ : undone_).push_back({undoing_->what, done.steps});
           } else if (done.canceled) {
             leaveUndone();
           }
@@ -560,7 +560,7 @@ void Organizer::ended(const Operations::Result &done) {
   progress_ = underWay_.empty() ? Progress() : underWay_.front().job->progress();
   say();
   tell();
-  browser_.refresh();
+  settle(done);
   if (changed_) {
     changed_();
   }
@@ -737,7 +737,7 @@ base::Async<bool> Organizer::weighRemoval(std::vector<std::string> paths) {
     browser_.leave(paths);
     began("Deleting " + what, "Deleted " + what,
           transfers_.trash(paths, places, [this, what](Operations::Result done) {
-            did("Delete of " + what, std::move(done.steps));
+            did("Delete of " + what, done.steps);
             ended(done);
           }));
   });
@@ -757,14 +757,19 @@ void Organizer::putBack(const std::vector<Trashed> &items) {
   auto what = named(paths);
   began("Putting back " + what, "Put back " + what,
         transfers_.undo(std::move(steps), {}, [this, what](Operations::Result done) {
-          did("Put Back of " + what, std::move(done.steps));
+          did("Put Back of " + what, done.steps);
           ended(done);
         }));
 }
 
 void Organizer::newFolder() {
+  if (asking()) {
+    return;
+  }
+  // What is sought would hide it, and what was found is in folders that are not shown.
+  browser_.widen();
   auto folder = pasteFolder();
-  if (folder.empty() || asking()) {
+  if (folder.empty()) {
     return;
   }
   std::string offered = "New Folder";
@@ -827,8 +832,23 @@ void Organizer::made(Operations::Result done) {
   if (!done.made.empty()) {
     browser_.reveal(done.made.front());
   }
-  browser_.refresh();
+  settle(done);
   host_.invalidate();
+}
+
+void Organizer::settle(const Operations::Result &done) {
+  auto gone = done.gone;
+  std::vector<std::string> there;
+  for (const auto &step : done.steps) {
+    if (step.kind != Step::Kind::Added) {
+      gone.push_back(step.from);
+    }
+    if (step.kind == Step::Kind::Added || step.kind == Step::Kind::Moved) {
+      there.push_back(step.to);
+    }
+  }
+  browser_.changed(gone, std::move(there));
+  browser_.refresh();
 }
 
 void Organizer::removeAsked() {

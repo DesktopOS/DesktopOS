@@ -26031,6 +26031,149 @@ static int useFileOperations() {
   return failures;
 }
 
+// What a file manager's search finds below a folder, on the thread ui::files::Operations keeps:
+// names in any case, and with contents asked for, text files that hold it; not what is hidden when
+// that is not asked for, what is in folders left out, what links lead to, or other volumes, but the
+// volumes at the top when it starts there; what is at single paths; and nothing once canceled.
+static int useFileSearch() {
+  namespace fs = std::filesystem;
+  namespace files = desktop::ui::files;
+  debugf("Searching below folders:\n");
+  int failures = 0;
+  auto check = [&](bool ok, const char *what) {
+    if (!ok) {
+      desktop::base::logError("File search: %s", what);
+      ++failures;
+    }
+    return ok;
+  };
+  auto root = onTestData("/filesearch");
+  const std::string other = "/tmp/filesearch";
+  std::error_code error;
+  fs::remove_all(root, error);
+  fs::remove_all(other, error);
+  auto write = [](const std::string &path, std::string_view text) {
+    std::ofstream(path, std::ios::binary) << text;
+  };
+  if (!check(fs::create_directories(root + "/one/Needles/deep", error) &&
+                 fs::create_directories(root + "/.hidden", error) &&
+                 fs::create_directories(root + "/left/out", error) &&
+                 fs::create_directory(other, error),
+             "the folders to search could not be made")) {
+    return failures;
+  }
+  write(root + "/needle at the top.txt", "x");
+  write(root + "/one/NEEDLE.txt", "seven b");
+  write(root + "/one/Needles/deep/a needle.md", "x");
+  write(root + "/one/notes.txt", "Where is the NeEdLe now?");
+  write(root + "/one/program.bin", std::string_view("needle\0", 7));
+  write(root + "/top.txt", "a needle here too");
+  write(root + "/.hidden/needle", "x");
+  write(root + "/left/out/needle", "x");
+  write(other + "/needle elsewhere", "x");
+  // Read in several pieces, with what is sought across the end of the first.
+  write(root + "/one/large.log",
+        std::string(256 * 1024 - 3, 'n') + "needle" + std::string(100000, 'n'));
+  fs::create_directory_symlink(root + "/one", root + "/needle link", error);
+  fs::create_directory_symlink(root + "/one", root + "/left/needle link", error);
+  fs::create_directory_symlink(other, root + "/one/elsewhere", error);
+
+  desktop::base::Executor executor;
+  files::Operations operations(executor);
+  bool cut = false;
+  size_t unread = 0;
+  std::vector<files::Item> items;
+  auto search = [&](files::Query query, bool cancel = false) {
+    items.clear();
+    cut = false;
+    unread = 0;
+    bool done = false;
+    auto job = operations.search(std::move(query), [&](files::Found found) {
+      std::ranges::move(found.items, std::back_inserter(items));
+      cut = cut || found.cut;
+      unread += found.unread;
+      done = found.done;
+      if (done) {
+        executor.stop();
+      }
+    });
+    if (cancel) {
+      job->cancel();
+      // Whatever is asked for next comes after it.
+      operations.trashed({}, [&](std::vector<files::Trashed>) { executor.stop(); });
+    }
+    executor.run();
+    check(done != cancel, "a search did not say it was done, or went on once canceled");
+    std::vector<std::string> paths;
+    for (const auto &item : items) {
+      paths.push_back(item.path.starts_with(root + "/") ? item.path.substr(root.size() + 1)
+                                                        : item.path);
+    }
+    std::ranges::sort(paths);
+    return paths;
+  };
+  using Paths = std::vector<std::string>;
+
+  auto named = search({.folder = root, .text = "needle", .without = {root + "/left/out"}});
+  if (!check(named == Paths{".hidden/needle", "left/needle link", "one/NEEDLE.txt", "one/Needles",
+                            "one/Needles/deep/a needle.md"} &&
+                 !cut && !unread,
+             "names below a folder were not those found")) {
+    for (const auto &path : named) {
+      debugf("  found %s\n", path.c_str());
+    }
+  }
+  auto found = std::ranges::find(items, root + "/one/NEEDLE.txt", &files::Item::path);
+  auto link = std::ranges::find(items, root + "/left/needle link", &files::Item::path);
+  check(found != items.end() && found->name == "NEEDLE.txt" && !found->folder && found->size == 7 &&
+            found->modified && !found->type.empty() && link != items.end() && link->folder,
+        "what was found was not described as a listing would");
+
+  auto shown = search({.folder = root, .text = "NEEDLE", .contents = true, .hidden = false});
+  if (!check(shown == Paths{"left/needle link", "left/out/needle", "one/NEEDLE.txt", "one/Needles",
+                            "one/Needles/deep/a needle.md", "one/large.log", "one/notes.txt",
+                            "top.txt"},
+             "files were not found by what they hold")) {
+    for (const auto &path : shown) {
+      debugf("  found %s\n", path.c_str());
+    }
+  }
+  check(search({.folder = root,
+                .text = "needle",
+                .contents = true,
+                .hidden = false,
+                .filter = {"Text", {"txt"}}}) ==
+            Paths{"left/needle link", "one/NEEDLE.txt", "one/Needles", "one/notes.txt", "top.txt"},
+        "a search for one kind of file found another");
+
+  // Volumes: one search stays on its own, and one of everything takes in those at the top.
+  auto holds = [](const Paths &paths, std::string_view path) {
+    return std::ranges::find(paths, path) != paths.end();
+  };
+  auto everywhere = search({.folder = "/", .text = "needle elsewhere"});
+  check(everywhere == Paths{other + "/needle elsewhere"},
+        "a search of everything did not go into the volumes at the top");
+  check(!search({.folder = root, .text = "elsewhere"}).empty() &&
+            !holds(search({.folder = root, .text = "needle"}), other + "/needle elsewhere"),
+        "a search went where a link led");
+
+  // Single paths, as those a request just moved are looked at.
+  check(search({.folder = root,
+                .paths = {root + "/one/Needles", root + "/one/notes.txt", root + "/.hidden",
+                          other + "/needle elsewhere", root + "/gone needle"},
+                .text = "needle",
+                .hidden = false}) == Paths{"one/Needles", "one/Needles/deep/a needle.md"},
+        "what is at single paths was not looked at alone");
+  check(search({.folder = root, .text = "needle"}, true).empty(),
+        "a canceled search found something");
+  search({.folder = root + "/gone", .text = "needle"});
+  check(items.empty() && unread == 1, "a folder that is not there was not said to be unread");
+  operations.stop();
+  fs::remove_all(root, error);
+  fs::remove_all(other, error);
+  return failures;
+}
+
 // <filesystem> and <fstream>, which user mode has because _LIBCPP_HAS_FILESYSTEM is on (see
 // external/libcxx-user/meson.build). useWritableFiles checks the filesystem RPC and useToybox the
 // POSIX calls; this checks the standard library over them.
@@ -38355,6 +38498,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStandardFilesystem", useStandardFilesystem)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFileSearch", useFileSearch)) {
     return result;
   }
 

@@ -20,6 +20,7 @@
 #include <ui/files/listing.h>
 #include <ui/files/organizer.h>
 #include <ui/files/preview.h>
+#include <ui/files/search.h>
 #include <ui/fonts.h>
 #include <ui/host.h>
 #include <ui/paint.h>
@@ -88,6 +89,8 @@ private:
   ui::Commands commands_;
   // Cuts, copies, pastes and deletes what the dialog shows, as the person browsing asks.
   ui::files::Organizer organizer_;
+  // Finds what the person seeks below the folder the dialog shows.
+  ui::files::Search search_;
   base::Waiters waiters_;
   bool done_ = false;
   bool resized_ = false; // a column's width was dragged

@@ -5,11 +5,12 @@ implementation in `libui.so`, under `desktop::ui::files`:
 
 | Part | Header | What it does |
 |---|---|---|
-| Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, filter, selection and history, and declares the toolbar, address bar, [tables](README.md#tables) and status line that show them. |
+| Browser | [browser.h](../../user-include/ui/files/browser.h) | Holds a folder's listing, its sort, selection and history and what is sought below it, and declares the toolbar, address bar, [tables](README.md#tables) and status line that show them. |
 | FileDialog | [dialog.h](../../user-include/ui/files/dialog.h) | A Browser with a file name, a choice of file types, and Open or Save and Cancel, which the Open service shows as the whole of a dialog window, or an owner declares as a [dialog](README.md#declared-popups) of its own window. |
 | Listing, following, settings, keys | [listing.h](../../user-include/ui/files/listing.h) | Lists folders through the filesystem services, lists the folders shown again when they change, follows `system.files` and answers a browser's keyboard shortcuts. |
 | SystemFileDialog | [listing.h](../../user-include/ui/files/listing.h) | Asks the [Open service](../../services/open.md#the-powerbox) for an open or save dialog over one of the program's windows. |
 | Operations | [operations.h](../../user-include/ui/files/operations.h) | Copies, moves, deletes and renames files and makes folders on a thread of its own. |
+| Search | [search.h](../../user-include/ui/files/search.h) | Finds what a browser [seeks](#searching) below the folder it shows, with Operations of its own. |
 | Organizer | [organizer.h](../../user-include/ui/files/organizer.h) | Cuts, copies, pastes, deletes and renames a browser's files and makes folders in the window showing it, with Operations: the clipboard, the commands and context menu items that do it, the questions they ask, and the notice of how far it has come and what failed. The Files application and the Open service's file dialogs each keep one. |
 | Notice | [notice.h](../../user-include/ui/files/notice.h) | Declares that [notice](#progress-and-errors), from a request's progress and failures. |
 | PreviewPane | [preview_pane.h](../../user-include/ui/files/preview_pane.h) | What a preview shows of one file, with its controls: a picture, text, a recording or film playing, a document's pages, an archive's entries or a card. The preview window and the [Viewer](../../apps/viewer/README.md) show one. |
@@ -17,28 +18,31 @@ implementation in `libui.so`, under `desktop::ui::files`:
 | Previewer | [preview.h](../../user-include/ui/files/preview.h) | Decodes a file for a pane in a helper restricted to reading that one file. |
 
 The Browser and FileDialog read nothing themselves: navigation asks the owner to list a folder
-(`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`). That keeps them
-in the `declarative controls` host test ([controls_test.cpp](../../apps/settings/controls_test.cpp)),
-which gives them listings by hand, while [listing.cpp](listing.cpp) holds what needs the running
-system.
+(`Browser::Options::load`) and the owner hands the listing back (`Browser::listed`), and so with
+searching (`Options::search`, `found`). That keeps them in the `declarative controls` host test
+([controls_test.cpp](../../apps/settings/controls_test.cpp)), which gives them listings by hand,
+while [listing.cpp](listing.cpp) holds what needs the running system.
 
 ## Browsing
 
 A Browser shows one folder. Its toolbar has Back, Forward and Up, then an [address
 bar](#the-address-bar), and with `Options::views` a button for each of the [views](#views). Back and
 Forward go through the folders shown, and Up shows the folder holding this one with this one
-selected.
-`commands` gives the window these and Refresh as [commands](commands.md), on Super+[, Super+],
-Alt+Up and F5, each enabled while the browser can do it, with [Filter](#filtering) on Super+F and the
-Sort By menu ([Details](#details)). Alt+Left and Alt+Right go back and forward
-too ([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word. Backspace when focus is not in a text field
-goes up too, a key of the browser's own that a window host's intercept passes to `Shortcuts`.
+selected. `commands` gives the window these and Refresh as [commands](commands.md), on Super+[,
+Super+], Alt+Up and F5, each enabled while the browser can do it, with [Search](#searching) on
+Super+F and the Sort By menu ([Details](#details)). Refresh lists the folder again, with those
+opened in it, and looks again for what is sought. Alt+Left and Alt+Right go back and forward too
+([standard ids](commands.md#standard-ids)), except in a text field, where they move by a word.
+Backspace when focus is not in a text field goes up too, a key of the browser's own that a window
+host's intercept passes to `Shortcuts`.
 
 The status line says how many entries are shown, how many of them are selected and how large the
 files among those are, how many are [hidden](#hidden-files), and how much room is free on the
 folder's volume: `12 items, 3 selected (4.5 MB), 2 hidden, 120 GB free`. The room is asked of the
 namespace after each listing (`Browser::room`), and left out where the volume is read only or does
-not say.
+not say. While something is sought it says that more is being looked for, `Searching, 12 items`,
+that there was more than a search finds, `10000 items, more not shown`, and how many files and
+folders could not be read.
 
 A middle press on a folder in the table, or on a part of the path, gives it to `Options::aside`,
 which the Files application opens in [another
@@ -65,22 +69,64 @@ come from the folder the path typed so far names, listed through the owner where
 listed it already. A hidden folder is offered only while hidden files are shown or once a dot is
 typed.
 
-### Filtering
+### Searching
 
-Filter, on Super+F, opens a field after the address bar (`Browser::narrow`) that leaves in the folder
-shown only the entries whose names hold what is typed in it, ignoring case. A folder open in the
-outline stays while something in it does. The first entry left is selected when none was, Enter opens
-the selection, and Down moves to the entries. Escape closes the field and shows everything again, and
-so does showing another folder. Columns beside the folder shown are not filtered.
+Search, on Super+F, opens a field after the address bar (`Browser::narrow`). The folder shown
+narrows at once to the entries whose names hold what is typed there, ignoring case, and those found
+in the folders below it arrive under them. Folders come first in each of the two parts, sorted by
+the column the table is. **Contents**, beside the field and in the window's menu as Search Contents,
+also finds the text files that hold what is typed, in the folder shown and below it. It is off each
+time the field opens.
+
+What is found is shown as details without the outline, whichever [view](#views) is chosen, with a
+Folder column after the names: the path from the folder shown to the one each is in. Sorting by it
+lasts as long as something is sought. Each is an entry like any other, to open, preview, drag, copy,
+rename or delete, and files can be [dropped](#dragging-and-dropping) on a folder among them. **Show
+in Folder**, on Super+R and in the context menu, goes to the folder one is in with it selected
+(`Browser::locate`).
+
+The first entry is selected until a person selects another (`leading`). Enter in the field opens the
+selection, and Down moves to the entries. Escape closes the field and shows the folder as it was,
+with the entry in it that is, or holds, what was selected. Showing another folder closes the field
+too, and going back does not open it again.
+
+A search
+
+- stays on the volume of the folder it starts in, except from `/`, which takes in the volumes mounted
+  directly there, such as `/Desktop`, `/User` and `/tmp`, and none under `/Volumes`;
+- finds symbolic links by their names and does not follow them;
+- leaves out hidden files, and everything in hidden folders, while they are [hidden](#hidden-files),
+  and always leaves out [the Trash](#the-trash);
+- finds folders and, in a file dialog, only the files its type shows;
+- ends at 10,000 entries.
+
+`Search` answers a browser's `Options::search` on a thread of its own, through `Operations::search`
+([search.cpp](search.cpp)). It starts once nothing has been typed for 150 ms, gives the browser what
+it has found ten times a second, and is canceled when the field changes or closes or another folder
+is shown. What the last search found stays until the next finds something or ends. There is no
+index: each search reads every folder below the one shown, a call to the filesystem for each to open
+it and one for each batch of its names, with the folders on the way to it kept open so no path is
+walked again.
+
+Contents are compared as bytes, a file read 256 KB at a time, with the case of letters ignored as
+volumes ignore it in names ([textsearch.h](textsearch.h)). A file with a zero byte in its first 256
+KB is not text and is passed over, UTF-16 among them. Nothing is parsed, so text in a PDF, an
+archive or a document kept as one is not found.
+
+What a search found is not followed as folders are ([below](#following-the-folder)), so what other
+programs do to it shows once it is refreshed. What the window's own requests move, rename, delete or
+restore does show (`Browser::changed`): entries that have gone are left out, and those made are
+looked at on their own.
 
 ### Views
 
-A folder is shown in one of three views (`View`), which a person picks with the toolbar's buttons and
-an owner with `viewAs`; `Options::viewed` hears of a button, so an owner can keep the choice. The
-view is the browser's, whichever folder it shows. All three sort, filter and hide entries by the same
+A folder is shown in one of three views (`View`), which a person picks with the toolbar's buttons
+and an owner with `viewAs`; `Options::viewed` hears of a button, so an owner can keep the choice.
+The view is the browser's, whichever folder it shows. All three sort and hide entries by the same
 rules and share selecting, the context menu and [dragging and dropping](#dragging-and-dropping), and
-changing the view keeps the selection. The Files application has all three, and the file dialogs
-only details.
+changing the view keeps the selection. While something is [sought](#searching) the buttons are
+disabled, and the view chosen returns afterward. The Files application has all three, and the file
+dialogs only details.
 
 - **Icons** shows each entry as a [tile](README.md#tables), a 32-unit picture over its name, across
   and then down in the order they are sorted by. Icons are always arranged so. There are no positions
@@ -138,7 +184,7 @@ A browser made with `Options::outline` shows its details as an [outline](README.
 folder has a triangle that shows its contents beneath it, a level further in, and hides them again,
 as Right and Left do on a selected folder. Opening one asks the owner to list it through
 `Options::load`, as navigation does, and its contents appear when the listing comes back; they are
-sorted, filtered and hidden by the same rules as the folder shown, folders first within each
+sorted and hidden by the same rules as the folder shown, folders first within each
 folder. `disclose` opens and closes a folder by path, and `opened` lists those open, which
 `Options::outlined` hears change. Hiding a folder's contents hides those of every folder within
 it, and a selection among them moves to the folder. Opening a folder within one, by
@@ -186,19 +232,20 @@ status line counts the hidden entries left out.
 
 ### Selecting
 
-A browser selects one entry unless it is made with `Options::multiple`, which lets its table
-select several as a [table](README.md#tables) does: Control with a press adds an entry or takes
-one away, Shift with a press or a navigation key selects a run of them, a drag from beside the names
-or between tiles selects those the box it draws touches, and Super+A selects every entry shown.
-Typing selects the next entry whose name begins with what is typed, or else holds it. `selection` is the entry the keyboard is on, which a preview follows and which
-opening, the toolbar's Up and the file dialogs act on; `selectedItems` is every entry selected, in
-the table's order. `selectedPaths` leaves out an entry within a folder also selected, which goes
-with the folder, and is what cutting, copying, dragging and deleting take. The selection is kept by
-path as the rows change: when the folder is listed again, sorted or filtered, and when a folder
-opened beneath it is listed or closed, which leaves out what was selected among its contents and,
-when the keyboard was on one of them, selects the folder. The Files application's browser and a file
-dialog's select several. Enter gives them all to `Options::several`, which the Files application
-opens; a dialog, which has none, chooses only the entry the keyboard is on.
+A browser selects one entry unless it is made with `Options::multiple`, which lets its table select
+several as a [table](README.md#tables) does: Control with a press adds an entry or takes one away,
+Shift with a press or a navigation key selects a run of them, a drag from beside the names or
+between tiles selects those the box it draws touches, and Super+A selects every entry shown. Typing
+selects the next entry whose name begins with what is typed, or else holds it. `selection` is the
+entry the keyboard is on, which a preview follows and which opening, the toolbar's Up and the file
+dialogs act on; `selectedItems` is every entry selected, in the table's order. `selectedPaths`
+leaves out an entry within a folder also selected, which goes with the folder, and is what cutting,
+copying, dragging and deleting take. The selection is kept by path as the rows change: when the
+folder is listed again or sorted, as more is [found](#searching), and when a folder opened beneath
+it is listed or closed, which leaves out what was selected among its contents and, when the keyboard
+was on one of them, selects the folder. The Files application's browser and a file dialog's select
+several. Enter gives them all to `Options::several`, which the Files application opens; a dialog,
+which has none, chooses only the entry the keyboard is on.
 
 ## Cut, copy, paste and delete
 
@@ -353,9 +400,10 @@ a file in it.
 New Folder, on Control+Shift+N and last in the table's context menu, makes a folder where a paste
 would go: beside the selection, or in the folder shown when nothing is selected. It is named `New
 Folder`, or `New Folder 2` and so on where that is taken, and its name is then edited where it is
-shown. Rename, on F2 and in the context menu with one entry selected, edits that entry's name the
-same way. Neither runs while something is being asked. Rename and the context menu's items run only
-while the table has focus, and New Folder from the window's menu wherever the focus is.
+shown. While something is [sought](#searching), New Folder closes the search first. Rename, on F2
+and in the context menu with one entry selected, edits that entry's name the same way. Neither runs
+while something is being asked. Rename and the context menu's items run only while the table has
+focus, and New Folder from the window's menu wherever the focus is.
 
 `Browser::edit` puts a [field in place of the name](README.md#tables), in every view, with all but
 the extension selected, as `report` of `report.txt`; a folder's name, and a name whose only dot
@@ -391,18 +439,18 @@ KB: the plain text and then the URIs are left out when they would not, more than
 already, such as another Files window, can take them, and entries whose paths alone do not fit are
 not dragged, which the status line says.
 
-A browser made with `Options::dropped` takes drops of `kClipboardFiles` on its table, from itself
-or another window (`dropping`, `drop`). A drop on a folder's row goes into that folder, which is
-drawn as the target; a drop on a file goes into the folder holding it, drawn on that folder's row
-when it is one opened in the outline; and a drop below the rows goes into the folder shown
-(`landing`). It moves the files when the drag offers a move, so unless Control asks for a copy,
-which then copies them; a link is not taken. The target cannot see what is dragged until it is
-dropped, so unlike Windows it does not choose a copy for files from another volume; a move
-between volumes copies and then deletes, as a paste does. A drag from the same window shows what
-it carries, so a folder held over itself or a folder within it, or files held where a move would
-leave them where they are, is refused while it is held there. A drop leaves out a folder dropped
-into itself, and a move of files into the folder they are in does nothing; the rest goes to
-`Options::dropped` as a `FileList`, `cut` for a move, with the folder.
+A browser made with `Options::dropped` takes drops of `kClipboardFiles` on its table, from itself or
+another window (`dropping`, `drop`). A drop on a folder's row goes into that folder, which is drawn
+as the target; a drop on a file goes into the folder holding it, drawn on that folder's row when it
+is one opened in the outline; and a drop below the rows goes into the folder shown (`landing`).
+While something is [sought](#searching), only folders' rows take drops. It moves the files when the
+drag offers a move, so unless Control asks for a copy, which then copies them; a link is not taken.
+The target cannot see what is dragged until it is dropped, so unlike Windows it does not choose a
+copy for files from another volume; a move between volumes copies and then deletes, as a paste does.
+A drag from the same window shows what it carries, so a folder held over itself or a folder within
+it, or files held where a move would leave them where they are, is refused while it is held there. A
+drop leaves out a folder dropped into itself, and a move of files into the folder they are in does
+nothing; the rest goes to `Options::dropped` as a `FileList`, `cut` for a move, with the folder.
 
 The Files application and the file dialogs move or copy what is dropped with
 `Organizer::transfer`, as they paste, asking about [names already taken](#names-already-taken), with
@@ -443,26 +491,26 @@ selected. Choosing a type shows only the files it matches, by extension and igno
 are always shown, and "All files" is always offered last.
 
 Its browser works as the Files application's does: an [outline](#folders-within-folders) that
-selects [several entries](#selecting), shows a [preview](#previews) on Space, and
-[cuts, copies, pastes and deletes](#cut-copy-paste-and-delete) and
-[drags and drops](#dragging-and-dropping) them with the Open service's organizer. A secondary press
-on a row opens its context menu: Open on a folder, which shows it; on a file, what Open or Save
-does with its name, as double-clicking it does (`choose`); Choose on a folder in a Choose Folder
-dialog; Preview; and the items the owner adds (`FileDialog::Options::menu`), which for the Open
-service are the organizer's.
+selects [several entries](#selecting), [searches](#searching), shows a [preview](#previews) on
+Space, and [cuts, copies, pastes and deletes](#cut-copy-paste-and-delete) and [drags and
+drops](#dragging-and-dropping) them with the Open service's organizer. A secondary press on a row
+opens its context menu: Open on a folder, which shows it; on a file, what Open or Save does with its
+name, as double-clicking it does (`choose`); Choose on a folder in a Choose Folder dialog; Preview;
+and the items the owner adds (`FileDialog::Options::menu`), which for the Open service are the
+organizer's.
 
 Selecting a file puts its name in the File name field. Open or Save, which Enter presses, acts on
-that name in the folder holding the selection, which may be one opened beneath the folder shown, or
-in the folder shown when nothing is selected (`where`): a folder's name opens the folder; a name
+that name in the folder holding the selection, which may be one opened beneath the folder shown or
+[found](#searching) below it, or in the folder shown when nothing is selected (`where`). The entry a
+search selects by itself counts for Open and not for Save. A folder's name opens the folder; a name
 with a slash goes to that path's folder; Open chooses a file in that folder and refuses a name that
 is not there; Save chooses a new name at once, and for an existing file first asks, in a dialog of
-the dialog, whether to replace it. A request's
-`check` sees each path a Save would choose first, and may refuse it, with why in the status line,
-or add a caution the person must agree to in that question, asked then for a new name too; the
-Open service checks for the files the namespace protects
-([the powerbox](../../services/open.md#the-powerbox)). Double-clicking a file does what Open or
-Save would with its name. Cancel, Escape and the dialog's close button close it without a choice.
-Save does not add an extension.
+the dialog, whether to replace it. A request's `check` sees each path a Save would choose first, and
+may refuse it, with why in the status line, or add a caution the person must agree to in that
+question, asked then for a new name too; the Open service checks for the files the namespace
+protects ([the powerbox](../../services/open.md#the-powerbox)). Double-clicking a file does what
+Open or Save would with its name. Cancel, Escape and the dialog's close button close it without a
+choice. Save does not add an extension.
 
 A Choose Folder dialog (`FileDialog::Mode::Folder`) lists only folders, with a Folder field in
 place of the file name and type, a request's `note` above the buttons, and Choose. Choose with no

@@ -62,10 +62,12 @@ using Choices = std::map<std::string, Choice>;
 // executor drains.
 class Export Operations {
 public:
-  // What a request did: the paths it made, each whole; each step it took, in order, for undo();
-  // what it could not do and why, a sentence each; and whether it was canceled.
+  // What a request did: the paths it made, each whole; those it deleted for good, each with
+  // everything in it; each step it took, in order, for undo(); what it could not do and why, a
+  // sentence each; and whether it was canceled.
   struct Result {
     std::vector<std::string> made;
+    std::vector<std::string> gone;
     std::vector<Step> steps;
     Failures failures;
     bool canceled = false;
@@ -144,6 +146,11 @@ public:
   // How many bytes the files in each of `folders` have, by its path.
   void measure(std::vector<std::string> folders,
                std::function<void(std::map<std::string, uint64_t>)> done);
+
+  // Looks for what a query asks for (Browser::Options::search), giving `found` some of it at a time
+  // as it goes and the rest once it is done. The Trash is not among `query.without` unless the
+  // caller puts it there; Search does. See library/ui/files.md#searching.
+  std::shared_ptr<Job> search(Query query, std::function<void(Found)> found);
 
   // Deletes files and folders for good, with everything in them, going on past what cannot be
   // deleted.

@@ -253,13 +253,27 @@ std::vector<Command> commands(Browser &browser) {
                       .title = "Refresh",
                       .keywords = {"reload", "list again"},
                       .chord = chord("F5"),
-                      .run = [&browser] { browser.refresh(); }});
-  commands.push_back({.id = "filter",
-                      .title = "Filter",
-                      .keywords = {"find", "search", "narrow"},
+                      .run = [&browser] { browser.reload(); }});
+  commands.push_back({.id = "search",
+                      .title = "Search",
+                      .keywords = {"find", "filter", "narrow"},
                       .chord = chord("Super+F"),
                       .enabled = !browser.folder().empty(),
                       .run = [&browser] { browser.narrow(); }});
+  commands.push_back({.id = "search-contents",
+                      .title = "Search Contents",
+                      .keywords = {"find", "text", "inside", "grep"},
+                      .enabled = browser.narrowing(),
+                      .checked = browser.contents(),
+                      .run = [&browser] { browser.contents(!browser.contents()); }});
+  auto selected = browser.selectedItems();
+  auto found = browser.seeking() && selected.size() == 1 ? selected.front()->path : std::string();
+  commands.push_back({.id = "locate",
+                      .title = "Show in Folder",
+                      .keywords = {"reveal", "location", "enclosing"},
+                      .chord = chord(kLocateKeys),
+                      .enabled = !found.empty(),
+                      .run = [&browser, found] { browser.locate(found); }});
   struct Sort {
     std::string_view column;
     const char *id;
@@ -311,14 +325,14 @@ bool Shortcuts::accept(Browser &browser, Tree &tree, const window::Event &event)
     return false;
   }
   // Escape is an open menu's first, and the address bar's and a name's being edited.
-  bool filtering = names(tree.focus(), Browser::kFilter);
+  bool searching = names(tree.focus(), Browser::kSearch);
   if (key == ::Key::ESCAPE && browser.narrowing() && tree.overlay().empty() &&
-      (filtering || !tree.textTarget())) {
+      (searching || !tree.textTarget())) {
     tree.act(browser.keyboard(), Act::Focus);
     browser.widen();
     return true;
   }
-  if (key == ::Key::DOWN && filtering) {
+  if (key == ::Key::DOWN && searching) {
     return tree.act(browser.keyboard(), Act::Focus);
   }
   if (key == ::Key::BACKSPACE && !tree.textTarget()) {

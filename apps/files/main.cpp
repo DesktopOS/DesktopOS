@@ -28,6 +28,7 @@
 #include <ui/files/listing.h>
 #include <ui/files/organizer.h>
 #include <ui/files/preview.h>
+#include <ui/files/search.h>
 #include <ui/host.h>
 #include <ui/launcher/menu.h>
 #include <unistd.h>
@@ -60,6 +61,8 @@ public:
                  [this](std::string path, uint64_t request) {
                    ui::files::load(executor_, host, browser_, lifetime_, std::move(path), request);
                  },
+             .search = [this](std::optional<ui::files::Query> query,
+                              uint64_t request) { search_.look(std::move(query), request); },
              .opened = [this](const ui::files::Item &item) { openFile(item.path); },
              .several = [this](std::vector<ui::files::Item> items) { openAll(std::move(items)); },
              .aside = [this](const std::string &folder) { openAside(folder); },
@@ -169,6 +172,7 @@ public:
     lifetime_.cancel();
     organizer_.stop();
     trashing_.stop();
+    search_.stop();
     trashWatches_.clear();
     previewer_.stop();
     media_.stop();
@@ -183,7 +187,8 @@ public:
   }
   void close() { host.close(); }
   bool drained() const {
-    return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy() && !trashing_.busy();
+    return work_ == 0 && host.idle() && menu_.idle() && !organizer_.busy() && !trashing_.busy() &&
+           !search_.busy();
   }
 
 private:
@@ -294,7 +299,7 @@ private:
            .separated = index == 0,
            .keywords = {"view", "icons", "details", "list", "columns"},
            .chord = ui::Chord::parse("Ctrl+" + std::to_string(index + 1)).value_or(ui::Chord()),
-           .enabled = !trash_.shown(),
+           .enabled = !trash_.shown() && !browser_.seeking(),
            .checked = browser_.viewAs() == view.view,
            .run = [this, view = view.view] {
              browser_.viewAs(view);
@@ -669,6 +674,11 @@ private:
                                      act([this, path = item->path] { openAside(path); }), true,
                                      ui::MenuMark::None, keys("open-tab")));
         terminal(item->path);
+      }
+      if (browser_.seeking()) {
+        items.push_back(ui::menuItem("locate", "Show in Folder",
+                                     act([this, path = item->path] { browser_.locate(path); }),
+                                     true, ui::MenuMark::None, keys("locate")));
       }
     }
     if (item) {
@@ -1223,6 +1233,8 @@ private:
                                   lifetime_,
                                   [this](window::Status status) { host.setStatus(status); },
                                   [this] { readTrash(); }};
+  // Finds what is sought below the folder shown.
+  ui::files::Search search_{executor_, host, browser_};
   files::Volumes volumes_{executor_,
                           host,
                           lifetime_,

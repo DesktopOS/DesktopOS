@@ -67,12 +67,14 @@ private:
 };
 
 // A browser's commands, for the window it is in (library/ui/commands.md): Back, Forward and Up,
-// each enabled while the browser can go there; Refresh, which lists the folder again; Filter, which
-// narrows it (Browser::narrow); and in a Sort By submenu, what the entries are sorted by.
+// each enabled while the browser can go there; Refresh, which lists the folder again and looks
+// again for what is sought; Search (Browser::narrow), whether it looks in files (Browser::contents)
+// and Show in Folder, for something found; and in a Sort By submenu, what the entries are sorted
+// by.
 Export std::vector<Command> commands(Browser &browser);
 
 // The keys a browser answers that are no command's: Backspace outside a text field goes up, as Up
-// does; and while the filter field is open, Escape closes it, and Down in it moves to the entries.
+// does; and while the search field is open, Escape closes it, and Down in it moves to the entries.
 // For a window host's intercept, before the host sees the event.
 class Export Shortcuts {
 public:
