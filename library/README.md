@@ -188,6 +188,8 @@ rewritten where this system has no POSIX equivalent underneath
   [routine of its own](../kernel/exceptions.md#recovering-from-a-failed-page), which goes past the
   cache from the same size.
 
+  `memspeed latency` times a read whose address the read before gives, in buffers of 16 KB to 512 MB.
+
   `memspeed copies` compares the ways to make a large copy, between the same buffers each time and
   between ones no longer cached, with and without reading each copy. In GB/s, one run on each laptop
   on 2026-12-16, with build `2a1f3490321b`, through the cache by the line and then past it:

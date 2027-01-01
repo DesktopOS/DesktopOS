@@ -28,6 +28,9 @@
 // each moved or read a second, in MB of a million bytes, for comparing one build of the C library
 // with another on the same machine; see library/README.md, The C library.
 //
+// `memspeed latency` measures a read whose address the one before gives, over buffers up to 512 MB
+// in an order nothing can predict, so the largest count what finding an address costs as well.
+//
 // `memspeed copies` compares memcpy with other ways of making a large copy, which is how to choose
 // the sizes at which it changes from one to another (library/base/arch/x86_64/memcpy.cpp).
 namespace {
@@ -90,6 +93,40 @@ void functions(std::chrono::milliseconds least) {
     text[size] = 'x';
     printf("%10zu %10.0f %10.0f %10.0f %10.0f %10.0f %10.0f\n", size, copied, up, down, set,
            compared, measured);
+  }
+}
+
+// Nanoseconds a read takes that waits for the one before, around every line of a buffer once.
+void latencies(std::chrono::milliseconds least) {
+  constexpr size_t kLine = 128, kLargest = 512 << 20;
+  std::vector<unsigned char> buffer(kLargest + kLine);
+  auto *lines = buffer.data() + (kLine - reinterpret_cast<uintptr_t>(buffer.data()) % kLine);
+
+  printf("%10s %10s\n", "KB", "ns");
+  for (size_t size = 16 << 10; size <= kLargest; size *= 2) {
+    // A full cycle of the lines: the multiplier is one more than a multiple of four, the addend
+    // odd.
+    auto count = size / kLine;
+    for (size_t line = 0; line < count; ++line) {
+      auto next = (line * 0x41c64e6d + 12345) % count;
+      *reinterpret_cast<void **>(lines + line * kLine) = lines + next * kLine;
+    }
+
+    constexpr size_t kBatch = 1 << 16;
+    void *at = lines;
+    uint64_t reads = 0;
+    auto start = Clock::now();
+    auto elapsed = Clock::duration::zero();
+    do {
+      for (size_t i = 0; i < kBatch; ++i) {
+        at = *static_cast<void *volatile *>(at);
+      }
+      reads += kBatch;
+      elapsed = Clock::now() - start;
+    } while (elapsed < least);
+    sink = sink + reinterpret_cast<uintptr_t>(at);
+    printf("%10zu %10.1f\n", size >> 10,
+           std::chrono::duration<double, std::nano>(elapsed).count() / static_cast<double>(reads));
   }
 }
 
@@ -243,8 +280,13 @@ void copies(std::chrono::milliseconds least, bool cached, bool reading) {
 
 int main(int argc, char *argv[], char *[]) {
   auto comparing = argc > 1 && strcmp(argv[1], "copies") == 0;
-  auto given = comparing ? 2 : 1;
+  auto chasing = argc > 1 && strcmp(argv[1], "latency") == 0;
+  auto given = (comparing || chasing) ? 2 : 1;
   auto least = std::chrono::milliseconds(argc > given ? std::max(1, atoi(argv[given])) : 100);
+  if (chasing) {
+    latencies(least);
+    return 0;
+  }
   if (comparing) {
     for (auto reading : {false, true}) {
       copies(least, true, reading);
