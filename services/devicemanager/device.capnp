@@ -240,6 +240,10 @@ interface DriverProvider {
   # that ended (drivers/README.md#when-a-driver-ends). False, the default, keeps that memory, which
   # is right for a driver that takes a device as it finds it.
   #
+  # `part` says the device is part of another the driver has, which serves it: a display's second
+  # coprocessor, say. It gets no name, so nobody opens it or finds it in a list, and only its
+  # lifecycle calls reach the provider. A device that is a part presents nothing.
+  #
   # Called once for every device the driver's manifest matches, on the one channel to its one
   # process, so a driver keeps its state per bind. Declining a device because another is bound
   # leaves the second with no driver.
@@ -250,7 +254,8 @@ interface DriverProvider {
            manager    :UInt32 $Rpc.handle(channel),
            transport  :UInt32 $Rpc.handle(channel),
            access     :UInt32 $Rpc.handle(device))
-       -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text), reset :Bool);
+       -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text), reset :Bool,
+           part :Bool);
 }
 
 # Called by the Device Manager when someone opens one of the driver's devices.

@@ -240,6 +240,9 @@ struct Pending {
 struct Bound {
   uint64_t deviceId = 0;
   std::string name;
+
+  // Empty for a part of another device, whose name is the firmware's and only for the log. See
+  // DriverProvider.bind.
   std::string deviceClass;
 
   // The names of the other classes its driver said it presents, which reach the same provider.
@@ -1057,7 +1060,8 @@ public:
 
     auto bound = std::make_unique<Bound>();
     bound->deviceId = device.id;
-    bound->deviceClass = driver.deviceClass;
+    auto part = response.results().getPart();
+    bound->deviceClass = part ? "" : driver.deviceClass;
     bound->driver = driver.service;
     bound->access = std::move(access);
     bound->reachesMemory =
@@ -1066,7 +1070,9 @@ public:
     if (driver.bus) {
       bound->enumerated = std::move(enumerated);
     }
-    bound->name = driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
+    bound->name =
+        part ? device.name
+             : driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
     bound->transport = std::make_unique<desktop::base::rpc::Client>(
         executor_, response.handles.provider.take(), desktop::rpc::DeviceProvider::kInterfaceId);
     bound->connect = std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
@@ -1077,9 +1083,9 @@ public:
       auto repeated =
           std::any_of(bound->presented.begin(), bound->presented.end(),
                       [&](const auto &earlier) { return earlier.deviceClass == presentedClass; });
-      if (!driver.mayPresent(presentedClass) || repeated) {
+      if (!driver.mayPresent(presentedClass) || repeated || part) {
         desktop::base::logError("%s presented %s as %s, which its manifest does not "
-                                "present or it already did.",
+                                "present, it already did or a part has no name for.",
                                 driver.service.c_str(), bound->name.c_str(),
                                 presentedClass.c_str());
         continue;
@@ -1534,7 +1540,7 @@ public:
       if (!device->active) {
         continue;
       }
-      if (wanted.empty() || (device->deviceClass == wanted)) {
+      if (!device->deviceClass.empty() && (wanted.empty() || (device->deviceClass == wanted))) {
         matched.push_back({device.get(), &device->name, &device->deviceClass});
       }
       for (const auto &presented : device->presented) {
