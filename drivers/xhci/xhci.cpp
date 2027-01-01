@@ -944,6 +944,7 @@ public:
       reportStarted();
     }
     std::fill(failedRootPorts_.begin(), failedRootPorts_.end(), false);
+    std::fill(training_.begin(), training_.end(), Training{});
     resumed_.notify();
     portChangePending_ = true;
     lookAtRootPorts();
@@ -1775,6 +1776,7 @@ private:
     auto parameters2 = read32(controller_, 8);
     ports_ = parameters1 >> 24;
     failedRootPorts_.assign(ports_ + 1, false);
+    training_.assign(ports_ + 1, {});
     slots_ = std::min<unsigned>(parameters1 & 0xff, kMaximumSlots);
     scratchpads_ = (((parameters2 >> 27) & 0x1f) << 5) | ((parameters2 >> 21) & 0x1f);
     auto parameters = read32(controller_, kCapabilityParameters1);
@@ -3167,27 +3169,58 @@ private:
   // whose device was taken away while the machine slept waits out the deadline.
   static constexpr uint64_t kResumeSettleDeadline = 2000000;
 
+  // Brings back a SuperSpeed root port whose link failed, most often while it trained with a device
+  // just found. That leaves the link Inactive or in Compliance mode and the port reading empty, and
+  // only a warm reset brings it out of either. The port reports a change when the reset ends, and
+  // when the link fails again. It is given kTrainingTries, and as many again once it has had a
+  // device or some time has passed, by when it may be another device.
+  static constexpr unsigned kTrainingTries = 3;
+  static constexpr auto kTrainingForgotten = std::chrono::seconds(10);
+
+  void rescueRootPort(unsigned number) {
+    auto status = port(number);
+    auto link = linkState(status);
+    auto &training = training_[number];
+    if (status & kPortConnected) {
+      training = {};
+      return;
+    }
+    if ((status & kPortReset) || ((link != kLinkInactive) && (link != kLinkCompliance))) {
+      return;
+    }
+    auto now = base::MonotonicClock::now();
+    if (training.tries && (now - training.last > kTrainingForgotten)) {
+      training = {};
+    }
+    if (training.tries > kTrainingTries) {
+      return;
+    }
+    ++training.tries;
+    training.last = now;
+    if (training.tries > kTrainingTries) {
+      base::logWarning("%s: the USB 3 link of root port %u keeps failing (status %08x).",
+                       name_.c_str(), number, status);
+      return;
+    }
+    base::logInfo("%s: resetting root port %u, whose USB 3 link failed (status %08x).",
+                  name_.c_str(), number, status);
+    writePort(number, (status & kPortNeutral) | kPortWarmReset);
+  }
+
   // Waits for every root port that had a device to show one again, and returns how long that took.
-  // A SuperSpeed link that failed to train is left Inactive or in Compliance mode, out of which
-  // only a warm reset brings it; each such port is given one.
   base::Async<uint64_t> settleRootPorts() {
+    std::fill(training_.begin(), training_.end(), Training{});
     std::vector<unsigned> waiting;
     for (auto &device : devices_) {
       if (device->connected && !device->parent) {
         waiting.push_back(device->rootPort);
       }
     }
-    std::vector<bool> warmed(ports_ + 1, false);
     uint64_t waited = 0;
     for (;;) {
       std::erase_if(waiting, [&](unsigned number) { return (port(number) & kPortConnected) != 0; });
       for (auto number : waiting) {
-        auto status = port(number);
-        auto link = (status >> kPortLinkStateShift) & kPortLinkStateMask;
-        if (!warmed[number] && ((link == kLinkInactive) || (link == kLinkCompliance))) {
-          warmed[number] = true;
-          writePort(number, (status & kPortNeutral) | kPortWarmReset);
-        }
+        rescueRootPort(number);
       }
       if (waiting.empty() || (waited >= kResumeSettleDeadline)) {
         co_return waited;
@@ -3222,6 +3255,7 @@ private:
       (void)co_await delay(kPortPollInterval);
 
       for (unsigned portNumber = 1; portNumber <= ports_; ++portNumber) {
+        rescueRootPort(portNumber);
         if (attempted[portNumber] || !(port(portNumber) & kPortConnected)) {
           continue;
         }
@@ -3312,6 +3346,7 @@ private:
         if (status & kPortChangeBits) {
           writePort(portNumber, (status & kPortNeutral) | (status & kPortChangeBits));
         }
+        rescueRootPort(portNumber);
         auto existing = rootDevice(portNumber);
         if (!(status & kPortConnected)) {
           failedRootPorts_[portNumber] = false;
@@ -4052,6 +4087,13 @@ private:
 
   // Root ports whose device failed enumeration and is still connected, by port number.
   std::vector<bool> failedRootPorts_;
+
+  // How often, and when last, each root port was reset because its link failed.
+  struct Training {
+    unsigned tries = 0;
+    base::MonotonicClock::time_point last{};
+  };
+  std::vector<Training> training_;
   bool initialScanComplete_ = false;
   bool rootChangeRunning_ = false;
   uint64_t completionSerial_ = 0;

@@ -893,6 +893,10 @@ A controller identified as `xhci:switched` runs only while something is plugged 
 the registers in between. Stopping removes every device, as if each was unplugged, and starting resets
 the controller and scans its ports. The start of the system does not wait for what is on one.
 
+A USB 3 link that fails, as one can while it trains with a device just plugged in, leaves its root port
+empty to look at, and the device on neither that port nor the connector's USB 2 one. Xhci gives the port
+a warm reset, which has the two try again, up to three times in a row.
+
 The interrupt pump clears USBSTS.EINT and then IMAN.IP before draining events,
 and acknowledges the kernel interrupt before clearing ERDP.EHB. EHB suppresses
 new interrupts during servicing; releasing it before the kernel acknowledgement
