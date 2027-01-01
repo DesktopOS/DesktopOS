@@ -8594,6 +8594,9 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "[[ zsh-users/zsh.git =~ '^([^/]+)/(.*)[.]git$' ]] && "
       "  print -- regex-match:$MATCH:$match[1]:$match[2]; "
       "[[ zsh =~ '^[0-9]+$' ]] || print -- regex-miss; "
+      // A subshell, which runs in the shell itself, is timed as a process of its own would be.
+      "TIMEFMT=%E; timed=$( { time ( /Desktop/Tools/sleep 0.1 ) } 2>&1 ); "
+      "[[ $timed == <0-59>.<->s ]] && print -- subshell-timed; "
       // zsh/langinfo, whose codeset oh-my-zsh reads, and zsh/system, whose lock the z plugin
       // takes, loaded by name as they do: $errnos from the C library's errno.h, and an exclusive
       // lock taken and given back through fcntl().
@@ -8856,6 +8859,7 @@ static int useZsh() {
       "datetime-parse:1000000000",
       "regex-match:zsh-users/zsh.git:zsh-users:zsh",
       "regex-miss",
+      "subshell-timed",
       "langinfo:UTF-8",
       "errnos:ENOENT:EAGAIN",
       "flock:released",

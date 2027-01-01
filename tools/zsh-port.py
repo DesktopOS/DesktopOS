@@ -251,16 +251,42 @@ desktop_capture_file(void)
     return movefd(fd);
 }
 
+/* The time from `begin` to `end`. */
+
+static void
+desktop_since(struct timeval *into, const struct timeval *begin, const struct timeval *end)
+{
+    zlong spent = (zlong) (end->tv_sec - begin->tv_sec) * 1000000 + end->tv_usec - begin->tv_usec;
+
+    into->tv_sec = spent / 1000000;
+    into->tv_usec = spent % 1000000;
+}
+
+/* The processor time the shell and the commands it has collected have had. */
+
+static void
+desktop_usage(struct rusage *used)
+{
+    struct rusage children;
+
+    getrusage(RUSAGE_SELF, used);
+    getrusage(RUSAGE_CHILDREN, &children);
+    timeradd(&used->ru_utime, &children.ru_utime, &used->ru_utime);
+    timeradd(&used->ru_stime, &children.ru_stime, &used->ru_stime);
+}
+
 /*
  * The parent's half of execcmd_fork(): the new process joins the job, as one in a pipeline, in the
  * background or alone. A command that ended without a process joins it already ended with the
  * status its child would have had, so that $?, $pipestatus, PIPEFAIL and `wait` see it as they
- * would upstream; desktop_settle() finishes a job of nothing else.
+ * would upstream; desktop_settle() finishes a job of nothing else. One that ran here as a subshell
+ * comes with when it began and the processor time there had been by then, for `time`.
+ *
+ * No prototype from makepro.awk, which would name struct rusage before it is declared.
  */
 
-/**/
 static void
-desktop_join_job(int how, char *text)
+desktop_join_job(int how, char *text, struct timeval *began, struct rusage *spent)
 {
     struct timeval now;
     struct timezone dummy_tz;
@@ -274,13 +300,21 @@ desktop_join_job(int how, char *text)
     pid = desktop_spawned ? desktop_spawned : desktop_ended_pid--;
     if (how & Z_ASYNC)
 	lastpid = (zlong) pid;
-    addproc(pid, text, 0, &now, -1, -1);
+    addproc(pid, text, 0, began ? began : &now, -1, -1);
     if (desktop_spawned)
 	pipecleanfilelist(jobtab[thisjob].filelist, 1);
     else {
 	for (pn = jobtab[thisjob].procs; pn->next; pn = pn->next)
 	    ;
 	pn->status = (desktop_ended & 0377) << 8;
+	pn->endtime = now;
+	if (began) {
+	    struct rusage used;
+
+	    desktop_usage(&used);
+	    desktop_since(&pn->ti.ru_utime, &spent->ru_utime, &used.ru_utime);
+	    desktop_since(&pn->ti.ru_stime, &spent->ru_stime, &used.ru_stime);
+	}
 	/* What the SIGCHLD handler records when it collects a background child. */
 	if ((how & (Z_ASYNC | Z_DISOWN)) == Z_ASYNC)
 	    addbgstatus(pid, desktop_ended & 0377);
@@ -321,6 +355,8 @@ static int desktop_subshells;
 struct desktop_subshell {
     int breaks, contflag, retflag, emulation, zleactive;
     struct ttyinfo tty;
+    struct timeval began;
+    struct rusage spent;
     int numpipestats, pipestats[MAX_PIPESTATS];
     int fds[3], table[3];
     char opts[OPT_SIZE];
@@ -363,6 +399,8 @@ desktop_subshell_enter(struct desktop_subshell *saved)
     saved->emulation = emulation;
     saved->zleactive = zleactive;
     saved->tty = shttyinfo;
+    gettimeofday(&saved->began, NULL);
+    desktop_usage(&saved->spent);
 
     opts[MONITOR] = 0;
     opts[USEZLE] = 0;
@@ -727,7 +765,7 @@ desktop_substitution_file(int suffixed, char **name)
         "\tredir_err = 0;\n"
         "\tlist_pipe_job = desktop_list_pipe_job;\n"
         "\tjobtab[thisjob].stat = (jobtab[thisjob].stat & ~STAT_NOPRINT) | desktop_noprint;\n"
-        "\tdesktop_join_job(how, text);\n"
+        "\tdesktop_join_job(how, text, &desktop_saved.began, &desktop_saved.spent);\n"
         "    }\n"
         "#endif\n"
         "    if (isset(POSIXBUILTINS) &&",
@@ -894,7 +932,7 @@ desktop_substitution_file(int suffixed, char **name)
         "\t\texecute(args, cflags, use_defpath);\n\t    } else",
         "\t\texecute(args, cflags, use_defpath);\n"
         "#ifdef DESKTOPOS_NATIVE_SPAWN\n"
-        "                desktop_join_job(how, text);\n"
+        "                desktop_join_job(how, text, NULL, NULL);\n"
         "                if (desktop_restorelist)\n"
         "                    restore_params(desktop_restorelist, desktop_removelist);\n"
         "#endif\n"
