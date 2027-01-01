@@ -199,6 +199,7 @@ sapphire_patches = {
     'patches/host-buffer-size.patch',
     'patches/accept-list-adapter.patch',
     'patches/voice-unpaced.patch',
+    'patches/controller-phys-adapter.patch',
   ),
   'gap/adapter_test.cc': files(
     'patches/accept-list-adapter-tests.patch',
@@ -218,7 +219,13 @@ sapphire_patches = {
   'gap/low_energy_discovery_manager.cc': files('patches/accept-list.patch'),
   'gap/low_energy_discovery_manager_test.cc': files('patches/accept-list-tests.patch'),
   'hci/bredr_connection_request.cc': files('patches/connect-alone.patch'),
-  'testing/fake_controller.cc': files('patches/fake-controller-accept-list.patch'),
+  'hci/extended_low_energy_scanner.cc': files('patches/controller-phys-scanner.patch'),
+  'hci/low_energy_connector.cc': files('patches/controller-phys-connector.patch'),
+  'hci/low_energy_connector_test.cc': files('patches/controller-phys-tests.patch'),
+  'testing/fake_controller.cc': files(
+    'patches/fake-controller-accept-list.patch',
+    'patches/controller-phys-fake.patch',
+  ),
   'transport/command_channel.cc': files(
     'patches/inquiry-cancel-complete.patch',
     'patches/connect-before-names.patch',
@@ -260,6 +267,12 @@ sapphire_header_patches = {
   ),
   'gap/public/pw_bluetooth_sapphire/internal/host/gap/low_energy_discovery_manager.h': files(
     'patches/low-energy-discovery-manager-header.patch',
+  ),
+  'hci/public/pw_bluetooth_sapphire/internal/host/hci/extended_low_energy_scanner.h': files(
+    'patches/extended-low-energy-scanner-header.patch',
+  ),
+  'hci/public/pw_bluetooth_sapphire/internal/host/hci/low_energy_connector.h': files(
+    'patches/low-energy-connector-header.patch',
   ),
   'testing/public/pw_bluetooth_sapphire/internal/host/testing/fake_controller.h': files(
     'patches/fake-controller-header.patch',

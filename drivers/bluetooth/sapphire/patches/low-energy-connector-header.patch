@@ -1,0 +1,47 @@
+What controller-phys-connector.patch adds to the connector: the PHYs the controller has.
+
+--- a/pw_bluetooth_sapphire/host/hci/public/pw_bluetooth_sapphire/internal/host/hci/low_energy_connector.h
++++ b/pw_bluetooth_sapphire/host/hci/public/pw_bluetooth_sapphire/internal/host/hci/low_energy_connector.h
+@@ -74,11 +74,17 @@
+   //
+   //   - |use_extended_operations|: If true, send LE Extended Create Connection
+   //     to the Controller instead of LE Create Connection.
++  //
++  //   - |phys|: The PHYs the controller has, as hci_spec::kLEPHYBit* say them,
++  //     for LE Extended Create Connection to scan and connect on.
+   LowEnergyConnector(Transport::WeakPtr hci,
+                      LocalAddressDelegate* local_addr_delegate,
+                      pw::async::Dispatcher& dispatcher,
+                      IncomingConnectionDelegate delegate,
+-                     bool use_extended_operations = false);
++                     bool use_extended_operations = false,
++                     uint8_t phys = hci_spec::kLEPHYBit1M |
++                                    hci_spec::kLEPHYBit2M |
++                                    hci_spec::kLEPHYBitCoded);
+ 
+   // Deleting an instance cancels any pending connection request.
+   ~LowEnergyConnector() override;
+@@ -154,13 +160,13 @@
+     StatusCallback status_callback;
+   };
+ 
+-  static CommandPacket BuildExtendedCreateConnectionPacket(
++  CommandPacket BuildExtendedCreateConnectionPacket(
+       const DeviceAddress& local_address,
+       const DeviceAddress& peer_address,
+       const hci_spec::LEPreferredConnectionParameters& initial_params,
+       bool use_accept_list,
+       uint16_t scan_interval,
+-      uint16_t scan_window);
++      uint16_t scan_window) const;
+ 
+   static CommandPacket BuildCreateConnectionPacket(
+       const DeviceAddress& local_address,
+@@ -227,6 +233,7 @@
+   // send LE Extended Create Connection to the Controller instead of the legacy
+   // LE Create Connection
+   bool use_extended_operations_ = false;
++  uint8_t phys_;
+ 
+   // Our event handle ID for the LE Enhanced Connection Complete event.
+   std::unordered_set<CommandChannel::EventHandlerId> event_handler_ids_;

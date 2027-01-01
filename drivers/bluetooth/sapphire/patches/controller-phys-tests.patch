@@ -1,0 +1,44 @@
+Tests that a connection asks for no PHY the controller does not have.
+
+--- a/pw_bluetooth_sapphire/host/hci/low_energy_connector_test.cc
++++ b/pw_bluetooth_sapphire/host/hci/low_energy_connector_test.cc
+@@ -880,6 +880,39 @@
+   ASSERT_EQ(le_2m.max_ce_length, le_coded.max_ce_length);
+ }
+ 
++TEST_P(LowEnergyConnectorTest, ExtendedCreateConnectionUsesPhysOfController) {
++  if (!GetParam()) {
++    return;
++  }
++
++  using InitiatingPHYs = FakeController::LEConnectParams::InitiatingPHYs;
++
++  LowEnergyConnector connector(
++      transport()->GetWeakPtr(),
++      fake_address_delegate(),
++      dispatcher(),
++      [](auto, auto, const auto&, const auto&) {},
++      /*use_extended_operations=*/true,
++      hci_spec::kLEPHYBit1M | hci_spec::kLEPHYBit2M);
++  test_device()->AddPeer(
++      std::make_unique<FakePeer>(kTestAddress, dispatcher()));
++  connector.CreateConnection(
++      /*use_accept_list=*/
++      true,
++      kTestAddress,
++      hci_spec::defaults::kLEScanInterval,
++      hci_spec::defaults::kLEScanWindow,
++      kTestParams,
++      [](auto, auto) {},
++      kPwConnectTimeout);
++  RunUntilIdle();
++
++  const auto& params = test_device()->le_connect_params();
++  ASSERT_TRUE(params.has_value());
++  EXPECT_EQ(2u, params->phy_conn_params.size());
++  EXPECT_EQ(0u, params->phy_conn_params.count(InitiatingPHYs::kLE_Coded));
++}
++
+ // Tests that an incoming connection complete event received while an outbound
+ // connection request is still in the address-resolution phase does not
+ // prematurely complete or match the outbound request.

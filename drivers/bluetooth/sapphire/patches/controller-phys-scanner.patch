@@ -1,0 +1,47 @@
+Scans and connects on the PHYs the controller says it has. Sapphire asked for LE Coded of every
+controller with extended advertising, and LE 2M to connect, which one without them refuses.
+
+--- a/pw_bluetooth_sapphire/host/hci/extended_low_energy_scanner.cc
++++ b/pw_bluetooth_sapphire/host/hci/extended_low_energy_scanner.cc
+@@ -39,11 +39,13 @@
+     LocalAddressDelegate* local_addr_delegate,
+     const AdvertisingPacketFilter::Config& packet_filter_config,
+     Transport::WeakPtr transport,
+-    pw::async::Dispatcher& pw_dispatcher)
++    pw::async::Dispatcher& pw_dispatcher,
++    uint8_t phys)
+     : LowEnergyScanner(local_addr_delegate,
+                        packet_filter_config,
+                        std::move(transport),
+-                       pw_dispatcher) {
++                       pw_dispatcher),
++      le_coded_(phys & hci_spec::kLEPHYBitCoded) {
+   event_handler_id_ = hci()->command_channel()->AddLEMetaEventHandler(
+       hci_spec::kLEExtendedAdvertisingReportSubeventCode,
+       [this](const EventPacket& event) {
+@@ -79,13 +81,13 @@
+   // such, we must first calculate the size of the variable data before
+   // allocating the packet.
+ 
+-  // we scan on the LE 1M PHY and the LE Coded PHY
+-  constexpr size_t num_phys = 2;
++  // we scan on the LE 1M PHY and, if the controller has it, the LE Coded PHY
++  const size_t num_phys = le_coded_ ? 2 : 1;
+   constexpr size_t fixed_size = pw::bluetooth::emboss::
+       LESetExtendedScanParametersCommand::MinSizeInBytes();
+   constexpr size_t variable_size = pw::bluetooth::emboss::
+       LESetExtendedScanParametersData::IntrinsicSizeInBytes();
+-  constexpr size_t packet_size = fixed_size + (num_phys * variable_size);
++  const size_t packet_size = fixed_size + (num_phys * variable_size);
+ 
+   std::optional<pw::bluetooth::emboss::LEOwnAddressType> own_address_type =
+       DeviceAddress::DeviceAddrToLeOwnAddr(local_address.type());
+@@ -101,7 +103,7 @@
+ 
+   // For maximum compatibility, Sapphire scans on all available PHYs.
+   params.scanning_phys().le_1m().Write(true);
+-  params.scanning_phys().le_coded().Write(true);
++  params.scanning_phys().le_coded().Write(le_coded_);
+ 
+   for (size_t i = 0; i < num_phys; i++) {
+     params.data()[i].scan_type().Write(LEScanType::PASSIVE);

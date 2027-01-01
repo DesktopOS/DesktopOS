@@ -1,0 +1,48 @@
+Gives the scanner and the connector the PHYs the controller says it has.
+
+--- a/pw_bluetooth_sapphire/host/gap/adapter.cc
++++ b/pw_bluetooth_sapphire/host/gap/adapter.cc
+@@ -562,6 +562,20 @@
+     return advertiser;
+   }
+ 
++  // The LE PHYs the controller has, as hci_spec::kLEPHYBit* say them.
++  uint8_t LowEnergyPhys() const {
++    uint8_t phys = hci_spec::kLEPHYBit1M;
++    if (state().low_energy_state.IsFeatureSupported(
++            hci_spec::LESupportedFeature::kLE2MPHY)) {
++      phys |= hci_spec::kLEPHYBit2M;
++    }
++    if (state().low_energy_state.IsFeatureSupported(
++            hci_spec::LESupportedFeature::kLECodedPHY)) {
++      phys |= hci_spec::kLEPHYBitCoded;
++    }
++    return phys;
++  }
++
+   std::unique_ptr<hci::LowEnergyConnector> CreateConnector(
+       bool extended) const {
+     return std::make_unique<hci::LowEnergyConnector>(
+@@ -570,7 +584,8 @@
+         dispatcher_,
+         fit::bind_member<&hci::LowEnergyAdvertiser::OnIncomingConnection>(
+             hci_le_advertiser_.get()),
+-        extended);
++        extended,
++        LowEnergyPhys());
+   }
+ 
+   bool IsAndroidBatchScanSupported() const {
+@@ -603,7 +618,11 @@
+ 
+     if (extended) {
+       return std::make_unique<hci::ExtendedLowEnergyScanner>(
+-          le_address_manager_.get(), packet_filter_config, hci_, dispatcher_);
++          le_address_manager_.get(),
++          packet_filter_config,
++          hci_,
++          dispatcher_,
++          LowEnergyPhys());
+     }
+ 
+     return std::make_unique<hci::LegacyLowEnergyScanner>(

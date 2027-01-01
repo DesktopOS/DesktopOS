@@ -1,0 +1,67 @@
+Scans and connects on the PHYs the controller says it has. Sapphire asked for LE Coded of every
+controller with extended advertising, and LE 2M to connect, which one without them refuses.
+
+--- a/pw_bluetooth_sapphire/host/hci/low_energy_connector.cc
++++ b/pw_bluetooth_sapphire/host/hci/low_energy_connector.cc
+@@ -16,6 +16,8 @@
+ 
+ #include <pw_assert/check.h>
+ 
++#include <bit>
++
+ #include "pw_bluetooth_sapphire/internal/host/common/log.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci-spec/protocol.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/local_address_delegate.h"
+@@ -47,12 +49,14 @@
+     LocalAddressDelegate* local_addr_delegate,
+     pw::async::Dispatcher& dispatcher,
+     IncomingConnectionDelegate delegate,
+-    bool use_extended_operations)
++    bool use_extended_operations,
++    uint8_t phys)
+     : pw_dispatcher_(dispatcher),
+       hci_(std::move(hci)),
+       local_addr_delegate_(local_addr_delegate),
+       delegate_(std::move(delegate)),
+       use_extended_operations_(use_extended_operations),
++      phys_(phys | hci_spec::kLEPHYBit1M),
+       weak_self_(this) {
+   request_timeout_task_.set_function(
+       [this](pw::async::Context& /*ctx*/, pw::Status status) {
+@@ -251,17 +255,19 @@
+     const hci_spec::LEPreferredConnectionParameters& initial_params,
+     bool use_accept_list,
+     uint16_t scan_interval,
+-    uint16_t scan_window) {
++    uint16_t scan_window) const {
+   // The LE Extended Create Connection Command ends with a variable amount of
+   // data: per PHY connection settings. Depending on the PHYs we select to scan
+   // on when connecting, the variable amount of data at the end of the packet
+-  // grows. Currently, we scan on all available PHYs. Thus, we use the maximum
+-  // size of this packet.
+-  size_t max_size = pw::bluetooth::emboss::LEExtendedCreateConnectionCommandV1::
+-      MaxSizeInBytes();
++  // grows. We scan on all the PHYs the controller has.
++  size_t size = pw::bluetooth::emboss::LEExtendedCreateConnectionCommandV1::
++                    MinSizeInBytes() +
++                static_cast<size_t>(std::popcount(phys_)) *
++                    pw::bluetooth::emboss::LEExtendedCreateConnectionData::
++                        IntrinsicSizeInBytes();
+ 
+   auto packet = CommandPacket::New<LEExtendedCreateConnectionCommandV1Writer>(
+-      hci_spec::kLEExtendedCreateConnection, max_size);
++      hci_spec::kLEExtendedCreateConnection, size);
+   auto params = packet.view_t();
+ 
+   if (use_accept_list) {
+@@ -288,8 +294,8 @@
+ 
+   // We scan on all available PHYs for a connection
+   params.initiating_phys().le_1m().Write(true);
+-  params.initiating_phys().le_2m().Write(true);
+-  params.initiating_phys().le_coded().Write(true);
++  params.initiating_phys().le_2m().Write(phys_ & hci_spec::kLEPHYBit2M);
++  params.initiating_phys().le_coded().Write(phys_ & hci_spec::kLEPHYBitCoded);
+ 
+   for (size_t i = 0; i < static_cast<size_t>(params.num_entries().Read());
+        i++) {

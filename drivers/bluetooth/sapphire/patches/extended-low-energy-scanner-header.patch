@@ -1,0 +1,41 @@
+What controller-phys-scanner.patch adds to the scanner: the PHYs the controller has.
+
+--- a/pw_bluetooth_sapphire/host/hci/public/pw_bluetooth_sapphire/internal/host/hci/extended_low_energy_scanner.h
++++ b/pw_bluetooth_sapphire/host/hci/public/pw_bluetooth_sapphire/internal/host/hci/extended_low_energy_scanner.h
+@@ -14,6 +14,7 @@
+ 
+ #pragma once
+ 
++#include "pw_bluetooth_sapphire/internal/host/hci-spec/constants.h"
+ #include "pw_bluetooth_sapphire/internal/host/hci/low_energy_scanner.h"
+ namespace bt::hci {
+ 
+@@ -33,13 +34,17 @@
+ //
+ // As currently implemented, this scanner uses a continuous scan duration and
+ // doesn't subscribe to the HCI_LE_Scan_Timeout Event.
++//
++// |phys| are the PHYs the controller has, as hci_spec::kLEPHYBit* say them. The
++// scanner scans on LE 1M, and on LE Coded if it is among them.
+ class ExtendedLowEnergyScanner final : public LowEnergyScanner {
+  public:
+   ExtendedLowEnergyScanner(
+       LocalAddressDelegate* local_addr_delegate,
+       const AdvertisingPacketFilter::Config& packet_filter_config,
+       Transport::WeakPtr transport,
+-      pw::async::Dispatcher& pw_dispatcher);
++      pw::async::Dispatcher& pw_dispatcher,
++      uint8_t phys = hci_spec::kLEPHYBit1M | hci_spec::kLEPHYBitCoded);
+   ~ExtendedLowEnergyScanner() override;
+ 
+   bool StartScan(const ScanOptions& options,
+@@ -71,6 +76,9 @@
+   // Our event handler ID for the LE Extended Advertising Report event.
+   CommandChannel::EventHandlerId event_handler_id_;
+ 
++  // Scan on LE Coded as well.
++  bool le_coded_;
++
+   BT_DISALLOW_COPY_AND_ASSIGN_ALLOW_MOVE(ExtendedLowEnergyScanner);
+ };
+ 

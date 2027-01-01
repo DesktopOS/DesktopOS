@@ -1,0 +1,24 @@
+Takes the connection parameters of the PHYs a command asks for, which need not be all three.
+
+--- a/pw_bluetooth_sapphire/host/testing/fake_controller.cc
++++ b/pw_bluetooth_sapphire/host/testing/fake_controller.cc
+@@ -1096,7 +1096,18 @@
+ void FakeController::CaptureLEConnectParamsForPHY(
+     const pwemb::LEExtendedCreateConnectionCommandV1View& params,
+     LEConnectParams::InitiatingPHYs phy) {
+-  size_t index = static_cast<size_t>(phy);
++  // The parameters are of the PHYs that are asked for, in order.
++  const auto& phys = params.initiating_phys();
++  const bool asked[] = {phys.le_1m().Read(),
++                        phys.le_2m().Read(),
++                        phys.le_coded().Read()};
++  if (!asked[static_cast<size_t>(phy)]) {
++    return;
++  }
++  size_t index = 0;
++  for (size_t i = 0; i < static_cast<size_t>(phy); i++) {
++    index += asked[i] ? 1 : 0;
++  }
+ 
+   LEConnectParams::Parameters& connect_params =
+       le_connect_params_->phy_conn_params[phy];
