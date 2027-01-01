@@ -133,6 +133,8 @@ class Logins:
         steps = [(step[0].encode(), step[1].encode(), *step[2:]) for step in request.get("steps", [])]
         deadline = time.monotonic() + LIMIT
         while time.monotonic() < deadline:
+            # Looked at before waiting, so that what it printed last is read after it has ended.
+            ended = started.poll() is not None
             ready, _, _ = select.select([master], [], [], 0.2)
             if ready:
                 try:
@@ -153,7 +155,7 @@ class Logins:
                 time.sleep(sum(steps[0][2:]))
                 os.write(master, steps[0][1])
                 steps.pop(0)
-            if not ready and started.poll() is not None:
+            if not ready and ended:
                 break
         os.close(master)
         try:
