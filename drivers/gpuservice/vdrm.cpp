@@ -17,9 +17,6 @@
 namespace desktop::gpuservice {
 namespace {
 
-// Commands and their answers are 8-byte aligned (drm_context_init's ccmd_alignment).
-constexpr uint32_t kCommandAlignment = 8;
-
 // The largest response memory a client may ask for; virglrenderer allows up to 4 GB.
 constexpr uint64_t kMaxResponseSize = 16ull << 20;
 
@@ -100,7 +97,7 @@ base::Async<bool> VdrmContext::runCommands(std::span<const uint8_t> bytes, uint3
     VdrmRequest header;
     memcpy(&header, bytes.data() + offset, sizeof(header));
     if ((header.len > bytes.size() - offset) || (header.len < sizeof(header)) ||
-        (header.len % kCommandAlignment) || (header.rsp_off % kCommandAlignment)) {
+        (header.len % alignment_) || (header.rsp_off % alignment_)) {
       base::logWarning("GPU context: a command of %u bytes is malformed.", header.len);
       co_return false;
     }

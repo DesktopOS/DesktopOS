@@ -61,6 +61,10 @@ public:
   void releaseResponses() override;
 
 protected:
+  // `alignment` is what the lengths of the protocol's commands and the places of their answers are
+  // multiples of, as drm_context_init's ccmd_alignment is in virglrenderer.
+  explicit VdrmContext(uint32_t alignment = 8) : alignment_(alignment) {}
+
   // Maps `size` bytes of response memory, zeroed, whose first `sharedSize` are the protocol's
   // shared header; its VdrmShared tells the client that answers start after it. Null if there is
   // already one, the size is out of range or there is no memory.
@@ -98,6 +102,7 @@ private:
   // Copies the answer to the response memory. False if it does not fit there.
   bool writeResponse();
 
+  const uint32_t alignment_;
   base::Pageset responsePages_;
   base::Vmar responseMapping_;
   uint8_t *shared_ = nullptr;

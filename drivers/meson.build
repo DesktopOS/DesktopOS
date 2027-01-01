@@ -106,6 +106,16 @@ gpuservice_sources = files(
   'gpuservice/vdrm.cpp',
 )
 
+# Mesa's headers for a native GPU context's protocol, which drivers include rather than copy so
+# they cannot disagree with the client library on a layout. amdgpu/include holds the one header
+# drm.h expects that mlibc names differently.
+native_context_flags = [
+  '-I' + meson.current_source_dir() / 'amdgpu' / 'include',
+  '-I' + src_root / 'external' / 'mesa' / 'src',
+  '-I' + src_root / 'external' / 'mesa' / 'include',
+  '-I' + src_root / 'external' / 'mesa' / 'include' / 'drm-uapi',
+]
+
 # The PS/2 drivers, x86-64 only: an 8042 is reached through I/O ports, and the virt board has no I/O
 # space. Three drivers over one bus, as with the AHCI pair: the controller owns two serial ports,
 # and what is on each is a keyboard or a pointer, two device classes that are not the controller's.
@@ -164,6 +174,22 @@ if arch == 'aarch64'
       'rtkit/protocol.cpp',
     ),
     'AppleGpio': files('applegpio/applegpio.cpp'),
+    'AppleGpu': files(
+      'applegpu/applegpu.cpp',
+      'applegpu/client.cpp',
+      'applegpu/compute.cpp',
+      'applegpu/gpu.cpp',
+      'applegpu/memory.cpp',
+      'applegpu/mmu.cpp',
+      'applegpu/native.cpp',
+      'applegpu/pagetable.cpp',
+      'applegpu/queue.cpp',
+      'applegpu/render.cpp',
+      'applegpu/tiler.cpp',
+      'registers/registers.cpp',
+      'rtkit/coprocessor.cpp',
+      'rtkit/protocol.cpp',
+    ) + gpuservice_sources,
     'AppleI2c': files('applei2c/applei2c.cpp', 'firmware/firmware.cpp', 'firmware/pins.cpp'),
     'AppleNvme': files(
       '../services/volumes/guidtable.cpp',
@@ -213,6 +239,7 @@ if arch == 'aarch64'
       'logger',
     ],
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
+    'AppleGpu': ['device', 'devicetree', 'gpio', 'gpu', 'service_registry', 'logger'],
     'AppleI2c': ['device', 'devicetree', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
     'AppleSmc': [
@@ -261,9 +288,11 @@ if arch == 'aarch64'
       'logger',
     ],
   }
+  program_extra_flags += {'AppleGpu': native_context_flags}
   service_programs += [
     'AppleDcp',
     'AppleGpio',
+    'AppleGpu',
     'AppleI2c',
     'AppleNvme',
     'AppleSmc',
@@ -275,6 +304,7 @@ if arch == 'aarch64'
   package_manifests += files(
     'appledcp/appledcp.json',
     'applegpio/applegpio.json',
+    'applegpu/applegpu.json',
     'applei2c/applei2c.json',
     'applenvme/applenvme.json',
     'applesmc/applesmc.json',
@@ -333,16 +363,6 @@ if arch == 'x86_64'
     'i2chid/i2chid.json',
     'intelaudio/intelaudio.json',
   )
-
-  # Mesa's headers for a native GPU context's protocol, which drivers include rather than copy so
-  # they cannot disagree with the client library on a layout. amdgpu/include holds the one header
-  # drm.h expects that mlibc names differently.
-  native_context_flags = [
-    '-I' + meson.current_source_dir() / 'amdgpu' / 'include',
-    '-I' + src_root / 'external' / 'mesa' / 'src',
-    '-I' + src_root / 'external' / 'mesa' / 'include',
-    '-I' + src_root / 'external' / 'mesa' / 'include' / 'drm-uapi',
-  ]
 
   # The Intel GPU driver: the eDP panel, monitors on the USB-C ports, the GTs, and the xe native
   # context. See drivers/intelgpu/README.md.
@@ -691,6 +711,15 @@ apple_hdmi_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple HDMI port', apple_hdmi_test)
+
+# The tables a Mac's GPU walks.
+apple_gpu_test = executable(
+  'apple-gpu-test',
+  files('applegpu/pagetable_test.cpp', 'applegpu/pagetable.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple GPU page tables', apple_gpu_test)
 
 # Which blocks of a Mac's SSD its driver lets be written.
 write_guard_test = executable(

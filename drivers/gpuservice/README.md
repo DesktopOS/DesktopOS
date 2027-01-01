@@ -6,7 +6,8 @@ callers reach them through. A GPU driver compiles these sources in (`gpuservice_
 [drivers/meson.build](../meson.build)) and gives the service a backend for its protocol, its
 memory and its presenting. The [AMD driver](../amdgpu/README.md) does, with
 [AmdBackend](../amdgpu/backend.h), and so does the [Intel driver](../intelgpu/README.md#the-xe-native-context),
-with [XeBackend](../intelgpu/native.h); what the service does for a caller is in
+with [XeBackend](../intelgpu/native.h), and the [Apple driver](../applegpu/README.md), with
+[AgxBackend](../applegpu/native.h); what the service does for a caller is in
 [drivers/gpu.md](../gpu.md).
 
 ## What the service does

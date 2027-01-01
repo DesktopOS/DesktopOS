@@ -13,6 +13,8 @@ enum GpuProtocol {
   # virgl_renderer_capset_drm for DesktopOS's xe context type, and the xe native context's
   # commands (<gpu/xe_native.h>).
   xeNative @2;
+  # virgl_renderer_capset_drm, and Mesa's native-context commands for Apple's GPUs (asahi_proto.h).
+  asahiNative @3;
 }
 
 # Native GPU resources. Protocol values describe memory and synchronization; Vulkan objects and

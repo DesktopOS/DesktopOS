@@ -1,0 +1,8 @@
+{
+  "program": "AppleGpu",
+  "services": ["driver.apple-gpu"],
+  "devices": ["dt:apple,agx-t6000"],
+  "class": "gpu",
+  "dma": 0,
+  "priority": "above-normal"
+}

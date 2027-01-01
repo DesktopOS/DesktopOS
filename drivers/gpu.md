@@ -4,7 +4,9 @@
 `GpuProtocol` its capset describes and its contexts' submissions carry. The
 [AMD GPU driver](amdgpu/README.md) speaks the `amdgpuNative` protocol, Mesa's amdgpu
 native context; see [The AMD native context](#the-amd-native-context) below, and the
-driver's [README](amdgpu/README.md#current-behavior) for its behavior step by step. What of its
+driver's [README](amdgpu/README.md#current-behavior) for its behavior step by step. The Intel and
+Apple drivers speak [native contexts](#the-intel-native-context) of
+[their own](#the-apple-native-context). What of a driver's
 service does not depend on the device is a [library](gpuservice/README.md) another driver can
 serve through a backend of its own.
 VirtioGpu speaks the `venus` protocol when virtio-gpu negotiated VIRGL, blob resources
@@ -75,11 +77,11 @@ memory once the resource is destroyed.
 System memory stays charged to the program that made it until it is freed. The AMD driver counts
 memory against the limits of the context that made it until that context releases it, and the
 Intel driver until it is freed. An attached
-resource cannot be mapped by the CPU. The AMD and Intel drivers attach their buffers; VirtioGpu
+resource cannot be mapped by the CPU. The AMD, Intel and Apple drivers attach their buffers; VirtioGpu
 answers `kNoCall`: another connection can present its resources, but only the context that
 made one names it in commands, and destroying one ends it for every channel. The suite's
 [GPU memory sharing test](../apps/testsuite/gpusharing.cpp) checks these lifetimes in the service
-the AMD and Intel drivers share.
+those three share.
 
 A context's caller may choose a resource's command ID when it creates or attaches it, as long as
 no other resource of the context has that ID, since a virtual machine's kernel numbers its
@@ -270,6 +272,38 @@ clients, is the same for both drivers. It is the [native GPU service library](gp
 which each driver serves through a backend of its own. The Intel driver presents linear and Tile4
 buffers that fill the panel, Tile4 compressed too where it offers compression ([Presenting from the
 GPU](intelgpu/README.md#presenting-from-the-gpu)).
+
+## The Apple native context
+
+The [Apple GPU driver](applegpu/README.md) serves the `asahiNative` protocol, Mesa's own native context for
+this GPU ([asahi_proto.h](../external/mesa/src/asahi/lib/asahi_proto.h), over the structures of
+[asahi_drm.h](../external/mesa/include/drm-uapi/asahi_drm.h)), which Honeykrisp speaks through the
+[Mesa port](../ports/mesa/README.md#honeykrisp). The driver plays the part virglrenderer and Linux's
+driver play together for a virtual machine.
+
+The GPU is a `gpu` device of its own with no display.
+
+- **Capset.** `virgl_renderer_capset_drm`, with context type 4 and wire format 2.
+- **Commands.**
+  - `GET_PARAMS` describes the GPU: its generation, cores, address range and limits.
+  - `IOCTL_SIMPLE` carries `GET_TIME`, `VM_CREATE`, `VM_DESTROY`, `QUEUE_CREATE` and `QUEUE_DESTROY`, whose
+    answers are in the response memory.
+  - `GEM_NEW` makes a buffer, for a blob to claim, and may map it at once. It has no answer. Every
+    buffer is system memory, mapped write-back for the client, whose caches the GPU goes through.
+  - `VM_BIND` maps and unmaps, in order, each done before the next command. It has no answer.
+  - `GEM_BIND_OBJECT` gives the firmware a buffer to write times in.
+  - `SUBMIT` takes up to 64 dispatches and scenes, on its queue's timeline.
+- **Timelines.** Zero, and one for each of four priorities, which queues of that priority share and
+  complete on in the order they were submitted. A client whose connection is not the display's may not
+  use the two highest.
+- **Errors.** A command that fails with no answer of its own raises `async_error` in the shared memory. Work
+  that cannot finish loses its context ([Faults](applegpu/README.md#faults)), and no other.
+- **Memory.** A context may hold half the machine's memory, charged to its payer as
+  [GTT is](#each-contexts-memory), page tables aside. A buffer's mappings end with the last resource for
+  it, since Mesa does not take them away.
+
+A client's work runs in the address space its queue names, which holds its own buffers, with what the driver
+and firmware share out of its reach ([Address spaces](applegpu/README.md#address-spaces)).
 
 ## VirtioGpu's service
 

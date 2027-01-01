@@ -2965,6 +2965,42 @@ license_notices = {
       '@INPUT@',
     ],
   ),
+  # What drivers/applegpu takes from Asahi Linux's gpu/drm/asahi: what a Mac's GPU and its firmware
+  # are given. Each file carries its notice.
+  'applegpu': custom_target(
+    'applegpu-notices',
+    output: 'applegpu-notices.txt',
+    input: files(
+      'drivers/applegpu/channel.h',
+      'drivers/applegpu/client.cpp',
+      'drivers/applegpu/client.h',
+      'drivers/applegpu/compute.cpp',
+      'drivers/applegpu/firmware.h',
+      'drivers/applegpu/gpu.cpp',
+      'drivers/applegpu/gpu.h',
+      'drivers/applegpu/jobs.h',
+      'drivers/applegpu/mmu.cpp',
+      'drivers/applegpu/mmu.h',
+      'drivers/applegpu/pagetable.cpp',
+      'drivers/applegpu/pagetable.h',
+      'drivers/applegpu/queue.cpp',
+      'drivers/applegpu/queue.h',
+      'drivers/applegpu/render.cpp',
+      'drivers/applegpu/submitting.h',
+      'drivers/applegpu/tiler.cpp',
+      'drivers/applegpu/tiler.h',
+    ),
+    command: [
+      license_notices_tool,
+      '--title',
+      'Apple GPU',
+      '--root',
+      src_root / 'drivers/applegpu',
+      '--output',
+      '@OUTPUT@',
+      '@INPUT@',
+    ],
+  ),
   # What drivers/appledcp takes from Linux's gpu/drm/apple and its display crossbar: what a Mac's
   # display coprocessors are called with. Each file carries Asahi Linux's notice.
   'appledcp': custom_target(

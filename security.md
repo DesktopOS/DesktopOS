@@ -260,7 +260,9 @@ Approving internet access lets an application send out anything it can read, whi
 the [review sheet](#the-review-sheet): what it reaches is bounded by the driver, which a person
 could not judge. A client submitting command buffers is only as contained as the driver's
 per-client GPU address spaces; an IOMMU translating the GPU bounds what an escaped client reaches
-to the GPU's own memory, other clients' included. A review of the drivers
+to the GPU's own memory, other clients' included. A Mac's GPU has no IOMMU, so the
+[driver's tables](drivers/applegpu/README.md#memory) are all that bounds it there. A review of the AMD and
+VirtioGpu drivers
 ([client isolation](drivers/gpu.md#client-isolation)) found no way for one client to reach
 another's memory. **Built** in the AMD driver: a hung shader ends with its own context's waves
 killed; any other hang resets the GPU, which loses every context with work in flight and blanks

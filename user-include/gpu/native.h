@@ -16,6 +16,7 @@ typedef struct desktop_gpu_resource desktop_gpu_resource;
 #define DESKTOP_GPU_PROTOCOL_VENUS 0
 #define DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE 1
 #define DESKTOP_GPU_PROTOCOL_XE_NATIVE 2
+#define DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE 3
 
 typedef struct desktop_gpu_capabilities {
   const char *device;
