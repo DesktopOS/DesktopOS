@@ -109,8 +109,11 @@ public:
   // Configures a pin as an interrupt on the first line and turns it on. kExists for one that is
   // claimed, and kAccessDenied for one firmware locked.
   SystemCallError claim(uint16_t pin, bool level, bool activeLow, base::Event event) {
-    if (claimed_.contains(pin)) {
-      return SystemCallError::kExists;
+    if (auto held = claimed_.find(pin); held != claimed_.end()) {
+      if (!drivers::claimEnded(held->second.event)) {
+        return SystemCallError::kExists;
+      }
+      claimed_.erase(held);
     }
     auto value = read(pin);
     if (value & kLocked) {

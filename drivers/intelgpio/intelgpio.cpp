@@ -227,8 +227,11 @@ public:
     if (!group) {
       return SystemCallError::kOutOfBounds;
     }
-    if (claimed_.contains(pin)) {
-      return SystemCallError::kExists;
+    if (auto held = claimed_.find(pin); held != claimed_.end()) {
+      if (!drivers::claimEnded(held->second.event)) {
+        return SystemCallError::kExists;
+      }
+      claimed_.erase(held);
     }
 
     auto offset = static_cast<unsigned>(pin - group->base);

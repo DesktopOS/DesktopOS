@@ -138,8 +138,14 @@ public:
   // Configures a pin as an interrupt and enables it. False for a pin the controller does not have
   // or one that does not settle.
   bool claim(uint16_t pin, bool level, bool activeLow, base::Event event) {
-    if ((pin >= kPins) || (pin == kMasterPin) || claimed_.contains(pin)) {
+    if ((pin >= kPins) || (pin == kMasterPin)) {
       return false;
+    }
+    if (auto held = claimed_.find(pin); held != claimed_.end()) {
+      if (!drivers::claimEnded(held->second)) {
+        return false;
+      }
+      claimed_.erase(held);
     }
 
     auto value = read(pin) & ~kPending;

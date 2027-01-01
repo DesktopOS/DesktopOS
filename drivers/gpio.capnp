@@ -30,7 +30,8 @@ interface Gpio {
   # consumer services its device, which stops asserting the pin, and then acknowledges. A pin still
   # asserted when it is acknowledged fires again.
   #
-  # kExists for a pin already claimed, kOutOfBounds for one the controller does not have.
+  # A claim lasts until `event` is closed. kExists for a pin already claimed, kOutOfBounds for one the
+  # controller does not have.
   claim @0 (pin :UInt16, level :Bool, activeLow :Bool)
         -> (event :UInt32 $Rpc.handle(event));
 
