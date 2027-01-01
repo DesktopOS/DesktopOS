@@ -61,8 +61,10 @@ public:
   // Has the next start taken as one that was asked for, rather than as one after a failure.
   base::Async<bool> expectRestart();
 
-  // Turns on the power of the Wi-Fi and Bluetooth card, which is off until something does.
-  base::Async<bool> turnOnWireless();
+  // Turns on what a pin switches the power of, which is off until something does: the Wi-Fi and
+  // Bluetooth card, the HDMI port, or the chip that makes HDMI of what a display sends.
+  // kAccessDenied for any other pin.
+  base::Async<SystemCallError> turnOn(uint16_t pin);
 
   // A key's value, or nothing if the SMC does not have it or did not answer.
   base::Async<std::optional<Value>> read(uint32_t key);

@@ -43,15 +43,25 @@ constexpr std::chrono::seconds kTurningOff{10};
 constexpr size_t kLargest = 32;
 constexpr size_t kWords = kLargest / sizeof(uint32_t);
 
-// The three keys that are written. One says what the machine is about to do: that it will turn off,
-// or to do so now. Another has the SMC send notices. The third is a pin of the SMC's own, and what
-// is written to it makes it an output that is on.
+// The keys that are written. One says what the machine is about to do: that it will turn off, or to
+// do so now. Another has the SMC send notices. The others are pins of the SMC's own, and what is
+// written to one makes it an output that is on.
 constexpr uint32_t kMachineState = letters("MBSE");
 constexpr uint32_t kWillTurnOff = letters("offw");
 constexpr uint32_t kTurnOff = letters("off1");
 constexpr uint32_t kNotices = letters("NTAP");
-constexpr uint32_t kWirelessPower = letters("gP0d");
 constexpr uint32_t kPinOn = (1u << 24) | 1;
+
+// The pins that may be turned on, by number.
+constexpr struct {
+  uint16_t pin;
+  uint32_t key;
+  const char *what;
+} kSwitches[] = {
+    {0x06, letters("gP06"), "the HDMI converter"},
+    {0x0d, letters("gP0d"), "the wireless card"},
+    {0x17, letters("gP17"), "the HDMI port"},
+};
 
 // Its clock, which nothing sets.
 constexpr uint32_t kClock = letters("CLKM");
@@ -398,11 +408,20 @@ base::Async<std::optional<uint64_t>> Controller::ask(uint8_t command, uint32_t k
   co_return answer_;
 }
 
-base::Async<bool> Controller::turnOnWireless() {
-  co_return co_await write(kWirelessPower, kPinOn, sizeof(kPinOn));
+base::Async<SystemCallError> Controller::turnOn(uint16_t pin) {
+  for (const auto &each : kSwitches) {
+    if (each.pin == pin) {
+      if (!co_await write(each.key, kPinOn, sizeof(kPinOn))) {
+        co_return SystemCallError::kNotReady;
+      }
+      base::logInfo("Turned on %s.", each.what);
+      co_return SystemCallError::kSuccess;
+    }
+  }
+  co_return SystemCallError::kAccessDenied;
 }
 
-// Writes one of the three keys above.
+// Writes one of the keys above.
 base::Async<bool> Controller::write(uint32_t key, uint32_t value, uint8_t size) {
   auto held = co_await lock_.lock();
   values_[0] = value;

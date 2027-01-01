@@ -1562,15 +1562,16 @@ silicon Mac: a [coprocessor](rtkit/README.md) that runs its power, battery and f
 does on a PC, with the battery, the charger, the lid, the power button and turning the machine off. It
 answers that there is no sleep.
 
-It writes three keys: `MBSE`, which says what the machine is about to do; once as it starts `NTAP`,
-which has the SMC send a notice when something happens; and `gP0d`, the power switch of the Wi-Fi and
-Bluetooth card. A notice says what it is about, and the driver passes it on as an event; callers then
+It writes few keys: `MBSE`, which says what the machine is about to do; once as it starts `NTAP`,
+which has the SMC send a notice when something happens; and the power switches of the Wi-Fi and
+Bluetooth card (`gP0d`), the HDMI port (`gP17`) and the chip that makes HDMI of what a display sends
+(`gP06`). A notice says what it is about, and the driver passes it on as an event; callers then
 read what they want to know. Charging and the fans are left to the SMC.
 
-- **The power switch** is pin 13 of a GPIO controller, as the devicetree describes it, so the driver
-  presents the `gpio` class. It turns that pin on when [PciBus](#a-macs-pcie-host) brings up the card's
-  port, and refuses every other pin and turning it off.
-
+- **The power switches** are pins of a GPIO controller, as the devicetree describes them, so the driver
+  presents the `gpio` class. It turns one on when [PciBus](#a-macs-pcie-host) brings up the card's port,
+  and the other two when [AppleDcp](#a-macs-hdmi-port) starts the HDMI port. It refuses every other pin
+  and turning one off.
 - **The battery** is read on each call ([keys.cpp](applesmc/keys.cpp)), in mAh. Its remaining charge
   comes with its two bytes in either order, by the version of the SMC's firmware, and the order that
   agrees with the percentage is taken.

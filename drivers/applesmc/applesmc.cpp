@@ -140,7 +140,7 @@ private:
 };
 
 // The pins the devicetree describes the SMC as having, by which it switches the power of other
-// devices. One may be turned on here, the wireless card's; any other is left as it is.
+// devices. Those Controller::turnOn knows may be turned on here; any other is left as it is.
 class Pins : public rpc::Gpio::Service {
 public:
   explicit Pins(Controller &controller) : controller_(controller) {}
@@ -151,14 +151,13 @@ public:
   base::rpc::Handled select(SelectContext context) override { co_return refuse(context); }
 
   base::rpc::Handled drive(DriveContext context) override {
-    constexpr uint16_t kWireless = 0x0d;
-    if ((context.params().getPin() != kWireless) || !context.params().getHigh()) {
-      context.fail(SystemCallError::kAccessDenied);
-    } else if (co_await controller_.turnOnWireless()) {
-      base::logInfo("Turned on the wireless card.");
+    auto status = context.params().getHigh()
+                      ? co_await controller_.turnOn(context.params().getPin())
+                      : SystemCallError::kAccessDenied;
+    if (status == SystemCallError::kSuccess) {
       context.reply();
     } else {
-      context.fail(SystemCallError::kNotReady);
+      context.fail(status);
     }
   }
 
