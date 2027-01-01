@@ -57,7 +57,10 @@ enum : uint32_t {
   kCrossbar,
   kControllerEnd,
   kConnectorEnd,
-  kScratch
+  kScratch,
+  kTables,
+  kUnused,
+  kHandoff
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
@@ -81,6 +84,14 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("reg", {0x103, 0, 0, 0x1000}).end().end();
   tree.begin("clock-ref").text("compatible", "fixed-clock").cells("#clock-cells", {0});
   tree.cells("clock-frequency", {24000000}).cells("phandle", {kClock}).end();
+
+  tree.begin("reserved-memory").flag("ranges");
+  tree.cells("#address-cells", {2}).cells("#size-cells", {2});
+  tree.begin("tables").cells("reg", {0x103, 0xfffb8000, 0, 0x4000}).cells("phandle", {kTables});
+  tree.end().begin("unused").cells("reg", {0, 0, 0, 0}).text("status", "disabled");
+  tree.cells("phandle", {kUnused}).end();
+  tree.begin("handoff").cells("reg", {0x103, 0xfff70000, 0, 0x4000}).cells("phandle", {kHandoff});
+  tree.end().end();
 
   tree.begin("soc").text("compatible", "simple-bus").flag("ranges");
   tree.cells("#address-cells", {2}).cells("#size-cells", {2});
@@ -199,9 +210,17 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   // A display's coprocessor, which names registers in a node that is not a device's.
   tree.begin("dcp@38bc00000").text("compatible", "apple,t6000-dcp");
   tree.cells("reg", {3, 0x8bc00000, 0, 0x4000, 3, 0x8a000000, 0, 0x3000000});
-  tree.cells("apple,bw-scratch", {kScratch, 0, 4, 0x988}).end();
+  tree.cells("apple,bw-scratch", {kScratch, 0, 4, 0x988});
+  tree.cells("memory-region", {kTables}).text("memory-region-names", "firmware").end();
   tree.begin("bw-scratch@28e3d0000").cells("reg", {2, 0x8e3d0000, 0, 0x4000});
   tree.cells("phandle", {kScratch}).end();
+
+  // The GPU, whose driver has the memory it names.
+  tree.begin("gpu@406400000");
+  tree.text("compatible", std::string("apple,agx-t6000\0apple,agx-g13x", 31));
+  tree.cells("reg", {4, 0x6400000, 0, 0x40000, 4, 0x4000000, 0, 0x1000000});
+  tree.cells("mboxes", {kMailbox}).cells("memory-region", {kTables, kUnused, kHandoff});
+  tree.text("memory-region-names", std::string("ttbs\0globals\0handoff", 20)).end();
 
   // The HDMI port's, which shares the other's registers in that node and has what connects it.
   tree.begin("dcp@289c00000").text("compatible", "apple,t6000-dcpext");
@@ -327,6 +346,28 @@ void companions(const Tree &tree) {
   auto resets = tree.resets(disk);
   check("what resets it", resets && (resets->size() == 1) && ((*resets)[0].address == 0x28e5803b8));
   check("a device nothing resets", !tree.resets("/soc/spi@39b10c000"));
+}
+
+void memory(const Tree &tree) {
+  std::string gpu = "/soc/gpu@406400000";
+  auto tables = tree.memory(gpu, "ttbs");
+  auto handoff = tree.memory(gpu, "handoff");
+  check("memory set aside for a device, after its companions' registers",
+        tables && (*tables == 3) && handoff && (*handoff == 4));
+  for (const auto &device : tree.devices()) {
+    if (device.path == gpu) {
+      check("and where it is", (device.registers.size() == 5) &&
+                                   (device.registers[3].address == 0x103fffb8000) &&
+                                   (device.registers[4].address == 0x103fff70000) &&
+                                   (device.registers[4].size == 0x4000));
+    }
+    if (device.path == "/soc/dcp@38bc00000") {
+      check("one whose memory is its firmware's has no window on it", device.registers.size() == 3);
+    }
+  }
+  check("memory that is not in use", !tree.memory(gpu, "globals"));
+  check("a name it does not have", !tree.memory(gpu, "firmware"));
+  check("memory that is its firmware's", !tree.memory("/soc/dcp@38bc00000", "firmware"));
 }
 
 void power(const Tree &tree) {
@@ -515,6 +556,7 @@ int main() {
   Tree tree(build(builder));
   devices(tree);
   companions(tree);
+  memory(tree);
   power(tree);
   wiring(tree);
   powerChip(tree);

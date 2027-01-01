@@ -640,12 +640,13 @@ GICv2m message delivery; the devicetree selects the controller. See the
 The device handle `DriverProvider.bind` passes as `access` is the kernel's record of
 one device, which the Device Manager creates with `deviceCreate` from what only it
 knows: the device's PCI requester, if it is a PCI function, and the I/O port runs
-firmware says it decodes. It is the authority for three requests, each limited to
+firmware says it decodes. It is the authority for these requests, each limited to
 that device:
 
 | Request | Call | Limited to |
 |---|---|---|
 | Memory the device reads and writes | `deviceAllocate`, `deviceUnmap` | Memory allocated for this device, reported by device address |
+| Dropping what the device's own MMU has cached | `deviceInvalidate` | A device that takes the processors' invalidations, a Mac's GPU |
 | Message interrupts | `interruptCreateMessage` | The device's own requester |
 | I/O ports | `deviceGrantPorts` | The device's port runs |
 

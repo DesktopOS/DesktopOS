@@ -125,6 +125,7 @@ public:
     results.setDeviceUnmapAgain(unrun);
     results.setDevicePorts(unrun);
     results.setDevicePortsOutside(unrun);
+    results.setDeviceInvalidate(unrun);
 
     desktop::DeviceDescription description{};
     description.requester = desktop::kNoRequester;
@@ -153,6 +154,9 @@ public:
       desktop::base::handleClose(pages);
     }
     results.setDeviceMemory(static_cast<int64_t>(memory));
+
+    results.setDeviceInvalidate(
+        static_cast<int64_t>(desktop::base::deviceInvalidate(device, 0, 0, 0)));
 
     results.setDevicePorts(
         static_cast<int64_t>(desktop::base::deviceGrantPorts(device, kPortBase, kPortCount)));

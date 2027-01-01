@@ -187,6 +187,7 @@ public:
   base::rpc::Handled interrupt(InterruptContext context) override;
   base::rpc::Handled clock(ClockContext context) override;
   base::rpc::Handled companion(CompanionContext context) override;
+  base::rpc::Handled memory(MemoryContext context) override;
   base::rpc::Handled connected(ConnectedContext context) override;
   base::rpc::Handled reset(ResetContext context) override;
   base::rpc::Handled chipValue(ChipValueContext context) override;
@@ -345,6 +346,17 @@ base::rpc::Handled NodeService::companion(CompanionContext context) {
   context.results().setInterrupt(found->interrupt.value_or(0));
   context.results().setRegions(found->registerCount);
   context.handles.node = nodes_.open(found->path);
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NodeService::memory(MemoryContext context) {
+  auto region = nodes_.tree().memory(path_, context.params().getName().cStr());
+  if (!region) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+  context.results().setRegion(*region);
   context.reply();
   co_return;
 }

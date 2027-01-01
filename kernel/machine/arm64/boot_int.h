@@ -40,6 +40,11 @@ const FdtHeader *mapDevicetree(physaddr_t physical);
 size_t devicetreeMemory(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 
+// The nodes under /reserved-memory that the first enabled node compatible with `compatible` names
+// (`memory-region`): memory the boot loader set aside for that device and its driver.
+size_t devicetreeMemoryRegions(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
+                               size_t capacity);
+
 // The ramdisk's range, from /chosen. False if the machine was started without one. It is the boot
 // archive, alone or followed on the next page by a RamDiskList.
 bool devicetreeInitrd(const FdtHeader *fdt, MemoryRange *range);

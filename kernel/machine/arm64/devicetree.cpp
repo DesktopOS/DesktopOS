@@ -392,6 +392,30 @@ size_t devicetreeReservations(const FdtHeader *fdt, MemoryRange *ranges, size_t 
   return found;
 }
 
+size_t devicetreeMemoryRegions(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
+                               size_t capacity) {
+  size_t found = 0;
+  withCompatible(fdt, compatible, [&](const DevicetreeNode &device) {
+    auto regions = device.property("memory-region");
+    forEachNode(fdt, [&](const DevicetreeNode &node) {
+      auto phandle = node.phandle();
+      if (!phandle || !node.parent() || !node.parent()->isAt("/reserved-memory", 16) ||
+          !node.enabled()) {
+        return false;
+      }
+      for (uint32_t i = 0; i < regions.cells(); ++i) {
+        MemoryRange range{};
+        if ((regions.cell(i) == phandle) && node.range(0, range.start, range.size)) {
+          collect(range, ranges, capacity, found);
+          break;
+        }
+      }
+      return false;
+    });
+  });
+  return found;
+}
+
 size_t devicetreeRegisters(const FdtHeader *fdt, const char *compatible, MemoryRange *ranges,
                            size_t capacity) {
   size_t found = 0;

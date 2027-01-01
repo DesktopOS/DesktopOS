@@ -37,7 +37,15 @@ struct Companion {
   std::optional<uint32_t> interrupt;
 };
 
-// A device, whose registers and interrupts are its own first and then those of its companions.
+// Memory the boot loader set aside for a device: what its node calls it, and where it is among the
+// device's registers.
+struct Memory {
+  std::string name;
+  uint32_t registers = 0;
+};
+
+// A device, whose registers and interrupts are its own first and then those of its companions, and
+// whose registers end with the memory set aside for it.
 // `interrupt` is the first of its own, which its driver is bound with, and `moreInterrupts` those
 // the driver asks for, counted from 1.
 struct Description {
@@ -47,6 +55,7 @@ struct Description {
   std::optional<DevicetreeInterrupt> interrupt;
   std::vector<DevicetreeInterrupt> moreInterrupts;
   std::vector<Companion> companions;
+  std::vector<Memory> memory;
 };
 
 struct Pin {
@@ -92,6 +101,9 @@ public:
 
   // The companion of the device at `path` that its property `property` names.
   std::optional<Companion> companion(const std::string &path, const char *property) const;
+
+  // Where the memory that the device at `path` calls `name` is among its registers.
+  std::optional<uint32_t> memory(const std::string &path, const char *name) const;
 
   // The paths of the devices nothing may drive that the tree has, for the log.
   std::vector<std::string> withheldDevices() const;

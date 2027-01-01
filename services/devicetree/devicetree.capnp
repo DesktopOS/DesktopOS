@@ -71,6 +71,12 @@ interface DevicetreeNode {
   companion @8 (property :Text) -> (region :UInt32, hasInterrupt :Bool, interrupt :UInt32,
                                     regions :UInt32, node :UInt32 $Rpc.handle(channel));
 
+  # Memory the boot loader set aside for this device, by what the node calls it
+  # (`memory-region-names`): window `region` of the device's, to ask the device manager for. It is
+  # memory rather than registers, and mapped as memory is. kNotFound for a name the node does not
+  # have, or a device whose regions are its firmware's alone, which is every one but a Mac's GPU.
+  memory @13 (name :Text) -> (region :UInt32);
+
   # The name of the device port `port` of this one is connected to by the tree's graph (`ports`), as
   # its published device has it: for a Mac's USB controller, the chip that runs the USB-C port it is
   # behind. kNotFound if it is connected to none.

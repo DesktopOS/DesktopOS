@@ -15,6 +15,7 @@
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
 #include <kernel/debug.h>
+#include <kernel/device.h>
 #include <kernel/guest_blocks.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
@@ -200,6 +201,24 @@ void invalidateTlbRange(void *address, size_t pages) {
   }
 
   asm volatile("dsb ish\n"
+               "isb" ::
+                   : "memory");
+}
+
+// The outer-shareable TLBIs, which a Mac's GPU takes part in. Named by their encodings, since the
+// assembler wants Armv8.4 for them, and only used where SharedTlbDevice says they are there. By
+// address, one page at a time: the range forms count in the processor's own page size, which is not
+// the GPU's. The barriers are the full system's, which the GPU is in whatever domain it is not.
+void invalidateSharedTlb(uint32_t space, uint64_t address, uint64_t size) {
+  auto tag = uint64_t{space} << 48;
+  asm volatile("dsb sy" ::: "memory");
+  if (!size) {
+    asm volatile("sys #0, c8, c1, #2, %0" ::"r"(tag)); // tlbi aside1os
+  }
+  for (uint64_t at = 0; at < size; at += kSharedTlbPage) {
+    asm volatile("sys #0, c8, c1, #1, %0" ::"r"(tag | tlbiPage(address + at))); // tlbi vae1os
+  }
+  asm volatile("dsb sy\n"
                "isb" ::
                    : "memory");
 }

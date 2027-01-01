@@ -73,6 +73,15 @@ part's own node for its properties:
 | `mux-controls` | `apple,t6000-display-crossbar` | what connects the HDMI port's PHY to a display |
 | `apple,bw-scratch` | any | the registers in which a display's coprocessor says how much of memory's bandwidth it needs |
 
+### Memory set aside for a device
+
+A node may name memory the boot loader set aside (`memory-region`, `memory-region-names`). That of a
+Mac's GPU is for its driver as well as its firmware: the tables they share, and what the loader worked
+out for them. The service adds it to the GPU's registers, after its companions', and `memory` says which
+window a name became. The driver maps it as memory (`drivers::memory` in
+[registers.h](../../drivers/registers/registers.h)). What any other device names is its firmware's alone,
+and the kernel keeps it from every driver.
+
 ### Power domains
 
 On Apple's processors every device is in a power domain, a register of the power manager, and most

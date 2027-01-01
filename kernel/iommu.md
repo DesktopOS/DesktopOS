@@ -410,6 +410,11 @@ Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the
 - **A GPU's address translation cache.** Where firmware says a device needs its own, as the XPS's
   does of the GPU and NPU, the hardware trusts the translations the device keeps, so a device that
   is itself malicious, rather than its driver, could use one it made up.
+- **A Mac's GPU.** It has an MMU of its own and no DART in front of that, and its driver keeps the page
+  tables. The driver can therefore have the GPU read and write any memory. The kernel keeps to dropping
+  what the GPU has cached of them (`deviceInvalidate`), which takes an instruction only it may use. The
+  address space and range it is given are the GPU's, so a driver can cost the processors their own
+  translations of the same number, and no more.
 - **What a Mac's display had.** Its coprocessor keeps what the boot loader entered for it, which is its own
   firmware's memory and the boot loader's screen, and reaches the display's registers.
 - **Before translation starts:** the firmware and the boot loader.

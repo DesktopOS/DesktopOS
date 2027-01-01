@@ -129,6 +129,38 @@ SystemCallError deviceUnmap(DeviceHandle device, PagesetHandle pageset) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError deviceInvalidate(DeviceHandle device, uint32_t space, uint64_t address,
+                                 uint64_t size) {
+  auto &caller = *currentProcess();
+
+  DeviceRights rights;
+  auto owner = caller.handles().lookup<Device>(slotOf(device), rights);
+  if (!owner) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, DeviceRights::kAllocate)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (!owner->sharesTlb()) {
+    return SystemCallError::kNoCall;
+  }
+
+  // The bound keeps one call from holding a processor for long, since each page is an instruction
+  // every processor takes part in.
+  constexpr uint64_t kMostInvalidated = uint64_t{4} << 30;
+  if ((space >= kSharedTlbSpaces) || (size > kMostInvalidated) ||
+      ((address | size) % kSharedTlbPage)) {
+    return SystemCallError::kInvalid;
+  }
+
+#ifdef __aarch64__
+  invalidateSharedTlb(space, address, size);
+#endif
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError deviceGrantPorts(DeviceHandle device, uint32_t base, uint32_t count) {
   auto &caller = *currentProcess();
 

@@ -24,6 +24,18 @@ class Translation;
 class Device;
 using DeviceRef = boost::intrusive_ptr<Device>;
 
+// The device whose MMU takes the processors' broadcast invalidations, by its first registers: the
+// GPU of an Apple silicon Mac. Zero where there is none. Set as the machine starts.
+extern physaddr_t SharedTlbDevice;
+
+// The address spaces it numbers, and its page size.
+constexpr uint32_t kSharedTlbSpaces = 256;
+constexpr size_t kSharedTlbPage = 0x4000;
+
+// Drops what that device has cached of a space's translations. See deviceInvalidate. Only called
+// where SharedTlbDevice is set.
+void invalidateSharedTlb(uint32_t space, uint64_t address, uint64_t size);
+
 // One device, as the Device Manager describes it to the kernel: its PCI requester, the ports it
 // decodes, and the memory allocated for it to reach. A driver's handle to it is what bounds the
 // requests the driver makes for the device; see deviceCreate.
@@ -53,6 +65,9 @@ public:
   // The requester's translation, which outlives every Device, or null.
   iommu::Translation *translation() const { return translation_; }
 
+  // Whether the processors' invalidations are how its driver drops what its MMU has cached.
+  bool sharesTlb() const { return sharesTlb_; }
+
   // Whether `count` ports from `base` lie within one of the device's runs.
   bool decodes(uint32_t base, uint32_t count) const;
 
@@ -76,14 +91,14 @@ public:
   bool unmap(Pageset &pageset);
 
 private:
-  Device(uint32_t requester, iommu::Translation *translation, const DevicePorts *ports,
-         uint32_t count);
+  Device(const DeviceDescription &description, iommu::Translation *translation);
 
   // Removes the pageset's entries from the translation, if the device has one, then drops this
   // device's reference to it.
   void release(Pageset &pageset);
 
   const uint32_t requester_;
+  const bool sharesTlb_;
 
   // The requester's translation, which outlives every Device, or null for a device no IOMMU
   // translates.

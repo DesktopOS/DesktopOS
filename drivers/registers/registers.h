@@ -19,7 +19,8 @@ namespace desktop::drivers {
 class Registers {
 public:
   Registers() = default;
-  Registers(base::Pageset pages, uint64_t offset, uint64_t size);
+  Registers(base::Pageset pages, uint64_t offset, uint64_t size,
+            MemoryCache cache = MemoryCache::kStrongUncacheable);
 
   volatile uint8_t *base() const { return base_; }
   size_t size() const { return size_; }
@@ -33,4 +34,7 @@ private:
 
 // Window `index` of the device's, from the Device Manager. Empty if it has no such window.
 base::Async<Registers> window(rpc::DeviceManager::Client &manager, uint32_t index);
+
+// The same for a window that is memory, which the boot loader set aside for the device.
+base::Async<Registers> memory(rpc::DeviceManager::Client &manager, uint32_t index);
 } // namespace desktop::drivers

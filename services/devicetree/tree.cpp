@@ -99,6 +99,10 @@ bool taken(const DevicetreeNode &node) {
          node.compatible("apple,pmgr");
 }
 
+// The one device whose driver may have the memory its node names, as the kernel has it
+// (kernel/machine/arm64/main.cpp): a Mac's GPU. What others name is their firmware's.
+constexpr char kOwnsMemory[] = "apple,agx-g13x";
+
 // The parts that go to the device they serve rather than being devices themselves: the mailbox of
 // one of Apple's coprocessors, the filter that says which memory the SSD's may reach, the PHY of a
 // port, which goes to the USB-C port's USB controller or the HDMI port's display, what connects
@@ -231,6 +235,21 @@ Description Tree::describe(const DevicetreeNode &node) const {
     }
     device.companions.push_back(std::move(each));
   });
+
+  // Of a reservation with several ranges, the first.
+  if (node.compatible(kOwnsMemory)) {
+    auto names = node.property("memory-region-names");
+    auto name = names ? names.next(nullptr) : nullptr;
+    auto regions = node.property("memory-region");
+    for (uint32_t i = 0; name && (i < regions.cells()); ++i, name = names.next(name)) {
+      withPhandle(fdt_, regions.cell(i), [&](const DevicetreeNode &region) {
+        if (region.range(0, address, size) && size) {
+          device.memory.push_back({name, static_cast<uint32_t>(device.registers.size())});
+          device.registers.push_back({address, size, address});
+        }
+      });
+    }
+  }
   return device;
 }
 
@@ -250,6 +269,18 @@ std::optional<Companion> Tree::companion(const std::string &path, const char *pr
     for (auto &companion : describe(node).companions) {
       if (companion.property == property) {
         found = std::move(companion);
+      }
+    }
+  });
+  return found;
+}
+
+std::optional<uint32_t> Tree::memory(const std::string &path, const char *name) const {
+  std::optional<uint32_t> found;
+  withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    for (const auto &memory : describe(node).memory) {
+      if (memory.name == name) {
+        found = memory.registers;
       }
     }
   });

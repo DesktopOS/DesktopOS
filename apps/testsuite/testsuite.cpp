@@ -15195,6 +15195,8 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
          static_cast<int64_t>(desktop::SystemCallError::kSuccess));
   expect("unmapping device memory again", authorityResults.getDeviceUnmapAgain(),
          static_cast<int64_t>(desktop::SystemCallError::kNotFound));
+  expect("invalidating for a device with registers for it", authorityResults.getDeviceInvalidate(),
+         static_cast<int64_t>(desktop::SystemCallError::kNoCall));
   expect("the device's ports", authorityResults.getDevicePorts(),
          static_cast<int64_t>(kExpectedIoPorts));
   expect("a port the device does not decode", authorityResults.getDevicePortsOutside(),

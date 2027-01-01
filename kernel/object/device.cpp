@@ -42,13 +42,22 @@ size_t scatterAlignment(size_t pages) {
 
   return kPageSize;
 }
+
+// The order of a device's page, whose memory comes in aligned runs of that size.
+unsigned pageOrder(size_t page) {
+  return static_cast<unsigned>(std::countr_zero(page / kPageSize));
+}
 } // namespace
 
-Device::Device(uint32_t requester, iommu::Translation *translation, const DevicePorts *ports,
-               uint32_t count)
-    : requester_(requester), translation_(translation), portCount_(count) {
-  for (uint32_t i = 0; i < count; ++i) {
-    ports_[i] = ports[i];
+physaddr_t SharedTlbDevice = 0;
+
+Device::Device(const DeviceDescription &description, iommu::Translation *translation)
+    : requester_(description.requester),
+      sharesTlb_(SharedTlbDevice && (description.requester == kNoRequester) &&
+                 (description.registers == SharedTlbDevice)),
+      translation_(translation), portCount_(description.portCount) {
+  for (uint32_t i = 0; i < portCount_; ++i) {
+    ports_[i] = description.ports[i];
   }
 }
 
@@ -97,8 +106,7 @@ DeviceRef Device::create(const DeviceDescription &description) {
   auto translation = (description.requester != kNoRequester)
                          ? iommu::translation(description.requester)
                          : iommu::translationAt(description.registers);
-  return (new Device(description.requester, translation, description.ports, description.portCount))
-      ->makeShared<Device>();
+  return (new Device(description, translation))->makeShared<Device>();
 }
 
 bool Device::decodes(uint32_t base, uint32_t count) const {
@@ -117,13 +125,15 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
   PagesetRef created;
   addresses.clear();
 
+  // The pages asked for, which may be fewer than the device's larger ones hold.
+  auto asked = size / kPageSize + ((size % kPageSize) ? 1 : 0);
+
   if (translation_) {
     // The device sees one run of addresses whatever the pages are, so they can come from anywhere,
     // in runs its IOMMU can map, and the limit applies to the addresses.
-    auto unitPage = translation_->pageSize();
     std::vector<physaddr_t> frames;
-    created = Pageset::createScatter(size, kNoAddressLimit, frames,
-                                     static_cast<unsigned>(std::countr_zero(unitPage / kPageSize)));
+    created =
+        Pageset::createScatter(size, kNoAddressLimit, frames, pageOrder(translation_->pageSize()));
     auto alignment = contiguous ? runAlignment(frames.size()) : scatterAlignment(frames.size());
     auto address = translation_->map(frames.data(), frames.size(), limit, alignment);
     created->deviceAddress_ = address;
@@ -131,8 +141,6 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
     if (contiguous) {
       addresses.push_back(address);
     } else {
-      // One for each page asked for, which may be fewer than the IOMMU's pages hold.
-      auto asked = size / kPageSize + ((size % kPageSize) ? 1 : 0);
       addresses.reserve(asked);
       for (size_t i = 0; i < asked; ++i) {
         addresses.push_back(address + i * kPageSize);
@@ -143,8 +151,9 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
     addresses.push_back(created->address());
   } else {
     std::vector<physaddr_t> frames;
-    created = Pageset::createScatter(size, limit, frames);
-    addresses.assign(frames.begin(), frames.end());
+    created = Pageset::createScatter(size, limit, frames,
+                                     pageOrder(sharesTlb_ ? kSharedTlbPage : kPageSize));
+    addresses.assign(frames.begin(), frames.begin() + static_cast<ptrdiff_t>(asked));
   }
 
   // The list's reference, dropped by unmap() or the destructor.

@@ -16,6 +16,7 @@
 #include <arch/pte.h>
 #include <arch/time.h>
 #include <kernel/console.h>
+#include <kernel/device.h>
 #include <kernel/interrupt.h>
 #include <kernel/layout.h>
 #include <kernel/placement.h>
@@ -75,6 +76,9 @@ static MemoryRange devicetreeRange() {
   return {DevicetreePhysical, __builtin_bswap32(Devicetree->totalSize)};
 }
 
+// The GPU of an M1 Pro, Max or Ultra.
+static constexpr char kMacGpu[] = "apple,agx-g13x";
+
 // Marks the pages from `start` to `end` as the kernel's, but for those of the ranges in `except`.
 static void reserveOutside(physaddr_t start, physaddr_t end, const MemoryRange *except,
                            size_t count) {
@@ -120,10 +124,20 @@ static void describeMemory() {
 
   // A boot loader may list what it passes, as m1n1 does the ramdisk and the tree, and a page
   // reserved is not a device's. markBootArchivePages has seen to the ramdisk, and the tree stays
-  // where it is as a device, which the Devicetree service reads.
+  // where it is as a device, which the Devicetree service reads. Of what the loader set aside for
+  // other devices only a Mac's GPU's is its driver's to read and write: the tables the GPU's
+  // firmware and the driver share, and what the loader measured for them. The rest is firmware's.
+  constexpr size_t kGpuRegions = 8;
   auto tree = devicetreeRange();
-  const MemoryRange passed[] = {Ramdisk, tree};
+  MemoryRange passed[2 + kGpuRegions] = {Ramdisk, tree};
   markDevicePages(tree.start, tree.size);
+  auto regions = devicetreeMemoryRegions(Devicetree, kMacGpu, passed + 2, kGpuRegions);
+  if (regions > kGpuRegions) {
+    panic("The devicetree gives the GPU more memory regions than this kernel expects");
+  }
+  for (size_t i = 0; i < regions; ++i) {
+    markDevicePages(passed[2 + i].start, passed[2 + i].size);
+  }
   for (size_t i = 0; i < reservations; ++i) {
     DbgPrintf("Firmware reservation %lx-%lx", reserved[i].start,
               reserved[i].start + reserved[i].size);
@@ -131,7 +145,7 @@ static void describeMemory() {
       auto start = std::max(reserved[i].start, banks[bank].start);
       auto end =
           std::min(reserved[i].start + reserved[i].size, banks[bank].start + banks[bank].size);
-      reserveOutside(start, end, passed, countof(passed));
+      reserveOutside(start, end, passed, 2 + regions);
     }
   }
 
@@ -368,6 +382,17 @@ static void initializePowerControl() {
   }
 }
 
+// Finds the GPU whose MMU listens to the processors' invalidations, whose driver then has a call
+// for them. The ones it listens to came with FEAT_TLBIOS (ID_AA64ISAR0_EL1.TLB, bits 59:56).
+static void findSharedTlb() {
+  uint64_t features;
+  asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(features));
+  MemoryRange window{};
+  if (((features >> 56) & 0xf) && devicetreeRegisters(Devicetree, kMacGpu, &window, 1)) {
+    SharedTlbDevice = window.start;
+  }
+}
+
 // Starts the IOMMUs the devicetree puts in front of PCI and a Mac's USB controllers, before the
 // first user process and after message interrupts, whose doorbell each translated device needs
 // mapped or left out. See kernel/iommu.md.
@@ -403,6 +428,7 @@ int initializationThread(void *context) {
   loadBootArchive();
   startProcessors();
   initializePlacement();
+  findSharedTlb();
   startIommus();
   buildDeviceTable();
 

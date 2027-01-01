@@ -110,9 +110,12 @@ SystemCall SystemCallError deviceCreate(SystemHandle system, const DeviceDescrip
 // taken from the ranges the memory map gives as RAM, and the pages behind them come from anywhere;
 // a run is contiguous only in device addresses. Without kDeviceContiguous they are one run too,
 // from a multiple of 2 MB for memory at least that long, and of 64 KB for memory at least that, so
-// a device with pages of those sizes can map it with them. Where the IOMMU's pages are larger than
-// the processor's, the pageset is `size` rounded up to whole ones, and `addresses` still receives
-// one for each page of `size`. Otherwise the addresses are the pages' physical ones.
+// a device with pages of those sizes can map it with them. Otherwise the addresses are the pages'
+// physical ones.
+//
+// Where the pages of the IOMMU, or of the device itself (deviceInvalidate), are larger than the
+// processor's, the memory comes in aligned runs of theirs. The pageset is `size` rounded up to
+// whole ones, and `addresses` still receives one for each of the processor's pages in `size`.
 //
 // Requires kAllocate on the device. The pages are charged to the calling process, as
 // pagesetCreate's are. kOutOfBounds for a contiguous size larger than the allocator's largest
@@ -131,6 +134,23 @@ SystemCall SystemCallError deviceAllocate(DeviceHandle device, size_t size, uint
 // pages the allocator has handed to someone else. Requires kAllocate on the device. kNotFound if
 // the pageset was not allocated for this device or was already unmapped.
 SystemCall SystemCallError deviceUnmap(DeviceHandle device, PagesetHandle pageset);
+
+// Drops translations the device's own MMU has cached, for a device whose cache of them only a
+// processor's broadcast invalidation reaches: the GPU of an Apple silicon Mac. Its driver keeps the
+// page tables, in memory deviceAllocate gave it, and calls this after it takes an entry away or
+// changes one and before it uses the memory again.
+//
+// `space` is the address space's number as the device has it, below 256, and [address, address +
+// size) what to drop of it, in whole pages of the device's. A `size` of zero drops all of the space
+// but what its tables mark global. What the caller wrote to the tables before is seen by every
+// later walk, and the device has stopped using what was dropped by the time this returns.
+// Processors lose what they had cached under the same number, which costs them time and nothing
+// else.
+//
+// Requires kAllocate on the device. kNoCall for any other device, whose driver has registers for
+// this, and kInvalid for a space or range that is out of bounds, among them one over 4 GB.
+SystemCall SystemCallError deviceInvalidate(DeviceHandle device, uint32_t space, uint64_t address,
+                                            uint64_t size);
 
 // Allows the calling process to use `in` and `out` on `count` ports from `base`, for the life of
 // the process; grants cannot be returned. Requires kIoPorts on the device, and the range must lie
