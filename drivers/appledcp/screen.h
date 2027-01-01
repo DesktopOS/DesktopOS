@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "accelerator.h"
 #include "engine.h"
 
 #include <base/async.h>
@@ -41,7 +42,8 @@ struct Connector {
   uint32_t height = 0;
 };
 
-// One output: a frame programs draw in, and two pictures of it that take turns on the screen.
+// One output: a frame programs draw in, two pictures of it that take turns on the screen, and what
+// a GPU drew in place of them.
 class Screen final : public rpc::Output::Service {
 public:
   Screen(base::Executor &executor, Engine &engine, base::Device device, Connector connector);
@@ -71,6 +73,18 @@ public:
   base::Async<bool> putOut();
   void alreadyOn(const Mode &mode);
 
+  // Shows what a GPU drew, in rows `stride` apart from `offset` into the buffer, in place of the
+  // frame, and returns once it is on the screen. It stays there, and the buffer with it, until
+  // something else does. `owner` is who showing() takes it to be from.
+  struct Part {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t stride = 0;
+    uint32_t offset = 0;
+  };
+  base::Async<SystemCallError> showBuffer(std::shared_ptr<GpuBuffer> buffer, Part part,
+                                          const void *owner);
+
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
   base::rpc::Handled flush(FlushContext context) override;
@@ -96,6 +110,9 @@ private:
   bool makeRoom();
   Rectangle clip(Rectangle rectangle) const;
   base::Async<bool> present();
+  base::Async<bool> presentAgain();
+  void shown(std::shared_ptr<GpuBuffer> buffer, const Engine::Picture &picture);
+  void retire();
   base::Async<bool> show(const std::optional<Engine::Picture> &picture);
 
   base::Executor &executor_;
@@ -114,6 +131,11 @@ private:
   Picture pictures_[2];
   bool front_ = false;
 
+  // What is on the screen in place of the frame, if something is.
+  std::shared_ptr<GpuBuffer> buffer_;
+  Engine::Picture bufferPicture_;
+  std::vector<std::shared_ptr<GpuBuffer>> retired_;
+
   // Pictures too small for the mode, one of which may be on the screen until the next is.
   std::vector<Memory> outgrown_;
 
@@ -131,10 +153,14 @@ private:
 // The display of the class: the outputs there are.
 class Displays final : public rpc::Display::Service {
 public:
-  explicit Displays(base::Executor &executor) : executor_(executor), turn_(executor) {}
+  explicit Displays(base::Executor &executor)
+      : executor_(executor), accelerator_(executor, *this), turn_(executor) {}
 
   // In the order of their identifiers.
   void add(Screen &screen);
+
+  // The one with an identifier, or null.
+  Screen *find(uint32_t identifier) const;
 
   // Serves it on `channel`.
   void serve(base::Channel channel);
@@ -155,6 +181,7 @@ private:
   uint32_t generation_ = 1;
   std::vector<OutputsContext> waiting_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
+  Accelerator accelerator_;
   base::AsyncMutex turn_;
 };
 } // namespace desktop::apple_dcp

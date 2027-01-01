@@ -157,6 +157,7 @@ if arch == 'aarch64'
       'registers/registers.cpp',
     ),
     'AppleDcp': files(
+      'appledcp/accelerator.cpp',
       'appledcp/appledcp.cpp',
       'appledcp/attributes.cpp',
       'appledcp/calls.cpp',
@@ -232,6 +233,7 @@ if arch == 'aarch64'
       'device',
       'devicetree',
       'gpio',
+      'gpu',
       'display',
       'acpi',
       'power',

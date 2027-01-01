@@ -25,7 +25,8 @@ A display driver whose device has a GPU offers it in two places:
   presents it at once, before bring-up has decided whether the GPU works, and its calls
   wait for that, answering `kNoCall` if bring-up failed.
 - **The display's accelerator.** [`Display.accelerator`](display.capnp) on `display/N`
-  returns a channel to the same GPU, answering `kNoCall` where there is none.
+  returns a channel to the same GPU, answering `kNoCall` where there is none. On a Mac it is a
+  [stand-in for the GPU](#gpu-devices), in the display's driver.
   `Output.frame` and `Output.flush` remain available independently.
 
 The two differ only in presenting. The screens, the display's outputs, are the display's, so
@@ -36,11 +37,22 @@ presents through the display, as Mesa's `VK_KHR_display` does, exports what it d
 adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
 resources and returns another that can do what that connection's resources can. The
 driver recognizes the channel by its far end, which `objectInfo` names (`ChannelInfo`),
-so it cannot be handed a channel to something else. Every driver shares and adopts its
-resources this way.
+so it cannot be handed a channel to something else. Every driver that has both a GPU and its display
+shares and adopts its resources this way.
 
-The suite checks that every `gpu` device but
-[TestGpu's](../services/vms.md#testing-the-gpu) has a display's driver and firmware name, and, with `--graphics vulkan`, that there is one and that its resources are not presented.
+On an Apple silicon Mac the GPU and the displays have a driver each, so the display is no `gpu` device and
+the GPU has no display. The accelerator is then the display driver's own, which adopts the GPU driver's
+resources and presents them, and does nothing else: it makes no context, and its resources cannot be mapped
+or shared. It asks for the resource's memory with `GpuResource.map` on the channel it is given, which it
+waits a second for, and has its displays reach that memory with
+[`deviceMap`](../common-include/base/system/device.h). The compositor, which adopts what clients hand it,
+first has the GPU's driver adopt a buffer and hands the display a channel that driver just made, so no
+client is on the other end or can hold it up.
+
+The suite checks that every `gpu` device but [TestGpu's](../services/vms.md#testing-the-gpu) and a Mac's
+has a display's driver and firmware name, and, with `--graphics vulkan`, that there is one and that its
+resources are not presented. [presenting.cpp](../apps/testsuite/presenting.cpp) shows a buffer on a Mac's
+display, which the [Mac model](../tools/macmodel/README.md) has with `--hardware`.
 [vkpresent](../apps/vulkan/vkpresent.cpp) and [graphitepresent](../apps/vulkan/graphitepresent.cpp)
 adopt what they drew through the accelerator and present it, on any of them;
 [testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp) checks the AMD driver's presenting
@@ -281,7 +293,8 @@ this GPU ([asahi_proto.h](../external/mesa/src/asahi/lib/asahi_proto.h), over th
 [Mesa port](../ports/mesa/README.md#honeykrisp). The driver plays the part virglrenderer and Linux's
 driver play together for a virtual machine.
 
-The GPU is a `gpu` device of its own with no display.
+The GPU is a `gpu` device of its own with no display, and its resources are presented by adopting them
+through the [display driver's accelerator](#gpu-devices).
 
 - **Capset.** `virgl_renderer_capset_drm`, with context type 4 and wire format 2.
 - **Commands.**
@@ -366,7 +379,8 @@ must offer.
 
 The compositor runs an allocation, mapping and revocation probe when this service is present,
 then composes on the CPU: VirtioGpu does not attach resources to other contexts, so the
-compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD and Intel drivers. The optional
+compositor's [GPU backend](../services/windows.md#backends) runs only on the AMD, Intel and Apple drivers.
+The optional
 [Mesa Venus ICD](../ports/mesa/README.md#venus) uses this service, and Skia Graphite draws
 offscreen through it; [RADV](../ports/mesa/README.md#radv) uses the AMD driver's in the same
 way. See the [drawing library](../library/drawing/README.md#vulkan).

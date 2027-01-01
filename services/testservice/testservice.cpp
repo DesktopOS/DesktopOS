@@ -282,6 +282,27 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled allocateForDevice(AllocateForDeviceContext context) override {
+    desktop::DeviceDescription description{};
+    description.requester = desktop::kNoRequester;
+    desktop::DeviceHandle device;
+    desktop::PagesetHandle pages;
+    auto size = context.params().getSize();
+    std::vector<uint64_t> addresses(size / 4096 + 1);
+    auto error = desktop::base::deviceCreate(system_, &description, &device);
+    if (error == desktop::SystemCallError::kSuccess) {
+      error = desktop::base::deviceAllocate(device, size, 0, 0, &pages, addresses.data());
+      desktop::base::handleClose(device);
+    }
+    if (error == desktop::SystemCallError::kSuccess) {
+      context.handles.pages = desktop::base::Pageset(pages);
+      context.reply();
+    } else {
+      context.fail(error);
+    }
+    co_return;
+  }
+
   desktop::base::rpc::Handled fail(FailContext context) override {
     desktop::base::logInfo("Ending with code %lld, as asked.",
                            static_cast<long long>(context.params().getCode()));

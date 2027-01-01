@@ -262,6 +262,7 @@ int testGpuDevices(bool accelerated);
 int testGpuThreads(bool accelerated);
 int testGpuSyncFiles();
 int testGpuMemorySharing();
+int testDisplayOfAnotherGpu();
 int testAmdGpuNative();
 int testAmdGpuPresentation(uint32_t width, uint32_t height);
 } // namespace desktop
@@ -7686,13 +7687,14 @@ static int loadVulkanDrivers() {
 }
 
 // Whether the machine has a Vulkan device: a Venus one when run with graphics=vulkan, an AMD GPU
-// that RADV reaches through the amdgpu native context, or an Intel one that ANV reaches through the
-// xe native context.
+// that RADV reaches through the amdgpu native context, an Intel one that ANV reaches through the xe
+// native context, or an Apple one that Honeykrisp reaches through the asahi native context.
 static bool hasVulkanDevice() {
   if (bootOption("graphics", "auto") == "vulkan") {
     return true;
   }
-  for (auto protocol : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE}) {
+  for (auto protocol : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE,
+                        DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE}) {
     if (auto *gpu = desktop_gpu_open(protocol)) {
       desktop_gpu_close(gpu);
       return true;
@@ -7874,15 +7876,18 @@ static int useVaapi() {
 
 // Runs a program that takes the screen through VK_KHR_display and presents frames.
 //
-// Where the AMD or Intel GPU drives the display, or Venus does and `onVenus` and the host's driver
-// can share images with it, every frame must be presented, and the program exits 0; anywhere else
-// it must say there is no display to present to, and exit 2. Its output is a few lines, logged
+// Where an AMD, Intel or Apple GPU drives the display, or Venus does and `onVenus` and the host's
+// driver can share images with it, every frame must be presented, and the program exits 0; anywhere
+// else it must say there is no display to present to, and exit 2. Its output is a few lines, logged
 // either way, so the kept log of a hardware run records the frame timing. See ports/mesa/README.md,
 // Presenting.
 static int runPresenter(const char *program, bool onVenus) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {
     gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
+  }
+  if (!gpu) {
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE);
   }
   if (!gpu && onVenus && desktop::sharesImages()) {
     gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_VENUS);
@@ -39323,6 +39328,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useOutputs", useOutputs)) {
+    return result;
+  }
+  if (auto result = runTest("showing a GPU's buffer", desktop::testDisplayOfAnotherGpu)) {
     return result;
   }
 

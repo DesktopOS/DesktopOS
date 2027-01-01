@@ -1542,6 +1542,12 @@ size, which is 3456×2234 at 120 Hz on the 16-inch model. The second output is t
   second (2027-01-01, 120 of them timed in the driver).
 - **The camera.** The rows beside it, which the boot loader counts (`apple,notch-height`), are left black
   and are no part of the output.
+- **What the GPU drew** is shown where it is, without a copy. The [GPU](applegpu/README.md) is another
+  device with another driver, so `Display.accelerator` gives a [`Gpu`](gpu.capnp) of this driver's own
+  ([accelerator.h](appledcp/accelerator.h)), which only adopts and presents the other's buffers
+  ([GPU devices](gpu.md#gpu-devices)). Each display that shows one has it entered in its own IOMMU then, and
+  lets it go once the buffer is closed and something else is on the screen. It shows 32-bit linear ones of
+  the lit mode's size, in rows a multiple of 64 bytes apart.
 - **Color.** The pictures are sRGB, which the coprocessor converts to the panel's colors. There is no
   cursor plane and no color transform: `setCursor`, `moveCursor` and `setColor` answer `kNoCall`.
 - **Light.** The panel is lit from 2 to 500 cd/m², rising evenly with the level ([light.h](appledcp/light.h)).

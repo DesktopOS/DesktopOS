@@ -355,6 +355,7 @@ program_sources += {
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',
     'testsuite/gpusharing.cpp',
+    'testsuite/presenting.cpp',
     'testsuite/amdgpu.cpp',
     'testsuite/wallpaper.cpp',
     'testsuite/screenshots.cpp',

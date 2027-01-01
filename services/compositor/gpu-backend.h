@@ -72,7 +72,7 @@ struct Scanout {
 class GpuDevice : public std::enable_shared_from_this<GpuDevice> {
 public:
   // Null, with `why`, where the GPU the display presents with, or without one any GPU, does not
-  // share memory with windows (only the AMD and Intel drivers' do), or no Vulkan context can
+  // share memory with windows (only the native-context drivers' do), or no Vulkan context can
   // present.
   static std::shared_ptr<GpuDevice> open(std::string &why);
 
@@ -140,6 +140,9 @@ private:
   // The import attach and reimport make from descriptors of the source's own.
   std::optional<WindowMemory> imported(const GpuSource &source, std::span<const SkISize> showable,
                                        std::string &why, desktop::SystemCallError &error);
+
+  // The client's buffer `descriptor` stands for as the display's GPU has it, or null.
+  desktop_gpu_resource *importedForDisplay(int descriptor);
 
   // Whether the driver says the GpuResource `descriptor` stands for is this GPU's, with its size in
   // `available`; false, with `why` and the error Window.attach answers, otherwise.

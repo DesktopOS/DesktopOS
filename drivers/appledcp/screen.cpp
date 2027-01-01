@@ -130,6 +130,7 @@ base::Async<bool> Screen::light(const Mode &mode) {
   if (done) {
     become(mode);
     done = makeRoom() && co_await present();
+    showing_.framebufferShown();
   }
   if (!done) {
     (void)co_await engine_.turnOff();
@@ -145,6 +146,7 @@ base::Async<bool> Screen::putOut() {
   }
   auto done = blanked_ || co_await engine_.turnOff();
   blanked_ = false;
+  retire();
   become(std::nullopt);
   co_return done;
 }
@@ -189,6 +191,7 @@ base::rpc::Handled Screen::flush(FlushContext context) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
+    retire();
     showing_.flushed(context.replyTarget().server);
   }
   context.reply();
@@ -216,7 +219,7 @@ base::rpc::Handled Screen::blank(BlankContext context) {
       auto whole = *lit_;
       whole.height += connector_.hidden;
       lightDue_ = true;
-      done = co_await engine_.turnOn(whole) && co_await present();
+      done = co_await engine_.turnOn(whole) && co_await presentAgain();
     }
     if (!done) {
       context.fail(SystemCallError::kUnexpected);
@@ -306,25 +309,79 @@ base::Async<bool> Screen::present() {
   }
   next.stale.clear();
   base::deviceFence();
-  auto shown = co_await show(Engine::Picture{.address = next.memory.address,
-                                             .width = lit_->width,
-                                             .height = lit_->height,
-                                             .stride = stride_,
-                                             .top = connector_.hidden});
-  if (shown) {
+  Engine::Picture picture{.address = next.memory.address,
+                          .width = lit_->width,
+                          .height = lit_->height,
+                          .stride = stride_,
+                          .top = connector_.hidden};
+  auto done = co_await show(picture);
+  if (done) {
     front_ = !front_;
-
-    // A display that was unplugged may still have the one before.
-    if (engine_.connected()) {
-      for (auto &memory : outgrown_) {
-        if (memory.pages.valid()) {
-          device_.unmap(memory.pages.handle());
-        }
-      }
-      outgrown_.clear();
-    }
+    shown(nullptr, picture);
   }
-  co_return shown;
+  co_return done;
+}
+
+// Puts back what was on the screen when it was turned off.
+base::Async<bool> Screen::presentAgain() {
+  co_return buffer_ ? co_await show(bufferPicture_) : co_await present();
+}
+
+// A picture is on the screen, of a buffer or of the frame, and the one before it is not.
+void Screen::shown(std::shared_ptr<GpuBuffer> buffer, const Engine::Picture &picture) {
+  if (buffer != buffer_) {
+    retire();
+  }
+  buffer_ = std::move(buffer);
+  bufferPicture_ = picture;
+
+  // A display that was unplugged may still have the one before.
+  if (engine_.connected()) {
+    retired_.clear();
+    for (auto &memory : outgrown_) {
+      if (memory.pages.valid()) {
+        device_.unmap(memory.pages.handle());
+      }
+    }
+    outgrown_.clear();
+  }
+}
+
+// The buffer is not what to show any more, though the display may have it until it shows another.
+void Screen::retire() {
+  if (buffer_ && (std::find(retired_.begin(), retired_.end(), buffer_) == retired_.end())) {
+    retired_.push_back(buffer_);
+  }
+  buffer_.reset();
+}
+
+base::Async<SystemCallError> Screen::showBuffer(std::shared_ptr<GpuBuffer> buffer, Part part,
+                                                const void *owner) {
+  auto turn = co_await turn_.lock();
+  if (!lit_ || blanked_) {
+    co_return SystemCallError::kNotReady;
+  }
+  if ((part.width != lit_->width) || (part.height != lit_->height) ||
+      (part.stride < part.width * kPixelSize) || (part.stride % kRowAlignment) ||
+      (part.offset % kRowAlignment) ||
+      (part.offset + uint64_t{part.stride} * part.height > buffer->size())) {
+    co_return SystemCallError::kInvalid;
+  }
+  auto address = buffer->reach(device_);
+  if (!address) {
+    co_return SystemCallError::kNoMemory;
+  }
+  Engine::Picture picture{.address = *address + part.offset,
+                          .width = part.width,
+                          .height = part.height,
+                          .stride = part.stride,
+                          .top = connector_.hidden};
+  if (!co_await show(picture)) {
+    co_return SystemCallError::kUnexpected;
+  }
+  shown(std::move(buffer), picture);
+  showing_.imageShown(owner);
+  co_return SystemCallError::kSuccess;
 }
 
 base::Async<bool> Screen::show(const std::optional<Engine::Picture> &picture) {
@@ -403,17 +460,23 @@ base::rpc::Handled Displays::outputs(OutputsContext context) {
   co_return;
 }
 
+Screen *Displays::find(uint32_t identifier) const {
+  auto found = std::find_if(screens_.begin(), screens_.end(), [&](const Screen *each) {
+    return each->connector().identifier == identifier;
+  });
+  return (found != screens_.end()) ? *found : nullptr;
+}
+
 base::rpc::Handled Displays::output(OutputContext context) {
-  for (auto *screen : screens_) {
-    if (screen->connector().identifier == context.params().getIdentifier()) {
-      auto pair = base::Channel::create();
-      screen->serve(std::move(pair.first));
-      context.handles.output = std::move(pair.second);
-      context.reply();
-      co_return;
-    }
+  auto *screen = find(context.params().getIdentifier());
+  if (!screen) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
   }
-  context.fail(SystemCallError::kInvalid);
+  auto pair = base::Channel::create();
+  screen->serve(std::move(pair.first));
+  context.handles.output = std::move(pair.second);
+  context.reply();
   co_return;
 }
 
@@ -427,20 +490,16 @@ base::rpc::Handled Displays::configure(ConfigureContext context) {
   auto turn = co_await turn_.lock();
   std::vector<Setting> settings;
   for (auto asked : context.params().getOutputs()) {
-    auto screen = std::find_if(screens_.begin(), screens_.end(), [&](const Screen *each) {
-      return each->connector().identifier == asked.getIdentifier();
-    });
-    auto known = (screen != screens_.end()) &&
-                 std::none_of(settings.begin(), settings.end(),
-                              [&](const Setting &each) { return each.screen == *screen; });
+    auto *screen = find(asked.getIdentifier());
+    auto known = screen && std::none_of(settings.begin(), settings.end(),
+                                        [&](const Setting &each) { return each.screen == screen; });
     Setting setting;
     if (known) {
-      setting.screen = *screen;
+      setting.screen = screen;
     }
     if (known && asked.getLit()) {
       auto mode = asked.getMode();
-      setting.mode =
-          (*screen)->find(mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz());
+      setting.mode = screen->find(mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz());
       known = setting.mode && !mode.getMinimumRefreshMillihertz() && !mode.getHdr() &&
               !asked.hasTransform();
     }
@@ -473,7 +532,10 @@ base::rpc::Handled Displays::configure(ConfigureContext context) {
 }
 
 base::rpc::Handled Displays::accelerator(AcceleratorContext context) {
-  context.fail(SystemCallError::kNoCall);
+  auto pair = base::Channel::create();
+  accelerator_.serve(std::move(pair.first));
+  context.handles.gpu = std::move(pair.second);
+  context.reply();
   co_return;
 }
 } // namespace desktop::apple_dcp

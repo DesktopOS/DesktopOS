@@ -86,4 +86,8 @@ interface TestService {
   # Ends the service with exit `code`, for checking what the Loader does when a service ends (see
   # library/loader.md#when-a-service-ends). Never answered.
   fail @11 (code :Int64) -> ();
+
+  # Memory allocated for a device there is not, which another device can be given (see
+  # apps/testsuite/presenting.cpp).
+  allocateForDevice @12 (size :UInt64) -> (pages :UInt32 $Rpc.handle(pageset));
 }

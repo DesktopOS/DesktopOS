@@ -656,12 +656,15 @@ std::vector<uint64_t> timeSampling(drawing::VulkanContext &context,
 // the time to draw it is compared with drawing the same pixels from an ordinary texture. See
 // library/drawing/README.md, Shared images.
 //
-// Only a GPU the AMD or Intel driver serves can share memory, so elsewhere this checks that the
+// Only an AMD, Intel or Apple GPU can share memory, so elsewhere this checks that the
 // image is refused or never reached.
 int testSharedImage() {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {
     gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_XE_NATIVE);
+  }
+  if (!gpu) {
+    gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE);
   }
   std::string why;
   auto context = gpu ? drawing::VulkanContext::create(why) : nullptr;

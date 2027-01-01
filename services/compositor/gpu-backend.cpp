@@ -63,10 +63,10 @@ std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
   auto device = std::shared_ptr<GpuDevice>(new GpuDevice());
 
   // Checked first, since it costs a call or two where making a Vulkan context loads Mesa: only a
-  // GPU the AMD or Intel driver serves shares window memory with clients, and the compositor
-  // composes on the one the display presents with. Only a resource reached through the display's
-  // GPU may be presented, so client buffers shown as they are go through that connection, and a
-  // display without one has everything composed on the first such GPU there is.
+  // GPU one of the native-context drivers serves shares window memory with clients, and the
+  // compositor composes on the one the display presents with. Only a resource reached through the
+  // display's GPU may be presented, so client buffers shown as they are go through that connection,
+  // and a display without one has everything composed on the first such GPU there is.
   uint32_t protocol = 0;
   if (auto *display = desktop_gpu_open_display()) {
     device->displayGpu_ = std::shared_ptr<desktop_gpu>(display, desktop_gpu_close);
@@ -75,7 +75,8 @@ std::shared_ptr<GpuDevice> GpuDevice::open(std::string &why) {
       protocol = capabilities.protocol;
     }
   }
-  for (auto shares : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE}) {
+  for (auto shares : {DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE, DESKTOP_GPU_PROTOCOL_XE_NATIVE,
+                      DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE}) {
     if ((protocol == shares) || (!device->displayGpu_ && !device->gpu_)) {
       device->gpu_ = desktop_gpu_open(shares);
     }
@@ -358,6 +359,21 @@ bool GpuDevice::probed(int descriptor, uint64_t &available, std::string &why,
   return true;
 }
 
+// On a channel the GPU's driver made just now, since where the display's driver is another program
+// it asks the GPU's about the buffer on the channel, and the client may have kept its own.
+desktop_gpu_resource *GpuDevice::importedForDisplay(int descriptor) {
+  desktop_gpu_resource *shown = nullptr;
+  if (auto *own = desktop_gpu_resource_import(gpu_, descriptor)) {
+    auto shared = -1;
+    if (!desktop_gpu_resource_export(own, &shared)) {
+      shown = desktop_gpu_resource_import(displayGpu_.get(), shared);
+      ::close(shared);
+    }
+    desktop_gpu_resource_destroy(own);
+  }
+  return shown;
+}
+
 std::optional<WindowMemory> GpuDevice::attach(desktop::base::Channel resource,
                                               desktop::base::Channel chroma,
                                               const GpuLayout &layout,
@@ -510,7 +526,7 @@ std::optional<WindowMemory> GpuDevice::imported(const GpuSource &source,
            (static_cast<uint32_t>(size.height()) == layout.height);
   });
   if (displayGpu_ && !layout.premultiplied && fills) {
-    if (auto *shown = desktop_gpu_resource_import(displayGpu_.get(), descriptor)) {
+    if (auto *shown = importedForDisplay(descriptor)) {
       scanout = std::make_shared<Scanout>();
       scanout->gpu = displayGpu_;
       scanout->resource = shown;

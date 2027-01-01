@@ -173,7 +173,8 @@ interface Display {
   # kNoCall. Callers retain Output.frame and Output.flush as an independent fallback.
   #
   # The same GPU is also the gpu device this display presents, which programs that only draw
-  # open instead. Only resources made or adopted through this channel can be presented on the
+  # open instead. Where the GPU has a driver of its own, as on a Mac, this only adopts and presents
+  # that driver's resources. Only resources made or adopted through this channel can be presented on the
   # display's outputs, each named by GpuResource.present; see drivers/gpu.md.
   accelerator @3 () -> (gpu :UInt32 $Rpc.handle(channel) $Rpc.speaks("Gpu"));
 }
