@@ -122,7 +122,7 @@ interrupted code's `PSTATE`. The devicetree says which of the two drivers to sta
 Each CPU locates its redistributor by matching `GICR_TYPER` affinity to `MPIDR_EL1`.
 It initializes its private interrupts, CPU interface and timer locally.
 
-`MessageInterruptController` in the same header abstracts two PCI MSI paths:
+`MessageInterruptController` in the same header abstracts three PCI MSI paths:
 
 - ITS: devicetree `msi-map` identifies the translation service. The kernel maintains
   its command queue, LPI property tables and per-requester translation tables, and
@@ -134,14 +134,19 @@ It initializes its private interrupts, CPU interface and timer locally.
 - GICv2m: the frame advertises an SPI range; the device writes the allocated SPI
   number to `SETSPI_NS`. Requester identity is not used for translation. The
   distributor routes the SPI (`GICD_IROUTER`) to the processor the driver asked for.
+- A Mac's ports: the host's `msi-ranges` gives a run of the AIC's lines, and each port takes
+  what its devices write to `kPortMessageAddress`, the line's place in the run, and raises it
+  ([port_messages.cpp](port_messages.cpp)). Requester identity is not used, and the processor
+  the driver asked for is not kept.
 
 The PCI helper receives an address/data pair and programs MSI-X or MSI without
 controller-specific code in each driver. See [drivers/README.md](../../../drivers/README.md).
 
-Either controller reports the page messages are written into
-(`messageInterruptDoorbell`). Behind the virt board's SMMUv3 a message is translated
-like any other write, so the kernel maps that page into every translated device's
-tables at its own address; see [kernel/iommu.md](../../iommu.md).
+Each reports the page messages are written into (`messageInterruptDoorbell`). Behind the
+virt board's SMMUv3 a message is translated like any other write, so the kernel maps that
+page into every translated device's tables at its own address. A Mac's port takes a message
+before its DART would translate it, and the page is one no translation gives out; see
+[kernel/iommu.md](../../iommu.md).
 
 ### Apple's interrupt controller
 

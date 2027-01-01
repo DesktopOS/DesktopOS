@@ -391,9 +391,9 @@ private:
   void report(const volatile uint64_t *event);
   bool takeLine();
 
-  const boot::SmmuDescription description_;
+  const boot::IommuUnitDescription description_;
   const uint32_t requesterMask_;
-  boot::SmmuStreams streams_[boot::IommuDescription::kMaxStreams];
+  boot::IommuStreams streams_[boot::IommuDescription::kMaxStreams];
   size_t streamCount_ = 0;
   boot::MemoryRange windows_[boot::IommuDescription::kMaxWindows];
   size_t windowCount_ = 0;
@@ -709,26 +709,13 @@ size_t Unit::deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
     return count;
   }
 
-  boot::MemoryRange taken[boot::IommuDescription::kMaxWindows + 1];
-  auto takenEnd = std::copy_n(windows_, windowCount_, taken);
-  *takenEnd++ = {alignDown(doorbell_, pageSize()), pageSize()};
-  std::sort(taken, takenEnd, [](const boot::MemoryRange &a, const boot::MemoryRange &b) {
-    return a.start < b.start;
-  });
-
-  count = 0;
-  uint64_t at = 0;
-  auto add = [&](uint64_t end) {
-    if ((end > at) && (count < capacity)) {
-      ranges[count++] = {at, end - at};
-    }
-  };
-  for (auto range = taken; range != takenEnd; ++range) {
-    add(std::min(range->start, kEnd));
-    at = std::max(at, range->start + range->size);
+  PhysicalRange taken[boot::IommuDescription::kMaxWindows + 1];
+  size_t takenCount = 0;
+  for (size_t i = 0; i < windowCount_; ++i) {
+    taken[takenCount++] = {windows_[i].start, windows_[i].size};
   }
-  add(kEnd);
-  return count;
+  taken[takenCount++] = {alignDown(doorbell_, pageSize()), pageSize()};
+  return iommu::addressesOutside(taken, takenCount, kEnd, ranges, capacity);
 }
 
 iommu::Tables *Unit::attach(uint32_t requester) {
@@ -875,6 +862,9 @@ void Unit::drain() {
 
 void start(const boot::IommuDescription &description) {
   for (size_t i = 0; i < description.unitCount; ++i) {
+    if (description.units[i].kind != boot::IommuKind::kSmmuV3) {
+      continue;
+    }
     auto unit = new Unit(description, i);
     if (unit->start()) {
       iommu::addUnit(*unit);

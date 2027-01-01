@@ -374,14 +374,27 @@ size_t devicetreePciWindows(const FdtHeader *fdt, MemoryRange *ranges, size_t ca
 
 // The PCI host's msi-map says which controller its functions' messages go to, and is kept as a
 // range rather than expanded into 65,536 entries. A guest whose interrupt controller is emulated by
-// a hypervisor has a GICv2m frame because there is no ITS to give it.
+// a hypervisor has a GICv2m frame because there is no ITS to give it. A Mac's host has msi-ranges
+// instead: the interrupts its own ports raise.
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description) {
   // Requester base, controller phandle, controller specifier and length.
   constexpr uint32_t kEntryCells = 4;
 
+  DevicetreeInterrupts interrupts(fdt);
   return forEachNode(fdt, [&](const DevicetreeNode &host) {
+    if (!host.enabled()) {
+      return false;
+    }
+
+    DevicetreeInterrupt first;
+    if (interrupts.range(host, "msi-ranges", first, description.interruptCount)) {
+      description.kind = MessageInterruptKind::kPorts;
+      description.firstInterrupt = first.line;
+      return true;
+    }
+
     auto map = host.property("msi-map");
-    if (!map || !host.enabled()) {
+    if (!map) {
       return false;
     }
 
@@ -416,55 +429,51 @@ bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescripti
   });
 }
 
-// QEMU's virt board has one unit in front of PCIe only; a platform device behind a unit would name
-// it in an iommus property, which nothing reads yet.
-bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
-  DevicetreeInterrupts interrupts(fdt);
-  forEachNode(fdt, [&](const DevicetreeNode &node) {
-    if (!node.compatible("arm,smmu-v3") || !node.enabled()) {
-      return false;
-    }
-
-    SmmuDescription unit;
-    if (!node.registers(0, unit.registers.start, unit.registers.size)) {
-      DbgPrintf("%s has no registers; leaving it out", node.name());
-      return false;
-    }
-    if (description.unitCount == IommuDescription::kMaxUnits) {
-      DbgPrintf("%s is beyond the %zu SMMUv3 units the kernel keeps; leaving it out", node.name(),
-                IommuDescription::kMaxUnits);
-      return false;
-    }
-
-    unit.phandle = node.phandle();
-    unit.coherent = static_cast<bool>(node.property("dma-coherent"));
-
-    auto names = node.property("interrupt-names");
-    interrupts.forEach(node, [&](uint32_t index, const DevicetreeInterrupt &interrupt) {
-      auto name = nameAt(names, index);
-      if (!strcmp(name, "eventq")) {
-        unit.eventInterrupt = interrupt.line;
-      } else if (!strcmp(name, "priq")) {
-        unit.priInterrupt = interrupt.line;
-      } else if (!strcmp(name, "cmdq-sync")) {
-        unit.syncInterrupt = interrupt.line;
-      } else if (!strcmp(name, "gerror")) {
-        unit.errorInterrupt = interrupt.line;
-      } else if (!strcmp(name, "combined")) {
-        unit.combinedInterrupt = interrupt.line;
-      }
-    });
-    description.units[description.unitCount++] = unit;
+namespace {
+// Fills `unit` from the node of an IOMMU, or returns false if the kernel has no driver for it or it
+// has no registers.
+bool describeIommu(const DevicetreeNode &node, DevicetreeInterrupts &interrupts,
+                   IommuUnitDescription &unit) {
+  if (node.compatible("arm,smmu-v3")) {
+    unit.kind = IommuKind::kSmmuV3;
+  } else if (node.compatible("apple,t6000-dart")) {
+    unit.kind = IommuKind::kDart;
+  } else {
     return false;
-  });
-
-  if (!description.unitCount) {
+  }
+  if (!node.registers(0, unit.registers.start, unit.registers.size)) {
     return false;
   }
 
-  // iommu-map entries: requester base, unit phandle, one cell of stream base (an SMMUv3's
+  unit.phandle = node.phandle();
+  unit.coherent = static_cast<bool>(node.property("dma-coherent"));
+
+  auto names = node.property("interrupt-names");
+  interrupts.forEach(node, [&](uint32_t index, const DevicetreeInterrupt &interrupt) {
+    auto name = nameAt(names, index);
+    if (!strcmp(name, "eventq") || ((unit.kind == IommuKind::kDart) && !index)) {
+      unit.eventInterrupt = interrupt.line;
+    } else if (!strcmp(name, "priq")) {
+      unit.priInterrupt = interrupt.line;
+    } else if (!strcmp(name, "cmdq-sync")) {
+      unit.syncInterrupt = interrupt.line;
+    } else if (!strcmp(name, "gerror")) {
+      unit.errorInterrupt = interrupt.line;
+    } else if (!strcmp(name, "combined")) {
+      unit.combinedInterrupt = interrupt.line;
+    }
+  });
+  return true;
+}
+} // namespace
+
+// Only what is in front of PCIe. QEMU's virt board has no other unit, and the many others of a Mac
+// belong to devices whose drivers, if there are any, have no memory of their own to give away.
+bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
+  // iommu-map entries: requester base, unit phandle, one cell of stream base (both kinds'
   // #iommu-cells), count.
   constexpr uint32_t kMapCells = 4;
+  DevicetreeInterrupts interrupts(fdt);
   forEachNode(fdt, [&](const DevicetreeNode &host) {
     auto map = host.property("iommu-map");
     if (!map || !host.enabled()) {
@@ -478,26 +487,48 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
 
     description.requesterMask = host.cell("iommu-map-mask", 0xffffffffu);
     for (uint32_t at = 0; at + kMapCells <= map.cells(); at += kMapCells) {
-      SmmuStreams streams;
+      IommuStreams streams;
       streams.requesterBase = map.cell(at);
       auto phandle = map.cell(at + 1);
       streams.streamBase = map.cell(at + 2);
       streams.count = map.cell(at + 3);
 
-      auto end = description.units + description.unitCount;
-      auto unit = std::find_if(description.units, end, [&](const SmmuDescription &candidate) {
-        return candidate.phandle == phandle;
-      });
-      if (unit == end) {
-        DbgPrintf("iommu-map names %x, which is not an SMMUv3; its requesters are untranslated",
-                  phandle);
-        continue;
-      }
-
       if (description.streamCount == IommuDescription::kMaxStreams) {
         DbgPrintf("iommu-map has more than %zu entries; leaving the rest out",
                   IommuDescription::kMaxStreams);
         break;
+      }
+
+      auto end = description.units + description.unitCount;
+      auto unit = std::find_if(description.units, end, [&](const IommuUnitDescription &candidate) {
+        return candidate.phandle == phandle;
+      });
+      if (unit == end) {
+        IommuUnitDescription found;
+        auto enabled = true;
+        auto known = forEachNode(fdt, [&](const DevicetreeNode &node) {
+          if (node.phandle() != phandle) {
+            return false;
+          }
+          enabled = node.enabled();
+          return enabled && describeIommu(node, interrupts, found);
+        });
+        if (!enabled) {
+          // What is behind it is turned off too.
+          continue;
+        }
+        if (!known) {
+          DbgPrintf("iommu-map names %x, which the kernel has no driver for; its requesters are "
+                    "untranslated",
+                    phandle);
+          continue;
+        }
+        if (description.unitCount == IommuDescription::kMaxUnits) {
+          DbgPrintf("iommu-map names more than the %zu units the kernel keeps; leaving out %x",
+                    IommuDescription::kMaxUnits, phandle);
+          continue;
+        }
+        description.units[description.unitCount++] = found;
       }
 
       streams.unit = static_cast<size_t>(unit - description.units);
@@ -508,7 +539,7 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
     return true;
   });
 
-  return true;
+  return description.unitCount;
 }
 
 // What the kernel tells user space of the machine: the screen the boot loader lit, if there is one,

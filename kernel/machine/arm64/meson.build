@@ -10,6 +10,7 @@
 
 kernel_cpp_sources += devicetree_source + files(
   'boot_variables.cpp',
+  'dart.cpp',
   'devices.cpp',
   'devicetree.cpp',
   'main.cpp',

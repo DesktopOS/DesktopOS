@@ -52,6 +52,26 @@ Translation *find(uint32_t requester) {
 }
 } // namespace
 
+size_t addressesOutside(PhysicalRange *taken, size_t count, uint64_t end, PhysicalRange *ranges,
+                        size_t capacity) {
+  std::sort(taken, taken + count,
+            [](const PhysicalRange &a, const PhysicalRange &b) { return a.start < b.start; });
+
+  size_t given = 0;
+  uint64_t at = 0;
+  auto add = [&](uint64_t to) {
+    if ((to > at) && (given < capacity)) {
+      ranges[given++] = {at, to - at};
+    }
+  };
+  for (size_t i = 0; i < count; ++i) {
+    add(std::min<uint64_t>(taken[i].start, end));
+    at = std::max<uint64_t>(at, taken[i].start + taken[i].size);
+  }
+  add(end);
+  return given;
+}
+
 void addUnit(Unit &unit) {
   auto count = UnitCount.load(std::memory_order_relaxed);
   if (count == kMaxUnits) {

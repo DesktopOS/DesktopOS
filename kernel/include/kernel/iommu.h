@@ -102,6 +102,11 @@ public:
   virtual size_t registersSize() const = 0;
 };
 
+// Gives the device addresses below `end` outside the `count` ranges of `taken`, as
+// Unit::deviceAddresses does, for a unit whose addresses are not RAM's. Sorts `taken`.
+size_t addressesOutside(PhysicalRange *taken, size_t count, uint64_t end, PhysicalRange *ranges,
+                        size_t capacity);
+
 // Makes `unit` translate the requesters it covers. Its driver calls this once the unit is on, with
 // every requester blocked, before the first user process; the unit is never removed.
 void addUnit(Unit &unit);

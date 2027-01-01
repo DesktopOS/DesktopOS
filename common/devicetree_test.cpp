@@ -64,6 +64,9 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("ranges", {0x1000, 5, 0x1000, 0x1000, 0x8000, 6, 0, 0x100});
   tree.begin("inside@1800").cells("reg", {0x1800, 0x800, 0x8000, 0x200, 0x9000, 4}).end();
   tree.end();
+  // Thirty-two interrupts from shared line 1581, and a range of a controller of something else.
+  tree.begin("pcie@590000000").cells("msi-ranges", {kAic, 0, 0, 1581, 1, 32});
+  tree.cells("other-ranges", {kGpio, 5, 8, 2}).cells("short-ranges", {kAic, 0, 0, 1581, 1}).end();
   tree.begin("i2c@35040000").cells("#address-cells", {1}).cells("#size-cells", {0});
   tree.begin("codec@4b").cells("reg", {0x4b}).end().end();
 
@@ -170,6 +173,17 @@ void interrupts(const FdtHeader *fdt) {
   }
 
   check("a node with none", interruptsOf(fdt, "/soc/on@0").empty());
+
+  at(fdt, "/soc/pcie@590000000", [&](const DevicetreeNode &node) {
+    DevicetreeInterrupts all(fdt);
+    DevicetreeInterrupt first;
+    uint32_t count = 0;
+    check("a range of interrupts", all.range(node, "msi-ranges", first, count) && (count == 32) &&
+                                       (first.line == 32 + 1581) && !first.level);
+    check("a range of another controller's", !all.range(node, "other-ranges", first, count));
+    check("a range with no length", !all.range(node, "short-ranges", first, count));
+    check("a range that is not there", !all.range(node, "no-ranges", first, count));
+  });
 }
 } // namespace
 } // namespace desktop

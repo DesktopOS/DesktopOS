@@ -184,6 +184,17 @@ bool DevicetreeInterrupts::select(uint32_t phandle) {
   return cells_;
 }
 
+bool DevicetreeInterrupts::range(const DevicetreeNode &node, const char *name,
+                                 DevicetreeInterrupt &first, uint32_t &count) {
+  auto range = node.property(name);
+  if (!range.cells() || !select(range.cell(0)) || (range.cells() < 1 + cells_ + 1) ||
+      !decode(range, 1, first)) {
+    return false;
+  }
+  count = range.cell(1 + cells_);
+  return count;
+}
+
 // Both controllers' specifiers start with the kind of interrupt, shared between processors or
 // private to each, and have the number within that kind and the trigger. An AIC2's may have the die
 // before the number, and what is private to a processor on an Apple chip arrives as a FIQ.

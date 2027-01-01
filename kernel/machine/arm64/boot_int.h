@@ -103,12 +103,13 @@ bool devicetreeTimer(const FdtHeader *fdt, bool physical, unsigned &interrupt);
 size_t devicetreePciWindows(const FdtHeader *fdt, MemoryRange *ranges, size_t capacity);
 
 // Whichever message interrupt controller the PCI host's msi-map refers to, and for an ITS, the
-// requester ID translation that feeds it. False if the board describes neither; wired interrupts
-// still work.
+// requester ID translation that feeds it. False if the board describes none; wired interrupts still
+// work.
 //
 // A GICv2m frame only needs its registers: it translates nothing, so there is no requester mapping
-// and no device table to size.
-enum class MessageInterruptKind { kNone, kIts, kV2m };
+// and no device table to size. A Mac's ports take their devices' messages themselves, and only the
+// interrupts they raise are described.
+enum class MessageInterruptKind { kNone, kIts, kV2m, kPorts };
 
 struct MessageInterruptDescription {
   MessageInterruptKind kind = MessageInterruptKind::kNone;
@@ -117,22 +118,27 @@ struct MessageInterruptDescription {
   uint32_t deviceBase = 0;
   uint32_t requesterCount = 0;
   uint32_t requesterMask = 0xffffffffu;
+  unsigned firstInterrupt = 0;
+  unsigned interruptCount = 0;
 };
 
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
 
-// The SMMUv3 units the tree describes (arm,smmu-v3), and the stream each PCI requester presents to
-// one of them, from the PCI host's iommu-map. See kernel/iommu.md.
-struct SmmuDescription {
+// The IOMMUs in front of the PCI host, and the stream each PCI requester presents to one of them,
+// from the host's iommu-map. See kernel/iommu.md.
+enum class IommuKind { kSmmuV3, kDart };
+
+struct IommuUnitDescription {
+  IommuKind kind = IommuKind::kSmmuV3;
   MemoryRange registers;
   uint32_t phandle = 0;
 
   // dma-coherent: the unit's table walks snoop the processors' caches. Without it the kernel
-  // cleans its table writes to memory.
+  // cleans its table writes to memory. A DART's always do.
   bool coherent = false;
 
-  // GIC interrupt numbers, by the binding's names, zero for one the node does not name. A unit may
-  // name one "combined" interrupt in place of the others.
+  // Interrupt numbers, by the SMMUv3 binding's names, zero for one the node does not name. A unit
+  // may name one "combined" interrupt in place of the others. A DART has one, for its errors.
   unsigned eventInterrupt = 0;
   unsigned priInterrupt = 0;
   unsigned syncInterrupt = 0;
@@ -142,7 +148,7 @@ struct SmmuDescription {
 
 // Requesters `requesterBase` onward, after iommu-map-mask, present streams `streamBase` onward to
 // the unit units[unit].
-struct SmmuStreams {
+struct IommuStreams {
   uint32_t requesterBase = 0;
   uint32_t streamBase = 0;
   uint32_t count = 0;
@@ -154,9 +160,9 @@ struct IommuDescription {
   static constexpr size_t kMaxStreams = 8;
   static constexpr size_t kMaxWindows = 4;
 
-  SmmuDescription units[kMaxUnits];
+  IommuUnitDescription units[kMaxUnits];
   size_t unitCount = 0;
-  SmmuStreams streams[kMaxStreams];
+  IommuStreams streams[kMaxStreams];
   size_t streamCount = 0;
   uint32_t requesterMask = 0xffffffffu;
 
@@ -166,8 +172,9 @@ struct IommuDescription {
   size_t windowCount = 0;
 };
 
-// Fills `description`; false if the tree describes no SMMUv3. A unit beyond kMaxUnits, or a map
-// entry naming a node that is not one, is left out with a line saying so.
+// Fills `description`; false if no PCI host is behind a unit the kernel has a driver for. A unit
+// beyond kMaxUnits, or a map entry naming a node that is not one, is left out with a line saying
+// so.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description);
 
 // Adds to the builder the devices the kernel describes itself, the tree at `tree` among them. See

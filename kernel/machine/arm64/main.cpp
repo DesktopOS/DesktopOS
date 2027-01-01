@@ -7,6 +7,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "boot_int.h"
+#include "dart.h"
 #include "smmu_v3.h"
 #include <arch/aic.h>
 #include <arch/gic.h>
@@ -265,6 +266,8 @@ static void initializeInterruptController() {
   auto started = false;
   if (messages.kind == MessageInterruptKind::kV2m) {
     started = initializeV2m(messages.registers);
+  } else if (messages.kind == MessageInterruptKind::kPorts) {
+    started = initializePortMessages(messages.firstInterrupt, messages.interruptCount);
   } else if (generic) {
     started = initializeIts(messages.registers, windows[1], messages.requesterBase,
                             messages.deviceBase, messages.requesterCount, messages.requesterMask);
@@ -360,15 +363,16 @@ static void initializePowerControl() {
   }
 }
 
-// Turns on the SMMUv3 units the devicetree describes, before the first user process and after
-// message interrupts, whose doorbell each translated device needs mapped. See
+// Starts the IOMMUs the devicetree puts in front of PCI, before the first user process and after
+// message interrupts, whose doorbell each translated device needs mapped or left out. See
 // kernel/iommu.md.
 static void startIommus() {
   IommuDescription iommus;
   if (devicetreeIommus(Devicetree, iommus)) {
     smmuv3::start(iommus);
+    dart::start(iommus);
   } else {
-    DbgPrintf("The devicetree describes no SMMUv3");
+    DbgPrintf("The devicetree describes no IOMMU in front of PCI");
   }
 }
 

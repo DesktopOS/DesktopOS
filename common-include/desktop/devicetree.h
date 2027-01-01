@@ -261,6 +261,11 @@ public:
     }
   }
 
+  // Reads a property of a controller, its first interrupt and how many there are from there, as a
+  // Mac's PCI host has them in msi-ranges. False if the node has none the kernel can take.
+  bool range(const DevicetreeNode &node, const char *name, DevicetreeInterrupt &first,
+             uint32_t &count);
+
 private:
   enum class Kind { kOther, kGic, kAic };
 

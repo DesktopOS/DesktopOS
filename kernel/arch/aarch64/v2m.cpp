@@ -6,6 +6,8 @@
  *   GICv2m message interrupt frame
  *   Desktop Kernel Core Component
  **********************************************************/
+#include "message_lines.h"
+
 #include <algorithm>
 #include <arch/gic.h>
 #include <arch/interrupt_controller.h>
@@ -14,7 +16,6 @@
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
 #include <kernel/processor.h>
-#include <kernel/spinlock.h>
 
 // GICv2m raises an SPI when a device writes its number to the frame. Allocated
 // interrupt numbers therefore use the normal shared-interrupt dispatch path.
@@ -30,47 +31,15 @@ constexpr size_t kSetPending = 0x0040;
 physaddr_t RegistersPhysical;
 volatile uint8_t *Registers;
 
-// The frame's interrupt range and which of it is allocated. These are interrupt numbers, not
-// indexes: MSI_TYPER reports what devices write and the distributor raises.
-unsigned FirstInterrupt;
-unsigned InterruptCount;
-bool *LineTaken;
+// The frame's interrupts. These are interrupt numbers, not indexes: MSI_TYPER reports what devices
+// write and the distributor raises.
+MessageLines Lines;
 
-Spinlock MessageLock{"interrupt messages"};
-
-bool allocate(uint32_t, unsigned &line) {
-  if (!InterruptCount) {
-    return false;
-  }
-
-  Spinlock::Region lock(MessageLock);
-  for (unsigned i = 0; i < InterruptCount; ++i) {
-    if (!LineTaken[i]) {
-      LineTaken[i] = true;
-      line = FirstInterrupt + i;
-      return true;
-    }
-  }
-
-  return false;
-}
-
-void release(uint32_t, unsigned line) {
-  if ((line < FirstInterrupt) || (line >= FirstInterrupt + InterruptCount)) {
-    return;
-  }
-
-  Spinlock::Region lock(MessageLock);
-  LineTaken[line - FirstInterrupt] = false;
-}
+bool allocate(uint32_t, unsigned &line) { return Lines.take(line); }
+void release(uint32_t, unsigned line) { Lines.release(line); }
 
 bool target(uint32_t, unsigned line, uint64_t, uint64_t &address, uint32_t &data) {
-  if ((line < FirstInterrupt) || (line >= FirstInterrupt + InterruptCount)) {
-    return false;
-  }
-
-  Spinlock::Region lock(MessageLock);
-  if (!LineTaken[line - FirstInterrupt]) {
+  if (!Lines.taken(line)) {
     return false;
   }
 
@@ -100,10 +69,7 @@ bool initializeV2m(const boot::MemoryRange &registers) {
   }
 
   count = std::min(count, wiredInterruptLineCount() - first);
-  LineTaken = new bool[count]();
-
-  FirstInterrupt = first;
-  InterruptCount = count;
+  Lines.reset(first, count);
   installMessageInterruptController(Controller);
 
   DbgPrintf("GICv2m frame at %lx raising interrupts %u-%u", RegistersPhysical, first,

@@ -1,10 +1,11 @@
 # A translation per device
 
-The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi or Intel's VT-d on the PC and
-QEMU's SMMUv3 on the virt board, so each PCI device behind one reaches only memory allocated for it
-and, on the PC, raises only the message interrupts created for it
-([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
-[vt_d.cpp](machine/pc/vt_d.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp)). The Device
+The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi or Intel's VT-d on the PC,
+QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports, so each PCI device behind one
+reaches only memory allocated for it and, on the PC, raises only the message interrupts created for
+it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
+[vt_d.cpp](machine/pc/vt_d.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp),
+[dart.cpp](machine/arm64/dart.cpp)). The Device
 Manager keeps an ended driver's memory until its device is reset, names the devices no IOMMU
 confines, and logs which PCI functions can reach one another past the IOMMU. The
 [device handle](../drivers/README.md#devices) is what the translation sits behind: drivers see only
@@ -82,9 +83,9 @@ engine that bypasses the IOMMU, or a driver that assumes a physical address, the
 rather than working by coincidence.
 
 A unit that cannot translate RAM's addresses gives others, and leaves out what a write to one would
-reach in place of memory. An SMMUv3 here translates 39 bits, so where RAM starts above that, as at a
-Mac's 1 TB, its ranges are all of those but the PCI host's windows, which the devicetree gives, and
-the doorbell's page.
+reach in place of memory. An SMMUv3 here translates 39 bits and a DART 32, so where RAM starts above
+that, as at a Mac's 1 TB, its ranges are all of those but the PCI host's windows, which the
+devicetree gives, and the doorbell's page.
 
 A unit's pages can be larger than the processor's (`Unit::pageSize`), as the 16 KB of an Apple
 chip's are. `deviceAllocate` then takes memory in aligned runs of that size and rounds the
@@ -184,21 +185,24 @@ the guarantee, not an addition to it.
   frame can raise any of its lines. A forged one wakes another driver, which finds no work, as
   drivers already allow for, or floods it. Interrupt isolation under QEMU therefore needs TCG with
   `msi=its`.
+- **DART.** A Mac's PCIe port takes a write to the doorbell's address before the DART sees it, and
+  raises the line whose number was written. Any device behind a port can raise any of the lines set
+  aside for messages, as behind a GICv2m frame.
 
 ## Faults
 
-AMD-Vi records faults in its event log, SMMUv3 in its event queue and VT-d in registers of its own,
-each with an interrupt. The kernel logs a fault with the requester and, for a translation fault, the
-device address and whether the device read or wrote, as in `SMMUv3: an access to an unmapped address
-by pci00:0c.0, writing device address 7ffffff000.`, and counts it against the requester. AMD-Vi logs
-an interrupt it refused as `AMD-Vi: an interrupt its entries do not allow, from pci00:04.0, at`,
-then the address its event gives, and counts it the same way. QEMU 11.1.2's AMD-Vi model writes its
-events with the address zero and every page fault marked as an interrupt's, so there every fault
-reads as an interrupt refused at 0; its count is right. It writes no event for an interrupt it
-refuses, so there those are neither logged nor counted. VT-d's lines give the hardware's reason code
-as well, as in `VT-d: an access to an unmapped address by pci00:10.0, writing device address
-7ffffff000 (reason 05).`, and for an interrupt the entry it named. `objectInfo` on any Device made
-for the requester reports the count (`DeviceInfo.faults` in
+AMD-Vi records faults in its event log, SMMUv3 in its event queue, and VT-d and a DART in registers
+of their own, each with an interrupt. The kernel logs a fault with the requester and, for a
+translation fault, the device address and whether the device read or wrote, as in `SMMUv3: an access
+to an unmapped address by pci00:0c.0, writing device address 7ffffff000.`, and counts it against the
+requester. AMD-Vi logs an interrupt it refused as `AMD-Vi: an interrupt its entries do not allow,
+from pci00:04.0, at`, then the address its event gives, and counts it the same way. QEMU 11.1.2's
+AMD-Vi model writes its events with the address zero and every page fault marked as an interrupt's,
+so there every fault reads as an interrupt refused at 0; its count is right. It writes no event for
+an interrupt it refuses, so there those are neither logged nor counted. VT-d's lines give the
+hardware's reason code as well, as in `VT-d: an access to an unmapped address by pci00:10.0, writing
+device address 7ffffff000 (reason 05).`, and for an interrupt the entry it named. `objectInfo` on
+any Device made for the requester reports the count (`DeviceInfo.faults` in
 [device.h](../common-include/base/system/device.h)). Logging is limited to eight lines a second for
 each unit, with a line saying how many were not shown, since a device looping on a bad address
 faults at bus speed. A VT-d unit may have a single register for faults, and an interrupt for each,
@@ -219,9 +223,9 @@ requesters it covers and makes a requester's tables, and its `Tables`, which ent
 and wait for the unit. A `Unit` also says which requester it sees in place of another (AMD-Vi's
 aliases), and those share a translation. A Device holds its requester's translation, and
 `deviceAllocate` and `deviceUnmap` go through it ([device.cpp](object/device.cpp)). AMD-Vi and VT-d
-live beside the PC machine code, SMMUv3 beside the virt board's. `iommu=0` on the boot command line
-leaves every unit as firmware left it, and `iommugpu=0` a VT-d unit with only display controllers
-behind it, with the report saying so.
+live beside the PC machine code, SMMUv3 and DART beside the ARM machines'. `iommu=0` on the boot
+command line leaves every unit but a DART as firmware left it, and `iommugpu=0` a VT-d unit with
+only display controllers behind it, with the report saying so.
 
 Discovery prints what it finds at boot in every build:
 
@@ -242,6 +246,9 @@ Discovery prints what it finds at boot in every build:
   front of the PCIe root complex, so the virtio-mmio transports stay untranslated. The kernel drives
   only a unit that is coherent (`dma-coherent`, and IDR0 says so), since it writes tables and queues
   through the direct map; one that is not is left as firmware left it, with a line saying why.
+- **A Mac.** The `apple,t6000-dart` nodes the PCIe node's `iommu-map` names, one in front of each
+  port. The DARTs of the chip's own devices are not taken: the drivers that have any use program
+  them through their registers.
 
 Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
 `translating at the hand-off`, and the same for `VT-d:` and `SMMUv3:`).
@@ -298,6 +305,12 @@ Structures:
   has no other the kernel can use. A page-sized command queue, each
   batch ending in a CMD_SYNC the kernel waits to see consumed, and a page-sized event queue drained
   by a DPC on the unit's wired event and global error interrupts.
+- **DART.** For each stream one of the four tables it can have, two levels of 16 KB pages, which
+  cover the unit's 32 bits, and a register that turns translating on. The functions of one device
+  are one stream, so they share a translation, as the host's `iommu-map-mask` says. A unit has power
+  only once the driver of the PCIe host has turned the host on, so the kernel touches its registers
+  first when a Device is made for a requester behind it, and turns every stream off then. The last
+  error is kept in registers, which a DPC on the unit's interrupt reports.
 
 A last-level table maps 2 MB in a 4 KB page, so tables come to about 0.2% of what they map. They are
 not charged; the memory they map is charged as `deviceAllocate`'s already is.
@@ -466,6 +479,10 @@ From Linux on the XPS 13 DX13260, captured on 2026-11-29, with DMAR decoded as t
   vulkan`, whose UTM machine has neither the test device nor message interrupts for virtio-pci.
   With `--mac` as well, the unit has 16 KB pages alone and RAM is out of its reach
   ([the Mac model](../tools/macmodel/README.md)).
+- **DART on the Mac model.** `tools/run.py test aarch64 --headless --mac --iommu dart --tests
+  iommu,iommuHeldMemory` puts a device of the model's behind a DART and a PCIe port it models too. It
+  makes the same checks as the test device described below, and that a message interrupt arrives after
+  each transfer.
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the HP's table is the one that exercises those. Its model

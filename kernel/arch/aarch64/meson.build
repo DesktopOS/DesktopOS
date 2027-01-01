@@ -21,6 +21,7 @@ kernel_cpp_sources += files(
   'interrupt_controller.cpp',
   'its.cpp',
   'paging.cpp',
+  'port_messages.cpp',
   'processor.cpp',
   'syscall.cpp',
   'time.cpp',
