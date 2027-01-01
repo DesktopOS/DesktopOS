@@ -105,6 +105,43 @@ SystemCallError deviceAllocate(DeviceHandle device, size_t size, uint64_t addres
   return SystemCallError::kSuccess;
 }
 
+SystemCallError deviceMap(DeviceHandle device, PagesetHandle pageset, uint64_t addressLimit,
+                          uint64_t *addresses) {
+  auto &caller = *currentProcess();
+
+  DeviceRights deviceRights;
+  auto owner = caller.handles().lookup<Device>(slotOf(device), deviceRights);
+  PagesetRights pagesetRights;
+  auto memory = caller.handles().lookup<Pageset>(slotOf(pageset), pagesetRights);
+  if (!owner || !memory) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(deviceRights, DeviceRights::kAllocate) ||
+      !hasRights(pagesetRights, PagesetRights::kRead | PagesetRights::kWrite)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  auto &space = caller.addressSpace();
+  auto size = memory->getSize() / kPageSize * sizeof(*addresses);
+  if (!isWritable(space, addresses, size)) {
+    return SystemCallError::kFault;
+  }
+
+  auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
+  std::vector<uint64_t> mapped;
+  owner->map(*memory, limit, mapped);
+
+  // The device reaches the memory from here, so a failure to say where must take it back.
+  try {
+    space.copyIn(addresses, mapped.data(), size);
+  } catch (...) {
+    owner->unmap(*memory);
+    throw;
+  }
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError deviceUnmap(DeviceHandle device, PagesetHandle pageset) {
   auto &caller = *currentProcess();
 

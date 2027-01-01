@@ -67,8 +67,14 @@ public:
     return Pageset(pageset);
   }
 
-  // Ends the device's use of memory allocate gave it, once the device has stopped using it. The
-  // pages are freed when nothing else holds the pageset.
+  // Has the device reach memory another device was allocated, one device address per page in
+  // `addresses`. See deviceMap.
+  void map(PagesetHandle pageset, uint64_t addressLimit, uint64_t *addresses) const {
+    check(deviceMap(handle_, pageset, addressLimit, addresses));
+  }
+
+  // Ends the device's use of memory allocate or map gave it, once the device has stopped using it.
+  // The pages are freed when nothing else holds the pageset.
   void unmap(PagesetHandle pageset) const { check(deviceUnmap(handle_, pageset)); }
 
   // Opens `count` of the device's ports from `base` for this process, permanently. x86-64 only; see

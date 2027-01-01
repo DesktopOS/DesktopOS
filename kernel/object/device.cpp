@@ -6,11 +6,13 @@
  *   Device object
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <algorithm>
 #include <bit>
 #include <kernel/device.h>
 #include <kernel/iommu.h>
 #include <kernel/kernel.h>
 #include <kernel/memory.h>
+#include <memory>
 
 namespace desktop::kernel {
 namespace {
@@ -70,6 +72,16 @@ Device::~Device() {
     memory_.pop_front();
     pageset.device_ = nullptr;
     release(pageset);
+  }
+  borrowed_.clear_and_dispose([this](Borrowed *borrowed) {
+    release(*borrowed);
+    delete borrowed;
+  });
+}
+
+void Device::release(const Borrowed &borrowed) {
+  if (translation_) {
+    translation_->unmap(borrowed.address, borrowed.pageset->getSize() / kPageSize);
   }
 }
 
@@ -165,20 +177,79 @@ PagesetRef Device::allocate(size_t size, physaddr_t limit, bool contiguous,
   return created;
 }
 
-bool Device::unmap(Pageset &pageset) {
+void Device::map(Pageset &pageset, physaddr_t limit, std::vector<uint64_t> &addresses) {
+  auto pages = pageset.getSize() / kPageSize;
+  addresses.clear();
+  if (!pageset.deviceFrames(addresses)) {
+    throw InvalidParameterException();
+  }
+
+  auto borrowed = std::make_unique<Borrowed>();
+  borrowed->pageset = &pageset;
+  if (translation_) {
+    // The unit maps its own pages, so each has to be one aligned run of frames.
+    auto whole = translation_->pageSize() / kPageSize;
+    if (pages % whole) {
+      throw InvalidParameterException();
+    }
+    for (size_t i = 0; i < pages; ++i) {
+      auto first = addresses[i - i % whole];
+      if ((first % translation_->pageSize()) || (addresses[i] != first + i % whole * kPageSize)) {
+        throw InvalidParameterException();
+      }
+    }
+    borrowed->address =
+        translation_->map(addresses.data(), pages, kNoAddressLimit, scatterAlignment(pages));
+    for (size_t i = 0; i < pages; ++i) {
+      addresses[i] = borrowed->address + i * kPageSize;
+    }
+  } else if (std::ranges::any_of(addresses, [&](auto frame) {
+               return (frame >= limit) || (limit - frame < kPageSize);
+             })) {
+    throw OutOfBoundsException();
+  }
+
+  auto held = false;
   {
     Spinlock::Region lock(memoryLock_);
-    if (pageset.device_ != this) {
-      return false;
+    held = (pageset.device_ == this) || std::ranges::any_of(borrowed_, [&](const auto &other) {
+             return other.pageset == &pageset;
+           });
+    if (!held) {
+      borrowed_.push_back(*borrowed.release());
     }
+  }
+  if (held) {
+    release(*borrowed);
+    throw AlreadyExistsException();
+  }
+}
 
-    memory_.erase(memory_.iterator_to(pageset));
-    pageset.device_ = nullptr;
+bool Device::unmap(Pageset &pageset) {
+  std::unique_ptr<Borrowed> borrowed;
+  {
+    Spinlock::Region lock(memoryLock_);
+    if (pageset.device_ == this) {
+      memory_.erase(memory_.iterator_to(pageset));
+      pageset.device_ = nullptr;
+    } else {
+      auto found = std::ranges::find_if(
+          borrowed_, [&](const auto &other) { return other.pageset == &pageset; });
+      if (found == borrowed_.end()) {
+        return false;
+      }
+      borrowed.reset(&*found);
+      borrowed_.erase(found);
+    }
   }
 
   // Outside the lock, since the unit's confirmation is waited for, and destroying the pageset frees
   // its pages.
-  release(pageset);
+  if (borrowed) {
+    release(*borrowed);
+  } else {
+    release(pageset);
+  }
   return true;
 }
 } // namespace desktop::kernel

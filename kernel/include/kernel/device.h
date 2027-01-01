@@ -85,13 +85,30 @@ public:
   PagesetRef allocate(size_t size, physaddr_t limit, bool contiguous,
                       std::vector<uint64_t> &addresses);
 
-  // Stops holding memory allocate() gave this device. False if it did not, or already stopped. A
-  // translated device's entries are removed, and the unit confirms it stopped using them, before
-  // the pages can be freed.
+  // Has the device reach the memory of a pinned pageset another device was allocated, and holds it
+  // until unmap() or this is destroyed. `addresses` receives the device address of each page. The
+  // limit is for an untranslated device, whose addresses are the pages' own.
+  //
+  // Throws InvalidParameterException for a pageset that is not one, or whose pages do not come in
+  // whole ones of the translation's, AlreadyExistsException if the device holds it already,
+  // OutOfBoundsException for a page past the limit, and OutOfMemoryException if the addresses or
+  // the tables cannot be had.
+  void map(Pageset &pageset, physaddr_t limit, std::vector<uint64_t> &addresses);
+
+  // Stops holding memory allocate() or map() gave this device. False if neither did, or already
+  // stopped. A translated device's entries are removed, and the unit confirms it stopped using
+  // them, before the pages can be freed.
   bool unmap(Pageset &pageset);
 
 private:
   Device(const DeviceDescription &description, iommu::Translation *translation);
+
+  // Memory another device was allocated, and where it starts in this one's translation.
+  struct Borrowed : boost::intrusive::list_base_hook<> {
+    PagesetRef pageset;
+    uint64_t address = 0;
+  };
+  void release(const Borrowed &borrowed);
 
   // Removes the pageset's entries from the translation, if the device has one, then drops this
   // device's reference to it.
@@ -110,5 +127,8 @@ private:
   // so linking and unlinking allocate nothing under the lock.
   boost::intrusive::list<Pageset, boost::intrusive::base_hook<DeviceMemoryHook>> memory_;
   Spinlock memoryLock_{"device memory"};
+
+  // What map() gave it, under the same lock. Each is made before and destroyed after it is held.
+  boost::intrusive::list<Borrowed> borrowed_;
 };
 } // namespace desktop::kernel

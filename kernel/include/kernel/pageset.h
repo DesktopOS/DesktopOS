@@ -533,6 +533,10 @@ public:
   // never compressed, reclaimed, discarded or taken by supply, and it cannot be resized.
   bool pinned() const { return pinned_ || (source_ == Source::kFixed); }
 
+  // The frame of each page of memory allocated for a device, which createScatter or
+  // createContiguous made. False for any other pageset, a view of one included.
+  bool deviceFrames(std::vector<physaddr_t> &frames) const;
+
   // Copies one claimed page into kernel memory, producing a zero page if this is its first use.
   // Returns false for an unclaimed page or one the pager has not supplied.
   //

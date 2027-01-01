@@ -469,6 +469,20 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   return created;
 }
 
+// No lock: the pages of both are all there from the start and are never changed.
+bool Pageset::deviceFrames(std::vector<physaddr_t> &frames) const {
+  auto contiguous = (source_ == Source::kFixed) && (ownership_ == Ownership::kBlock);
+  if (!contiguous && !pinned_) {
+    return false;
+  }
+  auto pages = size_ / kPageSize;
+  frames.resize(pages);
+  for (size_t i = 0; i < pages; ++i) {
+    frames[i] = contiguous ? base_ + i * kPageSize : slots_.get(i);
+  }
+  return true;
+}
+
 PagesetRef Pageset::createScatter(size_t size, physaddr_t limit, std::vector<physaddr_t> &addresses,
                                   unsigned leastOrder) {
   auto rounded = alignUp(roundSize(size), bytesInOrder(leastOrder));

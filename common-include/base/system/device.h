@@ -125,14 +125,31 @@ SystemCall SystemCallError deviceAllocate(DeviceHandle device, size_t size, uint
                                           uint32_t flags, PagesetHandle *pageset,
                                           uint64_t *addresses);
 
-// Ends the device's use of memory deviceAllocate gave it. The pages are freed once nothing else
-// holds the pageset.
+// Has the device reach memory deviceAllocate gave another device, or this one if it has stopped
+// using it: how a display shows what a GPU drew. `addresses` receives one device address for each
+// of the processor's pages, in pageset-offset order, and a translated device has them as one run.
+// The device can read the memory and write it.
+//
+// The pages are kept, where they are, until deviceUnmap or the device's last handle closes,
+// whatever becomes of the device they were allocated for and of every handle to the pageset, one
+// that revokes it included. They stay charged to whoever allocated them.
+//
+// Requires kAllocate on the device, and kRead and kWrite on the pageset. kExists if the device has
+// the memory already. kInvalid for memory no deviceAllocate gave, which can move, for a view of
+// some, and for pages that do not come in whole ones of the device's IOMMU. kOutOfBounds if some of
+// it is not below `addressLimit`, the end of what the device can reach, for an untranslated device.
+// Zero is no limit. kNoMemory if the addresses cannot be found.
+SystemCall SystemCallError deviceMap(DeviceHandle device, PagesetHandle pageset,
+                                     uint64_t addressLimit, uint64_t *addresses);
+
+// Ends the device's use of memory deviceAllocate or deviceMap gave it. The pages are freed once
+// nothing else holds the pageset.
 //
 // The device must no longer be using it: a driver stops whatever DMA the memory took part in first.
 // For a translated device the memory is removed from the translation, and the IOMMU confirms it no
 // longer uses it, before this returns, so a device that is still writing faults rather than writing
 // pages the allocator has handed to someone else. Requires kAllocate on the device. kNotFound if
-// the pageset was not allocated for this device or was already unmapped.
+// the pageset was not allocated or mapped for this device or was already unmapped.
 SystemCall SystemCallError deviceUnmap(DeviceHandle device, PagesetHandle pageset);
 
 // Drops translations the device's own MMU has cached, for a device whose cache of them only a

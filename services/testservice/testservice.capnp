@@ -39,14 +39,17 @@ interface TestService {
   #
   # The device results describe a device decoding the same ports as ioPorts (`device`), allocate
   # two pages for it and check their addresses (`deviceMemory`, kUnexpected for a bad address),
-  # unmap them twice (`deviceUnmap`, then kNotFound for `deviceUnmapAgain`), ask for an invalidation
-  # its MMU does not listen to (`deviceInvalidate`, kNoCall), and take its ports and one port past
-  # them (`devicePorts`, then kAccessDenied for `devicePortsOutside`).
+  # unmap them twice (`deviceUnmap`, then kNotFound for `deviceUnmapAgain`), have a second device
+  # reach the first's pages (`deviceMap`: kUnexpected unless the device sees them where they are, has
+  # them once, keeps them when the first device and every handle let go, and is refused memory no
+  # device was allocated), ask for an invalidation its MMU does not listen to (`deviceInvalidate`,
+  # kNoCall), and take its ports and one port past them (`devicePorts`, then kAccessDenied for
+  # `devicePortsOutside`).
   authority @3 () -> (rights :UInt64, physical :Int64, duplicate :Int64,
                       interruptInvalid :Int64, ioPorts :Int64, ioPortsInvalid :Int64,
                       device :Int64, deviceMemory :Int64, deviceUnmap :Int64,
                       deviceUnmapAgain :Int64, devicePorts :Int64, devicePortsOutside :Int64,
-                      deviceInvalidate :Int64);
+                      deviceInvalidate :Int64, deviceMap :Int64);
 
   # Exercises systemIdleStates on firmware processor 0: a table whose first state is a port read
   # (refused), a processor that does not exist, then a real table whose deep state reads port 0x80,

@@ -26,6 +26,7 @@ Device Manager creates a device for it:
 | Translation (in the kernel, one per requester) | From the first `deviceCreate` naming the requester until the machine stops | The page tables the IOMMU walks for it, its device-address allocator and, on the PC, its interrupt remapping entries |
 | Device (`deviceCreate`, one per offer) | Until its last handle closes | The memory allocated through it |
 | Allocation (`deviceAllocate`) | Until `deviceUnmap` or the end of its Device | Its pages, entered in the translation at device addresses no other allocation for the requester uses |
+| Another device's allocation (`deviceMap`) | The same | A reference to the other's pages, entered in this one's translation |
 | Message interrupt (`interruptCreateMessage`) | Until its last handle closes | Its vector and, on the PC, a remapping entry of the translation's |
 
 A device reaches the allocations of every Device made for its requester that still exists, and
@@ -36,8 +37,13 @@ So the domain is per device rather than per driver process. One Xhci process dri
 laptop's xHCI controllers, and each controller reaches only what was allocated through its own
 handle: neither needs the other's rings, and sharing a translation would let one controller's stray
 writes reach the other's.
-No driver gives one buffer to two devices, and a pageset records a single device
-([`Pageset::device_`](include/kernel/pageset.h)); mapping one for several would need a list there.
+
+A pageset records the one device it was allocated for ([`Pageset::device_`](include/kernel/pageset.h)).
+Another device can be given the same memory with `deviceMap`, as a Mac's display is what the GPU drew, and
+then keeps a record of it in its own Device. Either may let go first, and the pages are freed once neither
+has them and no handle does. It takes a handle that can read and write the pageset, so a driver can give its
+device nothing it could not copy there itself, and only memory from `deviceAllocate`, whose pages stay
+where they are.
 
 Nothing else is mapped. A translated requester has no identity map and no bypass, and ATS, PRI and
 PASID stay off: an AMD-Vi device table entry leaves IOTLB support clear, a VT-d context entry

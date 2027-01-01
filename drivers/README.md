@@ -646,6 +646,7 @@ that device:
 | Request | Call | Limited to |
 |---|---|---|
 | Memory the device reads and writes | `deviceAllocate`, `deviceUnmap` | Memory allocated for this device, reported by device address |
+| Memory another device was allocated | `deviceMap`, `deviceUnmap` | Memory the driver holds a handle to that reads and writes |
 | Dropping what the device's own MMU has cached | `deviceInvalidate` | A device that takes the processors' invalidations, a Mac's GPU |
 | Message interrupts | `interruptCreateMessage` | The device's own requester |
 | I/O ports | `deviceGrantPorts` | The device's port runs |

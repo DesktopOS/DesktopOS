@@ -510,8 +510,8 @@ enum class DeviceRights : uint64_t {
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
 
-  // Allocating memory the device can reach, and ending its use (deviceAllocate, deviceUnmap,
-  // deviceInvalidate).
+  // Giving the device memory it can reach, and ending its use (deviceAllocate, deviceMap,
+  // deviceUnmap, deviceInvalidate).
   kAllocate = 1ull << 3,
 
   // Allocating message interrupts the device signals (interruptCreateMessage).

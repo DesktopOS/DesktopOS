@@ -6,6 +6,7 @@
  *   Test service
  *   Desktop Core Program
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -22,6 +23,7 @@
 #include <base/thread.h>
 #include <ctime>
 #include <exception>
+#include <iterator>
 #include <memory>
 #include <service_registry.rpc.h>
 #include <testservice.capnp.h>
@@ -116,6 +118,45 @@ public:
     co_return;
   }
 
+  // Has a second device, which like `device` no IOMMU translates, reach memory of `device`'s.
+  desktop::SystemCallError exerciseDeviceMap(desktop::DeviceHandle device) {
+    using desktop::SystemCallError;
+    constexpr size_t kPages = 2;
+    desktop::DeviceDescription description{};
+    description.requester = desktop::kNoRequester;
+    desktop::DeviceHandle second;
+    desktop::PagesetHandle lent, plain;
+    uint64_t addresses[kPages] = {}, mapped[kPages] = {};
+    auto error = desktop::base::deviceCreate(system_, &description, &second);
+    if (error != SystemCallError::kSuccess) {
+      return error;
+    }
+    error = desktop::base::deviceAllocate(device, kPages * 4096, 0, 0, &lent, addresses);
+    if (error == SystemCallError::kSuccess) {
+      auto right =
+          desktop::base::deviceMap(second, lent, 0, mapped) == SystemCallError::kSuccess &&
+          std::equal(std::begin(addresses), std::end(addresses), std::begin(mapped)) &&
+          desktop::base::deviceMap(second, lent, 0, mapped) == SystemCallError::kExists &&
+          desktop::base::deviceMap(device, lent, 0, mapped) == SystemCallError::kExists &&
+          desktop::base::deviceUnmap(device, lent) == SystemCallError::kSuccess &&
+          desktop::base::deviceUnmap(second, lent) == SystemCallError::kSuccess &&
+          desktop::base::deviceUnmap(second, lent) == SystemCallError::kNotFound &&
+          desktop::base::deviceMap(second, lent, 4096, mapped) == SystemCallError::kOutOfBounds &&
+          // Left to the second device's end.
+          desktop::base::deviceMap(second, lent, 0, mapped) == SystemCallError::kSuccess;
+      desktop::base::handleClose(lent);
+      error = desktop::base::pagesetCreate(kPages * 4096, 0, &plain);
+      if (error == SystemCallError::kSuccess) {
+        right = right &&
+                desktop::base::deviceMap(second, plain, 0, mapped) == SystemCallError::kInvalid;
+        desktop::base::handleClose(plain);
+        error = right ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+      }
+    }
+    desktop::base::handleClose(second);
+    return error;
+  }
+
   // A device decoding the test's ports, as the Device Manager would describe one. Nothing here
   // reaches hardware: the memory is only allocated, and the ports only opened.
   void exerciseDevice(::TestService::AuthorityResults::Builder results) {
@@ -126,6 +167,7 @@ public:
     results.setDevicePorts(unrun);
     results.setDevicePortsOutside(unrun);
     results.setDeviceInvalidate(unrun);
+    results.setDeviceMap(unrun);
 
     desktop::DeviceDescription description{};
     description.requester = desktop::kNoRequester;
@@ -155,6 +197,7 @@ public:
     }
     results.setDeviceMemory(static_cast<int64_t>(memory));
 
+    results.setDeviceMap(static_cast<int64_t>(exerciseDeviceMap(device)));
     results.setDeviceInvalidate(
         static_cast<int64_t>(desktop::base::deviceInvalidate(device, 0, 0, 0)));
 
