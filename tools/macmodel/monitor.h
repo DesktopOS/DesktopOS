@@ -48,6 +48,9 @@ void print(const char *text);
 [[noreturn]] void reset();
 [[noreturn]] void turnOff();
 
+// How long the board has been on.
+uint64_t nanoseconds();
+
 void copy(void *to, const void *from, uint64_t size);
 void clear(void *from, uint64_t size);
 
@@ -57,4 +60,7 @@ void checkMailWidth(uint64_t address, uint64_t mailbox, bool wide);
 
 // Sets the level of one of the Mac's wired lines that the board has no counterpart for.
 void setLine(uint32_t line, bool raised);
+
+// Raises one once, as a message interrupt does.
+void raiseEdge(uint32_t line);
 } // namespace desktop::macmodel

@@ -2304,11 +2304,11 @@ def main() -> int:
         "--iommu",
         nargs="?",
         const="default",
-        choices=("amd", "intel"),
+        choices=("amd", "intel", "dart"),
         help="give the machine an IOMMU, which the kernel drives: on the virt board an SMMUv3 in front of PCIe,"
         " with the virtio devices but entropy moved to PCI behind it; on the PC an AMD-Vi unit (amd, the default)"
-        " or a VT-d one (intel) in front of every PCI device. A test run also gets QEMU's iommu-testdev. See"
-        " kernel/iommu.md",
+        " or a VT-d one (intel) in front of every PCI device; with --mac, dart is the Mac's own, with its PCIe host in"
+        " place of the board's and the devices there. A test run also gets QEMU's iommu-testdev. See kernel/iommu.md",
     )
     parser.add_argument(
         "--usb",
@@ -2476,6 +2476,9 @@ def main() -> int:
 
     if arguments.iommu in ("amd", "intel") and arguments.architecture != "x86_64":
         raise SystemExit("--iommu amd and --iommu intel are the PC's units; the virt board has one kind.")
+
+    if arguments.iommu == "dart" and not arguments.mac:
+        raise SystemExit("--iommu dart is a Mac's unit, and needs --mac.")
 
     if arguments.iommu and arguments.graphics == "vulkan":
         raise SystemExit("--iommu needs the ordinary virtio GPU, which --graphics vulkan replaces.")
@@ -2700,8 +2703,10 @@ def main() -> int:
 
     # Last, so the devices added above for this run are moved behind the IOMMU with the rest. A test run also gets
     # QEMU's iommu-testdev, which drivers/iommutest makes write where translation should let it and where it should
-    # not.
-    if arguments.iommu:
+    # not. The Mac model has one of its own behind its own IOMMU.
+    if arguments.iommu == "dart":
+        line = (line + " iommutest=required").strip()
+    elif arguments.iommu:
         command = add_iommu(command, arguments.architecture, arguments.iommu)
         if arguments.mode == "test":
             memory = command.index("-m")
@@ -2778,7 +2783,7 @@ def main() -> int:
             netboot.listen_for_loader("127.0.0.1")
         set_command_line(directory, command, line, medium)
         if arguments.mac:
-            command = macmodel.convert(command, directory, arguments.hardware)
+            command = macmodel.convert(command, directory, arguments.hardware, arguments.iommu == "dart")
         runtime = select_runtime(build_directory(arguments.architecture), arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:
@@ -3282,11 +3287,11 @@ def run_qemu(
 
     # The test build hot-plugs its USB device over QMP, and screenshots are taken through it, so either needs a socket
     # only this run can reach. The stick starts on the first xHCI controller and provoke puts the hub on the second, so
-    # the hotplug test reaches a device through each.
+    # the hotplug test reaches a device through each. A Mac with its own PCIe host has neither.
     if arguments.mode == "test" or arguments.screenshot:
         with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
             qmp_path = os.path.join(private, "qmp.sock")
-            if arguments.mode == "test":
+            if arguments.mode == "test" and any(word.startswith("qemu-xhci") for word in command):
                 command += [
                     "-blockdev",
                     "driver=file,node-name=usbfile,filename=" + os.path.join(directory, "UsbTest.img"),

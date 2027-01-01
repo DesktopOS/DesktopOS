@@ -1,7 +1,8 @@
 {
   "program": "PciBus",
   "services": ["driver.pci-bus"],
-  "devices": ["acpi:PNP0A08", "acpi:PNP0A03", "dt:pci-host-ecam-generic"],
+  "uses": ["devices:gpio"],
+  "devices": ["acpi:PNP0A08", "acpi:PNP0A03", "dt:pci-host-ecam-generic", "dt:apple,pcie"],
   "class": "bus",
   "bus": true,
   "dma": 0

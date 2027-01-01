@@ -1434,6 +1434,29 @@ controller is NVMe's as far as the registers, the commands and the completions g
 
 Nothing translates the addresses this SSD uses, so those two filters are what confines it.
 
+## A Mac's PCIe host
+
+PciBus handles `dt:apple,pcie`, the host of an Apple silicon Mac, as it does any other once it is on.
+Firmware leaves it off, so PciBus first does what the machine's own firmware does on a PC
+([appleports.cpp](pcibus/appleports.cpp)):
+
+- It tells the Device Manager that it has published everything (`DeviceManager.enumerated`) before it
+  starts. The system volume is mounted once every bus has said so, and the drivers of the pins the ports
+  need are on it. Nothing behind a Mac's ports is needed before then.
+- It has the Devicetree service turn on the host's power, and connects its pins. Nothing of the host may
+  be read before, its configuration space included.
+- It brings up each port the devicetree has a device behind: the device held in reset while it gets power
+  and a clock, then the link. A port whose device's power comes from a pin no driver will turn on is left
+  off, as the SD card reader's is. Only the devices behind ports with a link are looked for.
+- It numbers the buses behind the ports as the devicetree does, since `iommu-map` names devices that way,
+  and tells each port which stream of its [IOMMU](../kernel/iommu.md) each function is.
+- It gives each port the address of message interrupts, `kPortMessageAddress`
+  ([interrupt_lines.h](../common-include/desktop/interrupt_lines.h)). The kernel gives out the interrupts
+  behind it as it does on other machines.
+
+A function's driver asks PciBus for its node in the devicetree (`PciFunction.node`), which has what the
+card cannot say itself, such as its network address.
+
 ## A Mac's SMC
 
 [AppleSmc](applesmc/applesmc.cpp) handles `dt:apple,smc`, the system management controller of an Apple
@@ -1442,10 +1465,14 @@ silicon Mac: a [coprocessor](rtkit/README.md) that runs its power, battery and f
 does on a PC, with the battery, the charger, the lid, the power button and turning the machine off. It
 answers that there is no sleep.
 
-It writes two keys: `MBSE`, which says what the machine is about to do, and once as it starts `NTAP`,
-which has the SMC send a notice when something happens. A notice says what it is about, and the driver
-passes it on as an event; callers then read what they want to know. Charging and the fans are left to
-the SMC.
+It writes three keys: `MBSE`, which says what the machine is about to do; once as it starts `NTAP`,
+which has the SMC send a notice when something happens; and `gP0d`, the power switch of the Wi-Fi and
+Bluetooth card. A notice says what it is about, and the driver passes it on as an event; callers then
+read what they want to know. Charging and the fans are left to the SMC.
+
+- **The power switch** is pin 13 of a GPIO controller, as the devicetree describes it, so the driver
+  presents the `gpio` class. It turns that pin on when [PciBus](#a-macs-pcie-host) brings up the card's
+  port, and refuses every other pin and turning it off.
 
 - **The battery** is read on each call ([keys.cpp](applesmc/keys.cpp)), in mAh. Its remaining charge
   comes with its two bytes in either order, by the version of the SMC's firmware, and the order that

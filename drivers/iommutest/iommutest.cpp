@@ -6,9 +6,11 @@
  *   IOMMU test device
  *   Desktop IOMMU Test Driver
  **********************************************************/
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/device.h>
 #include <base/executor.h>
+#include <base/interrupt.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -18,9 +20,11 @@
 #include <chrono>
 #include <cstring>
 #include <device.rpc.h>
+#include <devicetree.rpc.h>
 #include <iommutest.rpc.h>
 #include <memory>
 #include <optional>
+#include <pci.rpc.h>
 #include <pci/pci.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -37,6 +41,9 @@
 // The device then reads the pattern back from a physical address, which a driver does not know, so
 // it is given zero and its own comparison ignored: whether a write landed is read from the memory,
 // and whether it was refused from the device's result.
+//
+// The Mac model's own device (tools/macmodel/pcie.cpp) has the same registers, and sends a message
+// interrupt after each transfer. It is described in the devicetree, as a Mac's wireless card is.
 //
 // The suite also ends the driver with the device holding work (abandon, then end), to check the
 // Device Manager keeps the ended driver's memory the device's until a later driver says it reset
@@ -68,8 +75,10 @@ constexpr uint32_t kPattern = 0x12345678u;
 // machine this runs on, so no allocation is ever there.
 constexpr uint64_t kStrayAddress = 0x7ffffff000;
 
-// How long a fault takes to be counted: the unit's interrupt, then a DPC.
+// How long a fault takes to be counted: the unit's interrupt, then a DPC. And a message interrupt.
 constexpr auto kFaultWait = std::chrono::seconds(1);
+
+constexpr const char *kCompatible = "pci1b36,5";
 
 class Tester final : public rpc::IommuTest::Service {
 public:
@@ -78,6 +87,13 @@ public:
   void attach(base::Device access, volatile uint8_t *registers) {
     access_ = std::move(access);
     registers_ = registers;
+  }
+
+  // A device's message interrupt, and whether the devicetree has the device, which one that has
+  // message interrupts is to be in.
+  void attachInterrupt(base::Interrupt interrupt, bool described) {
+    interrupt_ = std::move(interrupt);
+    described_ = described;
   }
 
   // Whether an ended driver left the device armed with a write pending, as abandon does.
@@ -213,6 +229,23 @@ private:
     return false;
   }
 
+  // Whether the device's message interrupt arrives after each of two transfers to `address`. The
+  // second shows that taking the first left the line able to be raised.
+  bool interrupts(uint64_t address) {
+    for (auto i = 0; i < 2; ++i) {
+      (void)interrupt_.acknowledge();
+      (void)transfer(address);
+      auto until = std::chrono::steady_clock::now() + kFaultWait;
+      while (!interrupt_.acknowledge()) {
+        if (std::chrono::steady_clock::now() > until) {
+          return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      }
+    }
+    return true;
+  }
+
   struct Mapped {
     base::Pageset pages;
     base::Vmar mapping;
@@ -236,6 +269,12 @@ private:
     mine.words[0] = 0;
     if ((transfer(own) == kRefused) || (mine.words[0] != kPattern)) {
       failures.emplace_back("a write to the device's own memory did not land");
+    }
+    if (interrupt_.valid() && !interrupts(own)) {
+      failures.emplace_back("the device's message interrupt did not arrive");
+    }
+    if (interrupt_.valid() && !described_) {
+      failures.emplace_back("the devicetree's node for the device was not found");
     }
 
     // A run of addresses: aligned as a block of its size, and its last page is its own.
@@ -298,6 +337,8 @@ private:
 
   base::Device access_;
   volatile uint8_t *registers_ = nullptr;
+  base::Interrupt interrupt_;
+  bool described_ = false;
   base::Pageset abandoned_;
 };
 
@@ -308,7 +349,7 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel unused = context.paramHandles.transport.take();
+    base::Channel bus = context.paramHandles.transport.take();
     base::Channel told = context.paramHandles.manager.take();
     base::Pageset configurationPages(context.paramHandles.registers.release());
     base::Pageset dma = context.paramHandles.dma.take();
@@ -382,6 +423,21 @@ public:
       Tester::reset(registers);
     }
 
+    if (pci_.vectorCount()) {
+      const char *reason = nullptr;
+      try {
+        uint64_t address = 0;
+        uint32_t data = 0;
+        auto interrupt = base::InterruptRef::createMessage(access, address, data);
+        if (!pci_.programOneVector(nullptr, address, data, reason)) {
+          base::logError("%s has no message interrupt: %s.", name.c_str(), reason);
+        }
+        tester_.attachInterrupt(std::move(interrupt), co_await described(std::move(bus)));
+      } catch (const std::exception &thrown) {
+        base::logError("%s has no message interrupt: %s.", name.c_str(), thrown.what());
+      }
+    }
+
     tester_.attach(std::move(access), registers);
     bound_ = true;
 
@@ -399,6 +455,35 @@ public:
   }
 
 private:
+  // Whether the devicetree has a node for the device, and it is the device's own.
+  base::Async<bool> described(base::Channel channel) {
+    if (!channel.valid()) {
+      co_return false;
+    }
+    base::rpc::Client bus(executor_, std::move(channel), rpc::PciFunction::kInterfaceId);
+    rpc::PciFunction::Client self(bus);
+    bus.start();
+    auto opened = co_await self.nodeRequest().send();
+    bus.stop();
+    if (!opened.ok()) {
+      co_return false;
+    }
+
+    base::rpc::Client transport(executor_, opened.handles.node.take(),
+                                rpc::DevicetreeNode::kInterfaceId);
+    rpc::DevicetreeNode::Client node(transport);
+    transport.start();
+    auto request = node.propertyRequest();
+    request.setName("compatible");
+    auto found = co_await request.send();
+    transport.stop();
+    if (!found.ok()) {
+      co_return false;
+    }
+    auto value = found.results().getValue();
+    co_return std::string(value.begin(), value.end()).c_str() == std::string(kCompatible);
+  }
+
   // Lifecycle calls the manager makes of every bound device; the test device keeps no state across
   // them.
   class Provider final : public rpc::DeviceProvider::Service {

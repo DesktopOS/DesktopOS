@@ -29,6 +29,10 @@ enum DomainName : unsigned {
   kSsd,
   kSsdLink0,
   kSsdLink1,
+  kPcieFabric,
+  kPcieDeviceReference,
+  kPcieDevices,
+  kPcieSystem,
   kDomainCount
 };
 

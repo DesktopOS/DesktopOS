@@ -5,7 +5,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # A pin of a GPIO controller, as a device's node names one (`spien-gpios`, say). The controller is
 # named by its path, the name its device is published and bound under, so a driver finds it among the
-# `gpio` class's devices.
+# `gpio` class's devices. One that is part of another device, as the SMC's is, goes by that one's.
 struct DevicetreePin {
   controller @0 :Text;
   pin @1 :UInt16;

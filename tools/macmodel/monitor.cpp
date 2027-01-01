@@ -9,6 +9,7 @@
 #include "monitor.h"
 
 #include "input.h"
+#include "pcie.h"
 #include "power.h"
 #include "powerchip.h"
 #include "smc.h"
@@ -118,6 +119,14 @@ uint64_t secureCall(uint64_t function, uint64_t first = 0, uint64_t second = 0,
   secureCall(0x84000008);
   for (;;) {
   }
+}
+
+uint64_t nanoseconds() {
+  constexpr uint64_t kSecond = 1000000000;
+  asm volatile("isb");
+  auto ticks = READ_REGISTER("cntpct_el0");
+  auto rate = READ_REGISTER("cntfrq_el0");
+  return ticks / rate * kSecond + ticks % rate * kSecond / rate;
 }
 
 void copy(void *to, const void *from, uint64_t size) {
@@ -293,8 +302,10 @@ Lock ControllerLock;
 uint32_t Masked[kLineCount / 32];
 uint32_t Software[kLineCount / 32];
 
-// Lines held by what input.cpp models.
+// Lines held by what the other files model, and those a message interrupt raised, each until it is
+// taken.
 uint32_t Levels[kLineCount / 32];
+uint32_t Edges[kLineCount / 32];
 uint32_t NextTarget;
 bool ControllerEnabled;
 
@@ -338,7 +349,7 @@ void routeBoardLine(uint32_t interrupt) {
 // has no counterpart for.
 uint32_t nextSoftwareLine() {
   for (uint32_t word = 0; word < kLineCount / 32; ++word) {
-    auto raised = Software[word] | Levels[word];
+    auto raised = Software[word] | Levels[word] | Edges[word];
     for (auto lines = raised & ~Masked[word]; lines; lines &= lines - 1) {
       auto line = word * 32 + static_cast<uint32_t>(__builtin_ctz(lines));
       if (boardLine(line) == kNoLine) {
@@ -433,6 +444,7 @@ uint32_t readEvent() {
   auto line = (interrupt == kSoftwareLine) ? nextSoftwareLine() : macLine(interrupt);
   if (line != kNoLine) {
     maskLine(line);
+    Edges[line / 32] &= ~bitOf(line);
   }
   WRITE_REGISTER("s3_0_c12_c12_1", interrupt);
   raiseSoftwareLines();
@@ -515,6 +527,12 @@ void setLine(uint32_t line, bool raised) {
   } else {
     Levels[line / 32] &= ~bitOf(line);
   }
+}
+
+void raiseEdge(uint32_t line) {
+  Region region(ControllerLock);
+  Edges[line / 32] |= bitOf(line);
+  raiseSoftwareLines();
 }
 
 namespace {
@@ -757,15 +775,17 @@ void handleRegister(uint64_t *registers, uint32_t syndrome) {
 }
 
 // The chip refuses an access to its own registers through a mapping of any type but Device-nGnRnE,
-// as memory that lets a write be acknowledged early is.
-void checkMemoryType(uint64_t address) {
+// as memory that lets a write be acknowledged early is, and one to a PCI device through any but
+// Device-nGnRE.
+void checkMemoryType(uint64_t address, bool behindPcie) {
   auto saved = READ_REGISTER("par_el1");
   asm volatile("at s1e1r, %0\n"
                "isb" ::"r"(READ_REGISTER("far_el2")));
   auto translated = READ_REGISTER("par_el1");
   WRITE_REGISTER("par_el1", saved);
-  if ((translated & 1) || (translated >> 56)) {
-    fail("a chip register mapped as another type of memory, at", address);
+  constexpr uint64_t kAcknowledgedEarly = 0x04;
+  if ((translated & 1) || ((translated >> 56) != (behindPcie ? kAcknowledgedEarly : 0))) {
+    fail("a device's register mapped as another type of memory, at", address);
   }
 }
 
@@ -785,17 +805,20 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     return (address >= base) && (address < base + size);
   };
 
-  // Only the IOMMU and the mailboxes have registers of 64 bits.
+  // Only the board's IOMMU and the mailboxes have registers of 64 bits, and only PCI's
+  // configuration space ones of fewer than 32.
   auto iommu = within(kBoardIommu, 0x1000);
   auto storage = isStorage(address);
   auto smc = isSmc(address);
-  auto wide = ((syndrome >> 22) & 3) == 3;
-  if (!(syndrome & kValid) ||
-      !((((syndrome >> 22) & 3) == 2) || (wide && (iommu || storage || smc)))) {
+  auto pcie = isPcie(address);
+  auto size = 1u << ((syndrome >> 22) & 3);
+  auto wide = size == 8;
+  if (!(syndrome & kValid) || !((size == 4) || (wide && (iommu || storage || smc)) ||
+                                (!wide && isPcieConfiguration(address)))) {
     fail("an access that is not one 32-bit register's, at", address);
   }
 
-  checkMemoryType(address);
+  checkMemoryType(address, isPcieWindow(address));
   uint64_t result = 0;
   if (iommu) {
     write ? writeIommu(address - kBoardIommu, whole, wide)
@@ -823,6 +846,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writeSmc(address, whole, wide) : void(result = readSmc(address, wide));
   } else if (storage) {
     write ? writeStorage(address, whole, wide) : void(result = readStorage(address, wide));
+  } else if (pcie) {
+    write ? writePcie(address, size, value) : void(result = readPcie(address, size));
   } else {
     fail("an access to nothing, at", address);
   }
@@ -868,6 +893,7 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
     buildTables();
     const auto &disk = parameters().disk;
     setDisk(disk, kMemoryBase, disk.address - kMemoryBase);
+    setPcieMemory(kMemoryBase, disk.address - kMemoryBase);
     initializeSmc(parameters().time);
   }
   loadTables();

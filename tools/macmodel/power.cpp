@@ -41,6 +41,10 @@ Domain Domains[kDomainCount] = {
     {0x28e5803b8, 1u << kLw0, false},
     {0x28e0802e8, (1u << kPcieStorage) | (1u << kSsd), false},
     {0x28e0802f0, (1u << kPcieStorage) | (1u << kSsd), false},
+    {0x28e080220, 0, true},
+    {0x28e080138, 0, false},
+    {0x28e080150, 1u << kPcieDeviceReference, false},
+    {0x28e080320, (1u << kPcieFabric) | (1u << kPcieDevices), false},
 };
 
 constexpr uint32_t kPowerOn = 0xf;

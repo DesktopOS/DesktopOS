@@ -6,7 +6,7 @@
  *   Apple SPI controller driver
  *   Desktop Drivers
  **********************************************************/
-#include "../firmware/firmware.h"
+#include "../firmware/pins.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -27,7 +27,6 @@
 #include <devicetree.rpc.h>
 #include <exception>
 #include <gpio.capnp.h>
-#include <gpio.rpc.h>
 #include <memory>
 #include <optional>
 #include <service_registry.capnp.h>
@@ -80,9 +79,6 @@ constexpr uint32_t kLongestPause = 10 * 1000;
 
 // How long a FIFO is given to move before a transfer is given up, in nanoseconds.
 constexpr uint64_t kPatience = 10 * 1000 * 1000;
-
-// How long to wait for the pins' controller, in microseconds.
-constexpr uint64_t kGpioPatience = 5000 * 1000;
 
 uint64_t now() {
   uint64_t nanoseconds = 0;
@@ -396,7 +392,7 @@ private:
                      static_cast<long>(powered.status()));
       co_return;
     }
-    if (!(co_await selectPins(bus))) {
+    if (!(co_await drivers::selectPins(executor_, bus.controller.name(), bus.node))) {
       co_return;
     }
     bus.controller.start(clock.results().getHertz(), timing);
@@ -445,37 +441,6 @@ private:
     timing.betweenSelects = co_await number(node, "spi-cs-inactive-delay-ns");
     transport.stop();
     co_return timing;
-  }
-
-  // Connects the controller to its pins, through the driver of the controller they are on.
-  base::Async<bool> selectPins(Bus &bus) {
-    auto wanted = co_await bus.node.pinsRequest().send();
-    if (!wanted.ok()) {
-      co_return false;
-    }
-    for (auto pin : wanted.results().getPins()) {
-      auto channel = co_await drivers::openByFirmwareName(
-          executor_, "gpio", pin.getController().cStr(), kGpioPatience);
-      if (!channel.valid()) {
-        base::logError("%s's pins are on %s, which has no driver.", bus.controller.name().c_str(),
-                       pin.getController().cStr());
-        co_return false;
-      }
-      base::rpc::Client transport(executor_, std::move(channel), rpc::Gpio::kInterfaceId);
-      rpc::Gpio::Client gpio(transport);
-      transport.start();
-      auto request = gpio.selectRequest();
-      request.setPin(pin.getPin());
-      request.setFunction(pin.getFunction());
-      auto selected = co_await request.send();
-      transport.stop();
-      if (!selected.ok()) {
-        base::logError("%s could not have pin %u: %ld.", bus.controller.name().c_str(),
-                       pin.getPin(), static_cast<long>(selected.status()));
-        co_return false;
-      }
-    }
-    co_return true;
   }
 
   base::Executor &executor_;

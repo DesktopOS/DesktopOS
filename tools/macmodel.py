@@ -67,11 +67,12 @@ WIRED_LINES = 1024
 AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
-# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC and the power chip are in
-# power.cpp, storage.cpp, smc.cpp and powerchip.cpp beside it.
+# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip and PCIe are
+# in power.cpp, storage.cpp, smc.cpp, powerchip.cpp and pcie.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
+SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
 KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
 LEVEL_LOW = 8
 
@@ -89,6 +90,10 @@ POWER_MANAGERS = [
             (0x148, "apcie_st", ["pcie1_ref"], False),
             (0x2E8, "apcie_st_sys", ["apcie_st", "ans2"], False),
             (0x2F0, "apcie_st1_sys", ["apcie_st", "ans2"], False),
+            (0x220, "afnc1_lw2", [], True),
+            (0x138, "pcie0_ref", [], False),
+            (0x150, "apcie_gp", ["pcie0_ref"], False),
+            (0x320, "apcie_gp_sys", ["afnc1_lw2", "apcie_gp"], False),
         ],
     ),
     (
@@ -252,6 +257,7 @@ def keyboard(present: bool) -> list[Node]:
             "gpio",
             PINS,
             Node("spi3-pins", pinmux=cells(*(1 << 16 | pin for pin in range(52, 56))), phandle=SPI_PINS),
+            Node("pcie-pins", pinmux=cells(*(1 << 16 | pin for pin in range(4))), phandle=PCIE_PINS),
         ),
         Node(
             "spi@39b10c000",
@@ -357,10 +363,94 @@ def controller() -> list[Node]:
                 ),
                 compatible="apple,smc-hwmon",
             ),
+            Node("gpio", compatible="apple,smc-gpio", gpio_controller=True, phandle=SMC_PINS, more={"#gpio-cells": 2}),
             compatible=["apple,t6000-smc", "apple,smc"],
             reg=wide(0x290400000, 0x4000, 0x291E00000, 0x100000),
             reg_names=["smc", "sram"],
             mboxes=SMC_MAILBOX,
+        ),
+    ]
+
+
+# The SMC's pin that turns on the power of each port's device, the wireless card's and the card reader's.
+PCIE_POWER_PINS = (0x0D, 0x1A)
+
+
+def pcie() -> list[Node]:
+    """The Mac's PCIe host, with two of its ports, and the IOMMU of each. The modeled device is where the wireless card
+    is."""
+    nodes = {"#address-cells": 3, "#size-cells": 2}
+    device = Node("dma@0,0", compatible="pci1b36,5", reg=cells(0x10000, 0, 0, 0, 0))
+    return [
+        *(
+            Node(
+                f"iommu@{address:x}",
+                compatible="apple,t6000-dart",
+                reg=wide(address, 0x4000),
+                interrupts=interrupt(line),
+                power_domains=DOMAINS["apcie_gp_sys"],
+                phandle=PCIE_UNITS + index,
+                more={"#iommu-cells": 1},
+            )
+            for index, (address, line) in enumerate([(0x581008000, 0x4F7), (0x582008000, 0x4FA)])
+        ),
+        Node(
+            "pcie@590000000",
+            *(
+                Node(
+                    f"pci@{port},0",
+                    *([] if port else [device]),
+                    reg=cells(port << 11, 0, 0, 0, 0),
+                    reset_gpios=cells(PINS, 4 + port, 1),
+                    pwren_gpios=cells(SMC_PINS, pin, 0),
+                    bus_range=cells(port + 1, port + 1),
+                    ranges=True,
+                    more={"device_type": "pci"} | nodes,
+                )
+                for port, pin in enumerate(PCIE_POWER_PINS)
+            ),
+            compatible=["apple,t6000-pcie", "apple,pcie"],
+            reg=wide(0x590000000, 0x1000000, 0x580000000, 0x100000, 0x581000000, 0x4000, 0x582000000, 0x4000),
+            reg_names=["config", "rc", "port0", "port1"],
+            interrupts=interrupt(0x4F6) + interrupt(0x4F9),
+            msi_controller=True,
+            msi_ranges=cells(AIC, AIC_IRQ, 0, 0x62D, 1, 32),
+            iommu_map=cells(0x100, PCIE_UNITS, 1, 1, 0x200, PCIE_UNITS + 1, 1, 1),
+            iommu_map_mask=0xFF00,
+            bus_range=cells(0, 4),
+            ranges=cells(0x43000000)
+            + wide(0x5A0000000, 0x5A0000000, 0x20000000)
+            + cells(0x02000000)
+            + wide(0xC0000000, 0x5C0000000, 0x40000000),
+            power_domains=DOMAINS["apcie_gp_sys"],
+            pinctrl_0=PCIE_PINS,
+            pinctrl_names="default",
+            dma_coherent=True,
+            more={"device_type": "pci"} | nodes,
+        ),
+    ]
+
+
+def board_pcie(iommu: bool) -> list[Node]:
+    """The board's own PCIe host, and the frame its message interrupts go to."""
+    return [
+        Node(
+            "messages@8020000",
+            compatible="arm,gic-v2m-frame",
+            msi_controller=True,
+            reg=wide(0x8020000, 0x1000),
+            phandle=MESSAGES,
+        ),
+        Node(
+            "pcie@3f000000",
+            compatible="pci-host-ecam-generic",
+            reg=wide(0x3F000000, 0x1000000),
+            bus_range=cells(0, 15),
+            ranges=cells(0x02000000) + wide(0x10000000, 0x10000000, 0x2EFF0000),
+            msi_map=cells(0, MESSAGES, 0, 0x10000),
+            dma_coherent=True,
+            more={"device_type": "pci", "#address-cells": 3, "#size-cells": 2}
+            | ({"iommu-map": cells(0, IOMMU, 0, 0x10000)} if iommu else {}),
         ),
     ]
 
@@ -467,11 +557,18 @@ def disk(system: str, output: str) -> tuple[int, int, int]:
 
 
 def devicetree(
-    memory: int, tree_at: int, ramdisk: tuple[int, int], arguments: str, iommu: bool, screen: int, ssd: bool
+    memory: int,
+    tree_at: int,
+    ramdisk: tuple[int, int],
+    arguments: str,
+    iommu: bool,
+    own_pcie: bool,
+    screen: int,
+    ssd: bool,
 ) -> bytes:
     """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
-    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, a screen, keyboard and touchpad if the screen's
-    pixels are anywhere, and its SSD if `ssd`."""
+    devices among the Mac's, its IOMMU in front of PCIe if `iommu`, or the Mac's PCIe host in place of its own if
+    `own_pcie`, a screen, keyboard and touchpad if the screen's pixels are anywhere, and its SSD if `ssd`."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -546,27 +643,11 @@ def devicetree(
         *keyboard(bool(screen)),
         *controller(),
         *(storage() if ssd else []),
+        *(pcie() if own_pcie else []),
         # The rest is the board's.
-        Node(
-            "messages@8020000",
-            compatible="arm,gic-v2m-frame",
-            msi_controller=True,
-            reg=wide(0x8020000, 0x1000),
-            phandle=MESSAGES,
-        ),
         *transports,
         *(units if iommu else []),
-        Node(
-            "pcie@3f000000",
-            compatible="pci-host-ecam-generic",
-            reg=wide(0x3F000000, 0x1000000),
-            bus_range=cells(0, 15),
-            ranges=cells(0x02000000) + wide(0x10000000, 0x10000000, 0x2EFF0000),
-            msi_map=cells(0, MESSAGES, 0, 0x10000),
-            dma_coherent=True,
-            more={"device_type": "pci", "#address-cells": 3, "#size-cells": 2}
-            | ({"iommu-map": cells(0, IOMMU, 0, 0x10000)} if iommu else {}),
-        ),
+        *([] if own_pcie else board_pcie(iommu)),
         compatible="simple-bus",
         ranges=True,
         nonposted_mmio=True,
@@ -633,6 +714,13 @@ def take_nvme(command: list[str]) -> str | None:
     return dict(part.split("=", 1) for part in drive.split(","))["file"]
 
 
+def remove_usb(command: list[str]) -> None:
+    """Removes the USB controllers, which are on the board's PCIe host, and what is plugged into them."""
+    for at in reversed(range(len(command) - 1)):
+        if command[at] == "-device" and command[at + 1].startswith(("qemu-xhci", "usb-")):
+            del command[at : at + 2]
+
+
 def megabytes(size: str) -> int:
     """QEMU's -m, whose plain number is in megabytes."""
     unit = {"M": 1, "G": 1024}.get(size[-1].upper())
@@ -656,7 +744,7 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip")
+        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
@@ -665,10 +753,11 @@ def build(output: str) -> None:
         run("llvm-objcopy", "-O", "binary", "monitor.elf", os.path.abspath(output))
 
 
-def convert(command: list[str], directory: str, panel: bool) -> list[str]:
+def convert(command: list[str], directory: str, panel: bool, own_pcie: bool = False) -> list[str]:
     """The virt board's command, complete with its -append, made to boot the same media on the model. With `panel` it
     has the Mac's own screen in place of the board's virtio GPU, its keyboard and touchpad in place of the USB keyboard,
-    and its SSD in place of an NVMe disk, if the board has one."""
+    and its SSD in place of an NVMe disk, if the board has one. With `own_pcie` it has the Mac's PCIe host and IOMMUs
+    in place of the board's host and the USB controllers there."""
     build(os.path.join(directory, MONITOR))
 
     command = list(command)
@@ -688,6 +777,8 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     disk_size, first_writable, writable = (0, 0, 0)
     if ssd:
         disk_size, first_writable, writable = disk(os.path.join(directory, ssd), os.path.join(directory, DISK))
+    if own_pcie:
+        remove_usb(command)
     iommu = ",iommu=smmuv3" if ",iommu=smmuv3" in command[command.index("-M") + 1] else ""
 
     with open(os.path.join(directory, kernel), "rb") as image:
@@ -702,7 +793,7 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
 
     with open(os.path.join(directory, DEVICETREE), "wb") as output:
         ramdisk_range = (ramdisk_at, ramdisk_size)
-        output.write(devicetree(usable, tree_at, ramdisk_range, arguments, bool(iommu), screen, bool(ssd)))
+        output.write(devicetree(usable, tree_at, ramdisk_range, arguments, bool(iommu), own_pcie, screen, bool(ssd)))
 
     # The SSD's contents are after the memory the Mac has.
     disk_at = MEMORY_BASE + memory

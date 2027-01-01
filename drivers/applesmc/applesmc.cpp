@@ -15,6 +15,8 @@
 #include <base/rpc/server.h>
 #include <base/waiters.h>
 #include <exception>
+#include <gpio.capnp.h>
+#include <gpio.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 
@@ -137,6 +139,37 @@ private:
   Events &events_;
 };
 
+// The pins the devicetree describes the SMC as having, by which it switches the power of other
+// devices. One may be turned on here, the wireless card's; any other is left as it is.
+class Pins : public rpc::Gpio::Service {
+public:
+  explicit Pins(Controller &controller) : controller_(controller) {}
+
+  base::rpc::Handled claim(ClaimContext context) override { co_return refuse(context); }
+  base::rpc::Handled acknowledge(AcknowledgeContext context) override { co_return refuse(context); }
+  base::rpc::Handled read(ReadContext context) override { co_return refuse(context); }
+  base::rpc::Handled select(SelectContext context) override { co_return refuse(context); }
+
+  base::rpc::Handled drive(DriveContext context) override {
+    constexpr uint16_t kWireless = 0x0d;
+    if ((context.params().getPin() != kWireless) || !context.params().getHigh()) {
+      context.fail(SystemCallError::kAccessDenied);
+    } else if (co_await controller_.turnOnWireless()) {
+      base::logInfo("Turned on the wireless card.");
+      context.reply();
+    } else {
+      context.fail(SystemCallError::kNotReady);
+    }
+  }
+
+private:
+  template <typename Context> static void refuse(Context &context) {
+    context.fail(SystemCallError::kAccessDenied);
+  }
+
+  Controller &controller_;
+};
+
 // What the devicetree says there is to measure, as it stands.
 base::Async<sensors::Report> measure(Controller &controller) {
   sensors::Report report{.device = "System board", .readings = {}};
@@ -173,13 +206,20 @@ class Callers : public rpc::DeviceProvider::Service {
 public:
   Callers(base::Executor &executor, Controller &controller)
       : executor_(executor), controller_(controller), events_(executor),
-        sensors_(executor, [this] { return measure(controller_); }) {
+        sensors_(executor, [this] { return measure(controller_); }), pins_(controller) {
     controller_.onNotice([this](Notice notice) { events_.add(notice); });
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (context.params().getClass() == "sensors") {
       sensors_.serve(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
+    if (context.params().getClass() == "gpio") {
+      pinCallers_.push_back(std::make_unique<rpc::Gpio::Server>(
+          executor_, context.paramHandles.client.take(), pins_));
+      pinCallers_.back()->start();
       context.reply();
       co_return;
     }
@@ -203,7 +243,9 @@ private:
   Controller &controller_;
   Events events_;
   sensors::Provider sensors_;
+  Pins pins_;
   std::vector<std::unique_ptr<Caller>> callers_;
+  std::vector<std::unique_ptr<rpc::Gpio::Server>> pinCallers_;
 };
 
 class AppleSmc : public rpc::DriverProvider::Service {
@@ -248,8 +290,11 @@ public:
                                                                    bound.callers);
     bound.provider->start();
     base::logInfo("Took %s: Apple SMC.", bound.controller.name().c_str());
-    if (!bound.controller.sensors().empty()) {
-      context.results().initPresents(1).set(0, "sensors");
+    auto measures = !bound.controller.sensors().empty();
+    auto presents = context.results().initPresents(measures ? 2 : 1);
+    presents.set(0, "gpio");
+    if (measures) {
+      presents.set(1, "sensors");
     }
     context.handles.provider = std::move(pair.second);
     context.reply();

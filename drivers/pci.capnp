@@ -20,4 +20,9 @@ interface PciFunction {
   # Ends a sleep, and replies once the function is back in D0 and the sleep has replied. Nothing
   # happens for a function that is not asleep.
   wake @1 () -> ();
+
+  # A channel to the function's node in the devicetree (services/devicetree/devicetree.capnp), which
+  # holds what the function cannot say itself, such as a network card's address. kNotFound where the
+  # devicetree has none for it.
+  node @2 () -> (node :UInt32 $Rpc.handle(channel) $Rpc.speaks("DevicetreeNode"));
 }

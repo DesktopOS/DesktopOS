@@ -183,7 +183,7 @@ Description Tree::describe(const DevicetreeNode &node) const {
   }
 
   // A PCI host bridge's ranges are both its resource apertures and its address translation.
-  if (node.compatible("pci-host-ecam-generic")) {
+  if (node.compatible("pci-host-ecam-generic") || node.compatible("apple,pcie")) {
     forEachPciWindow(node, [&](uint64_t start, uint64_t length, uint64_t bus) {
       device.registers.push_back({start, length, bus});
     });
@@ -349,7 +349,14 @@ std::optional<Pin> Tree::pin(const std::string &path, const char *property, uint
                          return;
                        }
                        withPhandle(fdt_, phandle, [&](const DevicetreeNode &controller) {
-                         found = Pin{pathOf(controller), static_cast<uint16_t>(list.cell(at)),
+                         // One that is part of another device has no registers of its own.
+                         uint64_t address = 0;
+                         uint64_t size = 0;
+                         auto device = &controller;
+                         while (device->parent() && !device->registers(0, address, size)) {
+                           device = device->parent();
+                         }
+                         found = Pin{pathOf(*device), static_cast<uint16_t>(list.cell(at)),
                                      list.cell(at + 1)};
                        });
                      });

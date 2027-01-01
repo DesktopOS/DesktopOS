@@ -28,8 +28,8 @@
 #include <vector>
 
 // The system management controller (SMC), a coprocessor that runs a Mac's power, battery and fans.
-// Its values are keys, which are read here, and two are written: what the machine is about to do,
-// and whether the SMC says so when something happens.
+// Its values are keys, which are read here, and three are written: what the machine is about to do,
+// whether the SMC says so when something happens, and the power of the wireless card.
 // Its node also names the values the machine's power chip keeps about starts and stops. See
 // drivers/README.md#a-macs-smc.
 namespace desktop::apple_smc {
@@ -60,6 +60,9 @@ public:
 
   // Has the next start taken as one that was asked for, rather than as one after a failure.
   base::Async<bool> expectRestart();
+
+  // Turns on the power of the Wi-Fi and Bluetooth card, which is off until something does.
+  base::Async<bool> turnOnWireless();
 
   // A key's value, or nothing if the SMC does not have it or did not answer.
   base::Async<std::optional<Value>> read(uint32_t key);
@@ -117,7 +120,7 @@ private:
   std::function<void(Notice)> told_;
 
   // The coprocessor's memory, and where in it a key's value goes.
-  rtkit::Registers memory_;
+  drivers::Registers memory_;
   uint64_t memoryAddress_ = 0;
   volatile uint32_t *values_ = nullptr;
 

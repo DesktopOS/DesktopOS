@@ -16,8 +16,6 @@
 
 namespace desktop::rtkit {
 namespace {
-constexpr size_t kPageSize = 0x1000;
-
 // The mailbox's registers: whether each direction can take or has a message, and the messages. The
 // second half of one sends it, or lets the next be read.
 constexpr size_t kSendState = 0x110;
@@ -40,31 +38,10 @@ uint64_t now() {
   return nanoseconds / 1000;
 }
 
-template <typename Value> volatile Value &at(const Registers &registers, size_t offset) {
+template <typename Value> volatile Value &at(const drivers::Registers &registers, size_t offset) {
   return *reinterpret_cast<volatile Value *>(registers.base() + offset);
 }
 } // namespace
-
-Registers::Registers(base::Pageset pages, uint64_t offset, uint64_t size)
-    : pages_(std::move(pages)), size_(static_cast<size_t>(size)) {
-  auto extent = (static_cast<size_t>(offset + size) + kPageSize - 1) & ~(kPageSize - 1);
-  mapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
-  base_ = reinterpret_cast<volatile uint8_t *>(
-              mapping_.map(pages_, extent, MemoryPermissions::kReadWrite,
-                           MemoryCache::kStrongUncacheable, 0, mapping_.start())) +
-          offset;
-}
-
-base::Async<Registers> window(rpc::DeviceManager::Client &manager, uint32_t index) {
-  auto request = manager.regionRequest();
-  request.setIndex(index);
-  auto answer = co_await request.send();
-  if (!answer.ok()) {
-    co_return Registers();
-  }
-  co_return Registers(base::Pageset(answer.handles.pages.release()), answer.results().getOffset(),
-                      answer.results().getSize());
-}
 
 base::Async<std::optional<Companion>> companion(rpc::DevicetreeNode::Client &node,
                                                 rpc::DeviceManager::Client &manager,
@@ -77,7 +54,7 @@ base::Async<std::optional<Companion>> companion(rpc::DevicetreeNode::Client &nod
   }
 
   Companion parts;
-  parts.registers = co_await window(manager, found.results().getRegion());
+  parts.registers = co_await drivers::window(manager, found.results().getRegion());
   if (!parts.registers.base()) {
     co_return std::nullopt;
   }

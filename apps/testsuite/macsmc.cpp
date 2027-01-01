@@ -5,10 +5,55 @@
  **********************************************************/
 #include <base/log.h>
 #include <base/power.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
 #include <base/stats.h>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
+#include <device.rpc.h>
+#include <gpio.rpc.h>
+#include <string>
+#include <utility>
+
+namespace desktop {
+namespace {
+constexpr const char *kDriver = "driver.applesmc";
+
+// The pins the SMC switches power with, which its driver presents, or an invalid channel.
+base::Channel openPins() {
+  auto opened = base::openService("devices");
+  if (!opened.ok()) {
+    return {};
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client devices(transport);
+  auto request = devices.describeRequest();
+  request.setClass("gpio");
+  auto described = request.send().wait();
+  if (!described.ok()) {
+    return {};
+  }
+  for (auto device : described.results().getDevices()) {
+    if (device.getDriver() == kDriver) {
+      auto open = devices.openRequest();
+      open.setName(device.getName());
+      auto pins = open.send().wait();
+      return pins.ok() ? pins.handles.device.take() : base::Channel();
+    }
+  }
+  return {};
+}
+
+// What came of driving one of them.
+SystemCallError drive(rpc::Gpio::Client &pins, uint16_t pin, bool high) {
+  auto request = pins.driveRequest();
+  request.setPin(pin);
+  request.setHigh(high);
+  return request.send().wait().status();
+}
+} // namespace
+} // namespace desktop
 
 // What a Mac's SMC says of the machine, by way of the services that pass it on: its battery, what
 // it measures and the time. Of the stand-in for one and of a real one, so only that they make sense
@@ -30,7 +75,7 @@ int useMacSmc() {
   }
   const stats::SensorDevice *board = nullptr;
   for (const auto &device : devices) {
-    if (device.driver == "driver.applesmc") {
+    if (device.driver == kDriver) {
       board = &device;
     }
   }
@@ -79,6 +124,20 @@ int useMacSmc() {
     check(!battery.charging || !battery.discharging, "it is charging and in use at once");
     printf("  Battery at %u%%: %u of %u mAh, %u mV.\n", battery.percent, battery.remaining,
            battery.lastFull, battery.voltage);
+  }
+
+  // The wireless card's power may be turned on, and nothing else of what the SMC switches.
+  if (auto channel = openPins(); check(channel.valid(), "it has no pins")) {
+    constexpr uint16_t kWireless = 0x0d;
+    constexpr uint16_t kCardReader = 0x1a;
+    base::rpc::Client transport(std::move(channel), rpc::Gpio::kInterfaceId);
+    rpc::Gpio::Client pins(transport);
+    check(drive(pins, kWireless, true) == SystemCallError::kSuccess,
+          "the wireless card could not be turned on");
+    check(drive(pins, kWireless, false) == SystemCallError::kAccessDenied,
+          "the wireless card could be turned off");
+    check(drive(pins, kCardReader, true) == SystemCallError::kAccessDenied,
+          "a pin that is not to be driven was");
   }
 
   constexpr time_t kSet = 1'577'836'800; // 2020-01-01

@@ -74,6 +74,7 @@
     "devices:bus",
     "devices:camera",
     "devices:display",
+    "devices:gpio",
     "devices:gpu",
     "devices:hid",
     "devices:entropy",

@@ -7,14 +7,13 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../registers/registers.h"
 #include "protocol.h"
 
 #include <base/async.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/interrupt.h>
-#include <base/pageset.h>
-#include <base/vmar.h>
 #include <base/waiters.h>
 #include <cstdint>
 #include <deque>
@@ -28,29 +27,10 @@
 // One of an Apple processor's coprocessors, through its mailbox: what a driver whose device is
 // behind one shares. See drivers/rtkit/README.md.
 namespace desktop::rtkit {
-// A window of a device's registers, mapped for as long as this lasts.
-class Registers {
-public:
-  Registers() = default;
-  Registers(base::Pageset pages, uint64_t offset, uint64_t size);
-
-  volatile uint8_t *base() const { return base_; }
-  size_t size() const { return size_; }
-
-private:
-  base::Pageset pages_;
-  base::Vmar mapping_;
-  volatile uint8_t *base_ = nullptr;
-  size_t size_ = 0;
-};
-
-// Window `index` of the device's, from the Device Manager. Empty if it has no such window.
-base::Async<Registers> window(rpc::DeviceManager::Client &manager, uint32_t index);
-
 // The registers of what the device's `property` names, and its interrupt if it has one. See
 // services/devicetree/devicetree.md#companions.
 struct Companion {
-  Registers registers;
+  drivers::Registers registers;
   base::Interrupt interrupt;
 };
 base::Async<std::optional<Companion>> companion(rpc::DevicetreeNode::Client &node,

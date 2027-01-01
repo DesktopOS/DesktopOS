@@ -50,7 +50,8 @@ enum : uint32_t {
   kPanics,
   kStayOff,
   kClockOffset,
-  kSetting
+  kSetting,
+  kPowerPins
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
@@ -157,6 +158,8 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("interrupts", {0, 0, 754, 4}).text("interrupt-names", "recv-not-empty").end();
   tree.begin("smc@290400000").text("compatible", "apple,smc");
   tree.cells("reg", {2, 0x90400000, 0, 0x4000}).cells("mboxes", {kPowerMailbox});
+  tree.begin("gpio").text("compatible", "apple,smc-gpio").flag("gpio-controller");
+  tree.cells("#gpio-cells", {2}).cells("phandle", {kPowerPins}).end();
   tree.begin("reboot").text("compatible", "apple,smc-reboot");
   tree.cells("nvmem-cells",
              {kStayOff, kStage, kFailedStarts, kPanics, kSetting, kClockOffset, kClock});
@@ -174,6 +177,14 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("reg", {0, 0x3f000000, 0, 0x1000000});
   tree.cells("#address-cells", {3}).cells("#size-cells", {2});
   tree.cells("ranges", {0x02000000, 0, 0x10000000, 0, 0x50000000, 0, 0x2eff0000}).end();
+
+  tree.begin("pcie@590000000").text("compatible", std::string("apple,t6000-pcie\0apple,pcie", 27));
+  tree.cells("reg", {5, 0x90000000, 0, 0x1000000, 5, 0x80000000, 0, 0x100000});
+  tree.cells("#address-cells", {3}).cells("#size-cells", {2});
+  tree.cells("ranges", {0x43000000, 5, 0xa0000000, 5, 0xa0000000, 0, 0x20000000, 0x02000000, 0,
+                        0xc0000000, 5, 0xc0000000, 0, 0x40000000});
+  tree.begin("pci@0,0").cells("reg", {0, 0, 0, 0, 0});
+  tree.cells("reset-gpios", {kPins, 4, 1}).cells("pwren-gpios", {kPowerPins, 0xd, 0}).end().end();
   tree.end().end();
   return tree.finish();
 }
@@ -194,6 +205,13 @@ void devices(const Tree &tree) {
       check("a PCI host's window and what is behind it calls it",
             (device.registers.size() == 2) && (device.registers[1].address == 0x50000000) &&
                 (device.registers[1].busAddress == 0x10000000));
+    }
+    if (device.path == "/soc/pcie@590000000") {
+      check("a Mac's has its own registers first",
+            (device.registers.size() == 4) && (device.registers[1].address == 0x580000000) &&
+                (device.registers[2].busAddress == 0x5a0000000) &&
+                (device.registers[3].address == 0x5c0000000) &&
+                (device.registers[3].busAddress == 0xc0000000));
     }
   }
   auto has = [&](const char *path) {
@@ -276,6 +294,10 @@ void wiring(const Tree &tree) {
   check("a pin", pin && (pin->controller == "/soc/pins@39b028000") && (pin->pin == 194) &&
                      (pin->flags == 1));
   check("one past the last", !tree.pin(keyboard, "spien-gpios", 1));
+  auto power = tree.pin("/soc/pcie@590000000/pci@0,0", "pwren-gpios", 0);
+  check("one of a controller that is part of a device",
+        power && (power->controller == "/soc/smc@290400000") && (power->pin == 0xd) &&
+            !power->flags);
   auto interrupt = tree.pinInterrupt(keyboard);
   check("an interrupt that is a pin", interrupt &&
                                           (interrupt->controller == "/soc/nub@2921f0000") &&

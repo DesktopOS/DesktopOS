@@ -27,8 +27,12 @@ each other. It is no evidence that the hardware is as written.
 - **The power chip's values** about starts and stops. As a Mac does, the model restarts unless the
   chip has been told that the machine stays off. A test run looks for the line the model prints when
   it turns off.
-- **A GICv2m frame** for message interrupts, whose lines are the AIC's, in place of the
-  Mac's own PCIe message controller.
+- **With `--iommu dart`, the Mac's PCIe host** in place of the board's and the USB controllers on it:
+  two of its ports, an IOMMU in front of each, and the message interrupts they raise. Behind the first
+  port, in the wireless card's place, is [a device that writes to memory](#the-pcie-device). The second
+  is the card reader's, whose power the SMC's driver does not turn on. The USB tests have nothing to
+  test, and a run names the ones it wants (`--tests iommu,iommuHeldMemory,useMacSmc`).
+- **Otherwise a GICv2m frame** for message interrupts, whose lines are the AIC's.
 - **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard and
   touchpad need.
 - **With `--hardware`, a panel** of 3456×2234 with 10 bits a channel, in the virtio GPU's
@@ -44,26 +48,33 @@ each other. It is no evidence that the hardware is as written.
   slots, the first of which the system runs from, and one for a volume. It is in memory, so nothing
   written to it outlasts the run. The suite's `useMacSsd` tries to write each of them, and installs
   the running build in the other slot.
-- **With `--iommu`, an SMMUv3 with 16 KB pages alone** in front of PCIe. It is not a Mac's
-  IOMMU, but what the kernel does differently for one is the same: its page is larger than
-  the processor's, and it cannot translate the addresses RAM has.
+- **With `--iommu`, an SMMUv3 with 16 KB pages alone** in front of the board's PCIe host and every
+  virtio device but one. It is not a Mac's IOMMU, but what the kernel does differently for one is the
+  same: its page is larger than the processor's, and it cannot translate the addresses RAM has.
 - **The board's own devices**, for everything else: virtio and PCIe.
 
 An access the Mac would refuse stops the run with `KERNEL PANIC: the Mac model stopped:`,
 which says what it was and where. That covers a register the model does not have, one of
 the chip's registers accessed in another size than its own or mapped as anything but
-Device-nGnRnE, and a system register it does not know. It covers a device used without its power
-domain, a domain turned off or turned on before one it needs, SPI data sent before the pins are
-connected, or faster or sooner than the keyboard takes it, and a damaged request to the keyboard. It
-covers an SMC key read in another size than its own, and any written but the machine's state and the
-one that turns notices on. It covers anything of the power chip's but
-[the values there are to use](../../services/devicetree/devicetree.md#the-power-chip), a change to
-the bits beside one, and the machine turned off before the chip was told that it stops in order.
+Device-nGnRnE, a PCI device's mapped as anything but Device-nGnRE, and a system register it
+does not know. It covers a device used without its power domain, a domain turned off or
+turned on before one it needs, SPI data sent before the pins are connected, or faster or
+sooner than the keyboard takes it, and a damaged request to the keyboard. It covers an SMC
+key read in another size than its own, and any written but the machine's state, the one
+that turns notices on and the one that turns the wireless card's power on. It covers
+anything of the power chip's but [the values there are to
+use](../../services/devicetree/devicetree.md#the-power-chip), a change to the bits beside
+one, and the machine turned off before the chip was told that it stops in order.
 
 For the SSD it covers a coprocessor stopped while awake or given memory its filter does not allow, a
 command whose entry in the controller's filter does not match it or whose identifier is still in use,
 a completion acknowledged before the filter was told, a shutdown with the queues in place, and any
 command but those a disk needs. It covers a write anywhere but in the partitions between Apple's.
+
+For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
+something sooner than PCI Express allows, configuration space read where no link is up, and an access
+the port does not pass on. It covers a transfer by a device that may make none or that its port has no
+stream for, one that reaches anything but memory, and a message to another address than the port's.
 
 ## The keyboard and touchpad
 
@@ -84,12 +95,20 @@ its new value, and one for `04` is the upper half of the message to send, each v
 its most significant byte first. The SMC says nothing until the driver has asked for notices. The suite's `useMacSmc` reads the
 battery, the sensors and the time, on the model and on a Mac alike.
 
+## The PCIe device
+
+It has the registers of QEMU's iommu-testdev, which
+[drivers/iommutest](../../drivers/iommutest/iommutest.cpp) drives for the suite's `IOMMU` tests
+([the IOMMU's documentation](../../kernel/iommu.md#testing)), and sends a message interrupt after each
+transfer. Its IOMMU goes on using a translation it has made until it is told to forget it, as a real one
+may, so memory given back without telling it stays within the device's reach and fails a test.
+
 ## What it leaves out
 
 - EL2, which the model has for itself, and so virtual machines.
 - What else an M1 Pro has and the board does not: its other power domains, pins and SPI
-  controllers, I2C, most of the SMC's keys, the rest of its power chip, display controller, GPU and
-  sound.
+  controllers, I2C, the wireless card, most of the SMC's keys, the rest of its power chip, display
+  controller, GPU and sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -107,6 +126,7 @@ battery, the sensors and the time, on the model and on a Mac alike.
 | [storage.cpp](storage.cpp) | The SSD |
 | [smc.cpp](smc.cpp) | The SMC |
 | [powerchip.cpp](powerchip.cpp) | The power chip and its bus |
+| [pcie.cpp](pcie.cpp) | The PCIe host, its IOMMUs and the device behind it |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 
 The GIC delivers to the kernel directly. What the Mac raises as a FIQ is in the GIC's group

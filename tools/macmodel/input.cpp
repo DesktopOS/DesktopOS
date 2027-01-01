@@ -18,14 +18,6 @@ namespace {
 // controller's.
 Lock InputLock;
 
-uint64_t nanoseconds() {
-  constexpr uint64_t kSecond = 1000000000;
-  asm volatile("isb");
-  auto ticks = READ_REGISTER("cntpct_el0");
-  auto rate = READ_REGISTER("cntfrq_el0");
-  return ticks / rate * kSecond + ticks % rate * kSecond / rate;
-}
-
 /**********************************************************
  *   The keyboard and touchpad
  *
@@ -241,6 +233,7 @@ constexpr uint64_t kPinStatus = 0x800;
 constexpr uint64_t kGroupStride = 0x40;
 
 uint32_t modeOf(uint32_t configuration) { return (configuration >> 1) & 7; }
+uint32_t chosenFunction(uint32_t configuration) { return (configuration >> 5) & 3; }
 constexpr uint32_t kModeOutput = 1;
 constexpr uint32_t kModeLevelHigh = 2;
 constexpr uint32_t kModeLevelLow = 3;
@@ -252,9 +245,12 @@ struct Pins {
   DomainName domain;
   uint32_t configuration[256];
   uint32_t pending[kGroups][kStatusWords];
+
+  // When each pin that is driven high was first, and zero for any other.
+  uint64_t highSince[256];
 };
-Pins Main = {0x39b028000, 255, 0x1ab, kGpio, {}, {}};
-Pins Nub = {0x2921f0000, 16, 0x26f, kNubGpio, {}, {}};
+Pins Main = {0x39b028000, 255, 0x1ab, kGpio, {}, {}, {}};
+Pins Nub = {0x2921f0000, 16, 0x26f, kNubGpio, {}, {}, {}};
 
 constexpr uint32_t kEnablePin = 194;
 constexpr uint32_t kInterruptPin = 6;
@@ -314,6 +310,11 @@ void writePins(Pins &pins, uint64_t offset, uint32_t value) {
   auto pin = static_cast<uint32_t>(offset / 4);
   if (pin < pins.count) {
     pins.configuration[pin] = value;
+    if (!levelOf(pins, pin)) {
+      pins.highSince[pin] = 0;
+    } else if (!pins.highSince[pin]) {
+      pins.highSince[pin] = nanoseconds();
+    }
     if ((&pins == &Main) && (pin == kEnablePin)) {
       enableDevice(levelOf(pins, pin));
       updatePins(Nub);
@@ -376,7 +377,7 @@ void sendByte(Spi &spi, uint8_t value) {
     fail("SPI data sent too soon after the keyboard was selected, in ns", now - spi.selectedAt);
   }
   for (auto pin = kFirstSpiPin; pin <= kLastSpiPin; ++pin) {
-    if (((Main.configuration[pin] >> 5) & 3) != 1) {
+    if (chosenFunction(Main.configuration[pin]) != 1) {
       fail("SPI data sent without the controller's pin", pin);
     }
   }
@@ -509,6 +510,16 @@ void deliver() {
   }
 }
 } // namespace
+
+uint64_t drivesHighSince(uint32_t pin) {
+  Region region(InputLock);
+  return Main.highSince[pin];
+}
+
+uint32_t functionOf(uint32_t pin) {
+  Region region(InputLock);
+  return chosenFunction(Main.configuration[pin]);
+}
 
 bool isInput(uint64_t address) {
   return within(address, Main.base) || within(address, Nub.base) || within(address, kSpi);

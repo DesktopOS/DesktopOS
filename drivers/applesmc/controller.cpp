@@ -43,12 +43,15 @@ constexpr std::chrono::seconds kTurningOff{10};
 constexpr size_t kLargest = 32;
 constexpr size_t kWords = kLargest / sizeof(uint32_t);
 
-// The two keys that are written. One says what the machine is about to do: that it will turn off,
-// or to do so now. The other has the SMC send notices.
+// The three keys that are written. One says what the machine is about to do: that it will turn off,
+// or to do so now. Another has the SMC send notices. The third is a pin of the SMC's own, and what
+// is written to it makes it an output that is on.
 constexpr uint32_t kMachineState = letters("MBSE");
 constexpr uint32_t kWillTurnOff = letters("offw");
 constexpr uint32_t kTurnOff = letters("off1");
 constexpr uint32_t kNotices = letters("NTAP");
+constexpr uint32_t kWirelessPower = letters("gP0d");
+constexpr uint32_t kPinOn = (1u << 24) | 1;
 
 // Its clock, which nothing sets.
 constexpr uint32_t kClock = letters("CLKM");
@@ -91,7 +94,7 @@ Controller::Controller(base::Executor &executor, std::string name, base::Channel
 
 base::Async<bool> Controller::start(rpc::DeviceManager::Client &manager, uint64_t memoryAddress,
                                     const char *&reason) {
-  memory_ = co_await rtkit::window(manager, 1);
+  memory_ = co_await drivers::window(manager, 1);
   memoryAddress_ = memoryAddress;
   auto mailbox = co_await rtkit::companion(node_, manager, "mboxes");
   if (!memory_.base() || !mailbox) {
@@ -395,7 +398,11 @@ base::Async<std::optional<uint64_t>> Controller::ask(uint8_t command, uint32_t k
   co_return answer_;
 }
 
-// Writes one of the two keys above.
+base::Async<bool> Controller::turnOnWireless() {
+  co_return co_await write(kWirelessPower, kPinOn, sizeof(kPinOn));
+}
+
+// Writes one of the three keys above.
 base::Async<bool> Controller::write(uint32_t key, uint32_t value, uint8_t size) {
   auto held = co_await lock_.lock();
   values_[0] = value;

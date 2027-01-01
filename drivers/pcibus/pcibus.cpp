@@ -6,7 +6,9 @@
  *   PCI bus driver
  *   Desktop Drivers
  **********************************************************/
+#include "appleports.h"
 #include "groups.h"
+#include "hostports.h"
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
 #include <algorithm>
@@ -176,6 +178,12 @@ struct Function {
   uint8_t interface;
 };
 
+// What the function presents to an IOMMU and in its messages.
+uint16_t requesterOf(const Function &function) {
+  return static_cast<uint16_t>((uint32_t{function.bus} << 8) | (uint32_t{function.device} << 3) |
+                               function.function);
+}
+
 // A function found on the bus, and where its configuration space is, with the bridges between it
 // and the root bus, outermost first, and its place among the functions grouping reads.
 struct Located {
@@ -307,6 +315,7 @@ public:
 
   desktop::base::rpc::Handled sleep(SleepContext context) override;
   desktop::base::rpc::Handled wake(WakeContext context) override;
+  desktop::base::rpc::Handled node(NodeContext context) override;
 
   uint64_t id = 0;
 
@@ -672,6 +681,15 @@ public:
     co_return true;
   }
 
+  // PciFunction.node: see drivers/pci.capnp.
+  desktop::base::Async<desktop::base::Channel> nodeOf(uint64_t deviceId) {
+    auto found = children_.find(deviceId);
+    if (ports_ && (found != children_.end())) {
+      co_return co_await ports_->nodeOf(requesterOf(found->second.located.function));
+    }
+    co_return desktop::base::Channel();
+  }
+
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
@@ -715,6 +733,14 @@ public:
     desktop::base::logInfo("Took %s: %llu bytes of configuration space at %llx.", name.c_str(),
                            static_cast<unsigned long long>(extent),
                            static_cast<unsigned long long>(description.getRegisterAddress()));
+
+#ifdef __aarch64__
+    auto identifiers = description.getIdentifiers();
+    if (transport.valid() && std::any_of(identifiers.begin(), identifiers.end(),
+                                         [](auto each) { return each == "dt:apple,pcie"; })) {
+      ports_ = desktop::pcibus::applePorts(executor_, name, std::move(transport));
+    }
+#endif
 
     if (transport.valid()) {
       bridgeTransport_ = std::make_unique<desktop::base::rpc::Client>(
@@ -760,7 +786,29 @@ public:
 private:
   // The root bus and every bus its bridges lead to.
   desktop::base::Task enumerate() {
+    // A host firmware has not started is off until now, and its own registers are among the
+    // windows. Its ports need the drivers of their pins, which are on the system volume, and that
+    // is not mounted until every bus has said it is done. So this one says so first: what is behind
+    // such a port is not what the system starts from.
+    if (ports_) {
+      co_await reportEnumerated();
+      auto usable = co_await ports_->start(*manager_);
+      windows_.erase(windows_.begin(),
+                     windows_.begin() + static_cast<ptrdiff_t>(
+                                            std::min(windows_.size(), ports_->ownWindows() - 1)));
+      if (!usable) {
+        co_return;
+      }
+    }
+
     auto located = discover();
+    for (const auto &each : located) {
+      if (ports_ && !ports_->identify(requesterOf(each.function))) {
+        desktop::base::logWarning("pci%s:%s.%u has no place in the devicetree's iommu-map.",
+                                  hex(each.function.bus, 2).c_str(),
+                                  hex(each.function.device, 2).c_str(), each.function.function);
+      }
+    }
     auto claimed = claimedFunctions(located);
 
     // Every register sized before any is assigned, so an assignment knows every range in use.
@@ -819,13 +867,18 @@ private:
     // The manager is waiting for this. It already walked past this bus when the devices above
     // arrived, so until this call it cannot know whether more are coming; on QEMU, every disk is
     // one of these functions.
+    if (!ports_) {
+      co_await reportEnumerated();
+    }
+  }
+
+  desktop::base::Async<bool> reportEnumerated() {
     auto finished = co_await manager_->enumeratedRequest().send();
     if (!finished.ok()) {
       desktop::base::logError("Reporting enumeration complete failed with %ld.",
                               static_cast<long>(finished.status()));
     }
-
-    co_return;
+    co_return finished.ok();
   }
 
   // Publishes the line a function without MSI or MSI-X raises its interrupt pin on, as the ACPI
@@ -843,9 +896,7 @@ private:
     }
 
     auto query = bridge_->functionRequest();
-    query.setRequester(static_cast<uint16_t>((uint32_t{found.function.bus} << 8) |
-                                             (uint32_t{found.function.device} << 3) |
-                                             found.function.function));
+    query.setRequester(requesterOf(found.function));
     query.setPin(pin);
     auto answer = co_await query.send();
     auto letter = static_cast<char>('A' + pin - 1);
@@ -911,7 +962,7 @@ private:
     std::vector<Located> located;
     bridges_.clear();
     topology_.clear();
-    auto numbering = !firmwareNumbered();
+    auto numbering = ports_ || !firmwareNumbered();
     unsigned next = firstBus_ + 1u;
     scan(firstBus_, {}, -1, numbering, next, located);
 
@@ -946,6 +997,12 @@ private:
     }
 
     for (unsigned device = 0; device < kDevicesPerBus; ++device) {
+      // The devicetree numbers the buses behind a host's own ports, and its iommu-map goes by that.
+      auto port = ports_ && (parent < 0);
+      if (port && !ports_->busBehind(device)) {
+        continue;
+      }
+
       auto header = configuration_.of(bus, device, 0);
       if (Configuration::read16(header, kVendorId) == kNoVendor) {
         continue;
@@ -984,6 +1041,10 @@ private:
           auto behind = path;
           behind.push_back(space);
           auto secondary = Configuration::read8(space, kSecondaryBus);
+          if (port) {
+            next = ports_->busBehind(device);
+            secondary = 0;
+          }
           if (!secondary && numbering && configuration_.covers(next)) {
             secondary = static_cast<uint8_t>(next++);
             Configuration::write8(space, kPrimaryBus, static_cast<uint8_t>(bus));
@@ -1284,11 +1345,11 @@ private:
   }
 
   // Gives every register firmware left unassigned an address its function can be reached at, the
-  // largest first so alignment wastes least. On the root bus that is any free range of a host
-  // window. Behind bridges it must also be inside each bridge's memory window: a free range of the
-  // innermost one if it is open, or, when every bridge on the way is closed, a range of a host
-  // window they are all opened onto. A function behind a mix of the two is left unassigned and
-  // published without the register.
+  // largest of all first so alignment wastes least. On the root bus that is any free range of a
+  // host window. Behind bridges it must also be inside each bridge's memory window: a free range of
+  // the innermost one if it is open, or, when every bridge on the way is closed, a range of a host
+  // window they are all opened onto, with room for every register behind the innermost. A function
+  // behind a mix of the two is left unassigned and published without the register.
   void assign(const std::vector<Located> &located, std::vector<Resources> &resources) {
     std::vector<BusRange> used;
     for (const auto &each : resources) {
@@ -1305,71 +1366,81 @@ private:
       }
     }
 
+    std::vector<std::pair<size_t, Resources::Unassigned>> pending;
     for (size_t i = 0; i < located.size(); ++i) {
-      auto &pending = resources[i].unassigned;
-      std::sort(pending.begin(), pending.end(),
-                [](const auto &a, const auto &b) { return a.size > b.size; });
+      for (const auto &bar : resources[i].unassigned) {
+        pending.emplace_back(i, bar);
+      }
+      resources[i].unassigned.clear();
+    }
+    std::stable_sort(pending.begin(), pending.end(),
+                     [](const auto &a, const auto &b) { return a.second.size > b.second.size; });
+
+    for (const auto &[i, bar] : pending) {
       auto name = "pci" + hex(located[i].function.bus, 2) + ":" +
                   hex(located[i].function.device, 2) + "." +
                   std::to_string(located[i].function.function);
-
-      for (const auto &bar : pending) {
-        const auto &bridges = located[i].bridges;
-        uint64_t busAddress = 0;
-        if (bridges.empty()) {
-          busAddress = fromHost(bar.size, bar.size, !bar.wide, used);
-        } else {
-          auto innermost = bridgeWindow(bridges.back());
-          auto closed = std::all_of(bridges.begin(), bridges.end(),
-                                    [](auto *bridge) { return !bridgeWindow(bridge).end; });
-          if (innermost.end) {
-            // The window itself is in `used`; only what is inside it counts here.
-            std::vector<BusRange> inside;
-            std::copy_if(used.begin(), used.end(), std::back_inserter(inside),
-                         [&](const BusRange &r) {
-                           return !(r.start == innermost.start && r.end == innermost.end) &&
-                                  r.start < innermost.end && innermost.start < r.end;
-                         });
-            busAddress = findFree(innermost.start, innermost.end, bar.size, bar.size, inside);
-          } else if (closed) {
-            auto span = (bar.size + kBridgeWindowAlignment - 1) & ~(kBridgeWindowAlignment - 1);
-            auto window = fromHost(span, std::max(bar.size, kBridgeWindowAlignment), true, used);
-            if (window) {
-              for (auto *bridge : bridges) {
-                openBridge(bridge, window, span);
-              }
-              used.push_back({window, window + span});
-              busAddress = window;
-              desktop::base::logInfo("Opened the memory window of the bridge%s in front of %s at "
-                                     "%llx, %llu KB.",
-                                     bridges.size() > 1 ? "s" : "", name.c_str(),
-                                     static_cast<unsigned long long>(window),
-                                     static_cast<unsigned long long>(span >> 10));
+      const auto &bridges = located[i].bridges;
+      uint64_t busAddress = 0;
+      if (bridges.empty()) {
+        busAddress = fromHost(bar.size, bar.size, !bar.wide, used);
+      } else {
+        auto innermost = bridgeWindow(bridges.back());
+        auto closed = std::all_of(bridges.begin(), bridges.end(),
+                                  [](auto *bridge) { return !bridgeWindow(bridge).end; });
+        if (innermost.end) {
+          // The window itself is in `used`; only what is inside it counts here.
+          std::vector<BusRange> inside;
+          std::copy_if(used.begin(), used.end(), std::back_inserter(inside),
+                       [&](const BusRange &r) {
+                         return !(r.start == innermost.start && r.end == innermost.end) &&
+                                r.start < innermost.end && innermost.start < r.end;
+                       });
+          busAddress = findFree(innermost.start, innermost.end, bar.size, bar.size, inside);
+        } else if (closed) {
+          uint64_t span = 0;
+          for (const auto &[other, each] : pending) {
+            if (!located[other].bridges.empty() &&
+                (located[other].bridges.back() == bridges.back())) {
+              span += each.size;
             }
           }
+          span = (span + kBridgeWindowAlignment - 1) & ~(kBridgeWindowAlignment - 1);
+          auto window = fromHost(span, std::max(bar.size, kBridgeWindowAlignment), true, used);
+          if (window) {
+            for (auto *bridge : bridges) {
+              openBridge(bridge, window, span);
+            }
+            used.push_back({window, window + span});
+            busAddress = window;
+            desktop::base::logInfo("Opened the memory window of the bridge%s in front of %s at "
+                                   "%llx, %llu KB.",
+                                   bridges.size() > 1 ? "s" : "", name.c_str(),
+                                   static_cast<unsigned long long>(window),
+                                   static_cast<unsigned long long>(span >> 10));
+          }
         }
-
-        if (!busAddress) {
-          desktop::base::logWarning("Could not assign %s's base address register %u (%llu bytes).",
-                                    name.c_str(), bar.index,
-                                    static_cast<unsigned long long>(bar.size));
-          continue;
-        }
-
-        auto offset = kBaseAddress + size_t{bar.index} * 4;
-        Configuration::write32(located[i].space, offset,
-                               static_cast<uint32_t>(busAddress) | bar.type);
-        if (bar.wide) {
-          Configuration::write32(located[i].space, offset + 4,
-                                 static_cast<uint32_t>(busAddress >> 32));
-        }
-        record(bar.index, busAddress, bar.size, resources[i]);
-        used.push_back({busAddress, busAddress + bar.size});
-        desktop::base::logInfo("Assigned %s's base address register %u: %llx, %llu bytes.",
-                               name.c_str(), bar.index, static_cast<unsigned long long>(busAddress),
-                               static_cast<unsigned long long>(bar.size));
       }
-      pending.clear();
+
+      if (!busAddress) {
+        desktop::base::logWarning("Could not assign %s's base address register %u (%llu bytes).",
+                                  name.c_str(), bar.index,
+                                  static_cast<unsigned long long>(bar.size));
+        continue;
+      }
+
+      auto offset = kBaseAddress + size_t{bar.index} * 4;
+      Configuration::write32(located[i].space, offset,
+                             static_cast<uint32_t>(busAddress) | bar.type);
+      if (bar.wide) {
+        Configuration::write32(located[i].space, offset + 4,
+                               static_cast<uint32_t>(busAddress >> 32));
+      }
+      record(bar.index, busAddress, bar.size, resources[i]);
+      used.push_back({busAddress, busAddress + bar.size});
+      desktop::base::logInfo("Assigned %s's base address register %u: %llx, %llu bytes.",
+                             name.c_str(), bar.index, static_cast<unsigned long long>(busAddress),
+                             static_cast<unsigned long long>(bar.size));
     }
   }
 
@@ -1743,6 +1814,10 @@ private:
   std::unique_ptr<desktop::base::rpc::Client> bridgeTransport_;
   std::unique_ptr<desktop::rpc::PciHostBridge::Client> bridge_;
   std::vector<ResourceWindow> windows_;
+
+  // The host's ports, if firmware left them to us to start.
+  std::unique_ptr<desktop::pcibus::HostPorts> ports_;
+
   // Every bridge discover found, whose memory windows assignment must respect.
   std::vector<volatile uint8_t *> bridges_;
 
@@ -1818,6 +1893,16 @@ desktop::base::rpc::Handled FunctionChannel::sleep(SleepContext context) {
   }
   context.results().setSignaled(signaled);
   context.results().setReset(reset);
+  context.reply();
+}
+
+desktop::base::rpc::Handled FunctionChannel::node(NodeContext context) {
+  auto found = co_await bus_.nodeOf(id);
+  if (!found.valid()) {
+    context.fail(desktop::SystemCallError::kNotFound);
+    co_return;
+  }
+  context.handles.node = std::move(found);
   context.reply();
 }
 

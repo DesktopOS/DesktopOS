@@ -3,7 +3,7 @@
   "services": ["driver.applesmc"],
   "devices": ["dt:apple,smc"],
   "class": "firmware",
-  "presents": ["sensors"],
+  "presents": ["sensors", "gpio"],
   "system": ["clock"],
   "dma": 0
 }

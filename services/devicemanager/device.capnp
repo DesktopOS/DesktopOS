@@ -185,7 +185,8 @@ interface DeviceManager {
               moreInterrupts  :List(InterruptLine))
           -> (deviceId :UInt64);
 
-  # Called once by a bus that has published everything.
+  # Called once by a bus that has published everything, or everything the system could start from: a
+  # Mac's PCIe host, whose ports need drivers that are on the system volume, calls it first.
   #
   # A bus answers its bind before enumerating, since the manager is inside that bind and cannot
   # accept a publish until it returns. So a bus's children arrive after the manager has walked past

@@ -28,6 +28,10 @@ uint32_t Values[kValueWords];
 
 constexpr uint8_t kNoSuchKey = 0x84;
 
+// What makes a pin an output that is on.
+constexpr uint32_t kPinOn = 0x01000001;
+uint64_t WirelessPoweredSince;
+
 constexpr uint32_t letters(const char (&name)[5]) {
   return (uint32_t{static_cast<uint8_t>(name[0])} << 24) |
          (uint32_t{static_cast<uint8_t>(name[1])} << 16) |
@@ -126,8 +130,9 @@ void tell(uint64_t identifier, bool read, uint32_t name, uint64_t size) {
   Processor.say(identifier | (size << 16));
 }
 
-// The keys there are to write are the machine's state and whether to say what happens. A Mac told
-// to turn off restarts unless its power chip has been told that it stays off.
+// The keys there are to write are the machine's state, whether to say what happens, and the pin
+// that turns on the wireless card, which is not to be turned off again. A Mac told to turn off
+// restarts unless its power chip has been told that it stays off.
 void hear(uint64_t message) {
   auto command = message & 0xff;
   auto identifier = message & 0xf000;
@@ -143,6 +148,13 @@ void hear(uint64_t message) {
   }
   if ((command == 0x11) && (key == letters("NTAP")) && (size == 1) && ((Values[0] & 0xff) == 1)) {
     Notices = true;
+    Processor.say(identifier);
+    return;
+  }
+  if ((command == 0x11) && (key == letters("gP0d")) && (size == 4) && (Values[0] == kPinOn)) {
+    if (!__atomic_load_n(&WirelessPoweredSince, __ATOMIC_RELAXED)) {
+      __atomic_store_n(&WirelessPoweredSince, nanoseconds(), __ATOMIC_RELEASE);
+    }
     Processor.say(identifier);
     return;
   }
@@ -170,6 +182,8 @@ void initializeSmc(uint64_t seconds) {
   Processor.leaveAsleep();
   setClockOffset(((seconds << 15) - clock()) & 0xffffffffffff);
 }
+
+uint64_t wirelessPoweredSince() { return __atomic_load_n(&WirelessPoweredSince, __ATOMIC_ACQUIRE); }
 
 void changeKey(uint32_t name, uint32_t value) {
   Region region(SmcLock);

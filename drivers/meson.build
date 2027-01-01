@@ -135,9 +135,15 @@ endif
 
 # The drivers of an Apple laptop: its SSD and its SMC, which are coprocessors (drivers/README.md), and
 # its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
-# (drivers/i2c.md#spi).
+# (drivers/i2c.md#spi). Its PCIe host is PciBus's, but for bringing up the ports.
 if arch == 'aarch64'
   program_sources += {
+    'PciBus': program_sources['PciBus'] + files(
+      'firmware/firmware.cpp',
+      'firmware/pins.cpp',
+      'pcibus/appleports.cpp',
+      'registers/registers.cpp',
+    ),
     'AppleGpio': files('applegpio/applegpio.cpp'),
     'AppleNvme': files(
       '../services/volumes/guidtable.cpp',
@@ -145,6 +151,7 @@ if arch == 'aarch64'
       'applenvme/guard.cpp',
       'block/buffers.cpp',
       'nvme/controller.cpp',
+      'registers/registers.cpp',
       'rtkit/coprocessor.cpp',
       'rtkit/protocol.cpp',
     ),
@@ -152,10 +159,11 @@ if arch == 'aarch64'
       'applesmc/applesmc.cpp',
       'applesmc/controller.cpp',
       'applesmc/keys.cpp',
+      'registers/registers.cpp',
       'rtkit/coprocessor.cpp',
       'rtkit/protocol.cpp',
     ),
-    'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp'),
+    'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp', 'firmware/pins.cpp'),
     'AppleSpiHid': files(
       'applespihid/applespihid.cpp',
       'applespihid/protocol.cpp',
@@ -421,7 +429,7 @@ program_schemas += {
   'Ahci': ['device', 'ata', 'service_registry', 'logger'],
   'AtaDisk': ['device', 'ata', 'block', 'service_registry', 'logger'],
   'Nvme': ['device', 'block', 'sensors', 'service_registry', 'logger'],
-  'PciBus': ['device', 'pci', 'acpi', 'gpio', 'power', 'service_registry', 'logger'],
+  'PciBus': ['device', 'devicetree', 'pci', 'acpi', 'gpio', 'power', 'service_registry', 'logger'],
   'Xhci': ['device', 'usb', 'service_registry', 'logger'],
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'UsbHid': ['device', 'usb', 'hid', 'service_registry', 'logger'],
@@ -923,7 +931,9 @@ test('PCI isolation groups', pcibus_groups_test)
 capnp_schemas += {'iommutest': 'drivers/iommutest/iommutest.capnp'}
 program_sources += {'IommuTest': files('iommutest/iommutest.cpp')}
 program_libraries += {'IommuTest': ['pci']}
-program_schemas += {'IommuTest': ['device', 'iommutest', 'service_registry', 'logger']}
+program_schemas += {
+  'IommuTest': ['device', 'devicetree', 'iommutest', 'pci', 'service_registry', 'logger'],
+}
 test_service_programs += ['IommuTest']
 test_package_manifests += files('iommutest/iommutest.json')
 
