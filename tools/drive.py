@@ -140,6 +140,9 @@ WAIT_SECONDS = 180.0
 # How long a resize may take to reach the screen.
 RESIZE_SECONDS = 15.0
 
+# How long the Mac model may take to draw its screen.
+DRAW_SECONDS = 15.0
+
 # How long a golden step waits for the screen to match.
 GOLDEN_SECONDS = 10.0
 
@@ -869,11 +872,14 @@ class Machine:
         path = os.path.join(self.private, "screen.ppm")
         if self.mac:
             width, height = self.size
-            self.command("pmemsave", {"val": self.pixels, "size": width * height * 4, "filename": path})
-            with open(path, "rb") as source:
-                rgb = macmodel.picture(source.read())
-            os.remove(path)
-            return width, height, rgb
+            drawn = self.read_memory(self.pixels + macmodel.SCREEN_DRAWN, 8)
+            self.send_report(macmodel.DRAW)
+            deadline = time.monotonic() + DRAW_SECONDS
+            while self.read_memory(self.pixels + macmodel.SCREEN_DRAWN, 8) == drawn:
+                if time.monotonic() >= deadline:
+                    raise StepError("the model did not draw its screen")
+                time.sleep(0.05)
+            return width, height, macmodel.picture(self.read_memory(self.pixels, width * height * 4))
         arguments = {"filename": path}
         if self.outputs != 1:
             arguments |= {"device": run.GPU_ID, "head": head}
@@ -883,6 +889,14 @@ class Machine:
         if head == 0:
             self.size = (width, height)
         return width, height, rgb
+
+    def read_memory(self, address: int, size: int) -> bytes:
+        path = os.path.join(self.private, "memory")
+        self.command("pmemsave", {"val": address, "size": size, "filename": path})
+        with open(path, "rb") as source:
+            contents = source.read()
+        os.remove(path)
+        return contents
 
     def do_screenshot(self, path, step) -> str:
         if not isinstance(path, str) or not path.endswith(".png"):

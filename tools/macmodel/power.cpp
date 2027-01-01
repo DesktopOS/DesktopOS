@@ -23,7 +23,8 @@ struct Domain {
   bool on;
 };
 
-// Those the tree says are always on, and the rest off, as firmware may leave them.
+// Those the tree says are always on and the display's, and the rest off, as firmware may leave
+// them.
 Domain Domains[kDomainCount] = {
     {0x28e0801d8, 0, true},
     {0x28e580148, 1u << kAfi, true},
@@ -49,6 +50,8 @@ Domain Domains[kDomainCount] = {
     {0x28e080238, 0, false},
     {0x292280088, 0, true},
     {0x2922800d0, (1u << kPort0Always) | (1u << kPort0Common), false},
+    {0x28e580328, 1u << kLw0, true},
+    {0x28e580350, 1u << kDisplayFrontEnd, true},
 };
 
 constexpr uint32_t kPowerOn = 0xf;

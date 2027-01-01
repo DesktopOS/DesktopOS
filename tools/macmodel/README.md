@@ -42,10 +42,11 @@ each other. It is no evidence that the hardware is as written.
   the port's PHY and USB controller. Made a host, that controller is the board's first, which the kernel
   does not see on the board's PCIe host, with everything a run plugs into it.
   [What is in the port](#the-usb-c-port) changes from outside.
-- **With `--hardware`, a panel** of 3456×2234 with 10 bits a channel, in the virtio GPU's
-  place. As with the one Apple's loader leaves lit, its pixels are in memory past what the
-  devicetree gives the kernel. QEMU shows no picture of it, since its displays have no such
-  format; a `screenshot` step of `tools/drive.py --mac` does.
+- **With `--hardware`, the built-in display**, a panel of 3456×2234, in the virtio GPU's place: the
+  coprocessor that runs it, which is running as the kernel starts, and the IOMMUs in front of the two, which
+  are locked. What the boot loader leaves on the screen is in memory past what the devicetree gives the
+  kernel, with 10 bits a channel. [What is shown](#the-display) later comes from the driver. QEMU has no
+  picture of either; a `screenshot` step of `tools/drive.py --mac` does.
 - **With `--hardware`, the keyboard and touchpad** on the SPI controller, in the USB keyboard's
   place. The USB tablet and mouse stay. [What they report](#the-keyboard-and-touchpad) is sent to
   them from outside.
@@ -86,6 +87,12 @@ PHY set up without its power or powered in another order than it takes, its pipe
 controller uses it, and a register of the controller used while it is in reset, without its PHY or, for
 xHCI's, before it is a host. A controller put into reset loses what it held.
 
+For the display it covers a change to its locked IOMMUs or to what they held, a function called that the
+coprocessor does not have, out of turn or with input or output of another size, and an answer that is not
+what it asked for. It covers a picture that is not whole, not as its description says or not where the
+display reaches, one begun before the last was, a mode chosen before the panel says it is there, and a
+light it does not have.
+
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space
 read where no link is up, and an access the port does not pass on. It covers a transfer by a device that may make none or that its port has no
@@ -117,6 +124,17 @@ nothing. It sends a line for device `05`, the chip's status and what the port ca
 bits with its most significant byte first. The devices on the port's controller are QEMU's and stay
 there.
 
+## The display
+
+The coprocessor asks its driver most of what a Mac's does as it starts, in the same order, and uses the
+memory and the registers it is given as it would: it writes to what it was allocated and reads that back
+as its DMA. A picture is on the screen as soon as it is submitted, so nothing is paced by the panel. Apple's
+firmware is not in it.
+
+A line for device `06` with any byte has the model draw what is on the screen over the boot loader's picture,
+in the same format, and then add one to the count in the last eight bytes of that memory.
+`tools/drive.py` does this for each screenshot.
+
 ## The PCIe device
 
 It has the registers of QEMU's iommu-testdev, which
@@ -130,8 +148,8 @@ may, so memory given back without telling it stays within the device's reach and
 
 - EL2, which the model has for itself, and so virtual machines.
 - What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
-  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip,
-  display controller, GPU and sound.
+  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, the
+  HDMI port's display, GPU and sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -149,7 +167,9 @@ may, so memory given back without telling it stays within the device's reach and
 | [storage.cpp](storage.cpp) | The SSD |
 | [smc.cpp](smc.cpp) | The SMC |
 | [powerchip.cpp](powerchip.cpp) | The power chip and its bus |
-| [pcie.cpp](pcie.cpp) | The PCIe host, its IOMMUs and the device behind it |
+| [dart.cpp](dart.cpp) | An IOMMU, as the PCIe ports' and the display's are |
+| [pcie.cpp](pcie.cpp) | The PCIe host and the device behind it |
+| [display.cpp](display.cpp) | The built-in display's coprocessor, and what is on the screen |
 | [usb.cpp](usb.cpp) | The USB-C port, its chip and the I2C controller that is on |
 | [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |

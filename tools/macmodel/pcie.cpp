@@ -8,6 +8,7 @@
  **********************************************************/
 #include "pcie.h"
 
+#include "dart.h"
 #include "input.h"
 #include "monitor.h"
 #include "power.h"
@@ -39,9 +40,6 @@ constexpr Window kWindows[] = {{0x5a0000000, 0x5a0000000, 0x20000000},
                                {0x5c0000000, 0xc0000000, 0x40000000}};
 
 constexpr uint64_t kMilliseconds = 1000000;
-
-uint64_t MemoryBase;
-uint64_t MemorySize;
 
 bool within(uint64_t address, uint64_t base, uint64_t size) {
   return (address >= base) && (address - base < size);
@@ -133,135 +131,8 @@ uint64_t pair(const Header &header, uint32_t offset, uint32_t mask) {
   return (uint64_t{header.read(offset + 4)} << 32) | (header.read(offset) & mask);
 }
 
-/**********************************************************
- *   The IOMMUs
- **********************************************************/
-
-constexpr uint32_t kStreams = 16;
-constexpr uint32_t kTablesPerStream = 4;
-constexpr uint32_t kPageBits = 14;
-constexpr uint32_t kIndexBits = 11;
-constexpr uint32_t kCacheSize = 64;
+constexpr uint32_t kStreams = Dart::kStreams;
 constexpr uint32_t kUnitLine[kPortCount] = {0x4f7, 0x4fa};
-
-// What an error says: that there is one, and of what kind.
-constexpr uint32_t kErrorPending = 1u << 31;
-constexpr uint32_t kNoTable = 1u << 0;
-constexpr uint32_t kNoRegion = 1u << 1;
-constexpr uint32_t kNoPage = 1u << 2;
-constexpr uint32_t kErrorWriting = 1u << 3;
-
-struct Unit {
-  uint32_t streams;
-  uint32_t enabled;
-  uint32_t control[kStreams];
-  uint32_t tables[kStreams * kTablesPerStream];
-  uint32_t error;
-  uint64_t errorAddress;
-
-  // Translations it has made, which it goes on using until it is told to forget them.
-  struct Cached {
-    uint64_t page;
-    uint64_t entry;
-    uint32_t stream;
-    bool valid;
-  } cache[kCacheSize];
-};
-
-uint64_t tableEntry(uint64_t table, uint64_t index) {
-  auto address = table + index * 8;
-  if (!within(address, MemoryBase, MemorySize)) {
-    fail("an IOMMU's table outside memory, at", address);
-  }
-  return *reinterpret_cast<volatile uint64_t *>(address);
-}
-
-// Where a device's address is in memory. False if it is nowhere, having raised the error.
-bool translate(Unit &unit, unsigned number, uint32_t stream, uint64_t address, uint64_t &physical) {
-  constexpr uint32_t kTranslates = 1u << 7;
-  constexpr uint32_t kTableValid = 1u << 31;
-  constexpr uint64_t kIndex = (1u << kIndexBits) - 1;
-  constexpr uint64_t kValid = 1;
-  constexpr uint64_t kWholePage = uint64_t{0xfff} << 40;
-  auto target = [](uint64_t entry) { return (entry & 0xfffffffc00) << 4; };
-
-  uint64_t entry = 0;
-  uint32_t error = 0;
-  auto page = address >> kPageBits;
-  auto &cached = unit.cache[(page + stream) % kCacheSize];
-  if (cached.valid && (cached.page == page) && (cached.stream == stream)) {
-    entry = cached.entry;
-  } else if (auto root = unit.tables[stream * kTablesPerStream];
-             !(unit.enabled & (1u << stream)) || !(unit.control[stream] & kTranslates) ||
-             !(root & kTableValid)) {
-    error = kNoTable;
-  } else if (address >> 32) {
-    error = kNoRegion;
-  } else {
-    auto region = tableEntry(uint64_t{root & ~kTableValid} << 12, (page >> kIndexBits) & kIndex);
-    entry = (region & kValid) ? tableEntry(target(region), page & kIndex) : 0;
-    error = !(region & kValid) ? kNoRegion : !(entry & kValid) ? kNoPage : 0;
-  }
-
-  if (error) {
-    if (!(unit.error & kErrorPending)) {
-      unit.error = kErrorPending | (stream << 24) | kErrorWriting | error;
-      unit.errorAddress = address;
-    }
-    setLine(kUnitLine[number], true);
-    return false;
-  }
-  if ((entry >> 40) != (kWholePage >> 40)) {
-    fail("an IOMMU's entry for less than a page,", entry);
-  }
-  cached = {page, entry, stream, true};
-  physical = target(entry) | (address & ((1u << kPageBits) - 1));
-  return true;
-}
-
-uint32_t readUnit(const Unit &unit, uint64_t offset) {
-  switch (offset) {
-  case 0x20:
-  case 0x60:
-    return 0;
-  case 0x34:
-    return unit.streams;
-  case 0x40:
-    return unit.error;
-  case 0x50:
-    return static_cast<uint32_t>(unit.errorAddress);
-  case 0x54:
-    return static_cast<uint32_t>(unit.errorAddress >> 32);
-  case 0xfc:
-    return unit.enabled;
-  default:
-    fail("a read of an IOMMU register that is not modeled,", offset);
-  }
-}
-
-void writeUnit(Unit &unit, unsigned number, uint64_t offset, uint32_t value) {
-  constexpr uint32_t kForget = 1u << 20;
-  if ((offset == 0x20) && (value == kForget)) {
-    for (auto &cached : unit.cache) {
-      cached.valid = cached.valid && !(unit.streams & (1u << cached.stream));
-    }
-  } else if (offset == 0x34) {
-    unit.streams = value;
-  } else if (offset == 0x40) {
-    unit.error &= ~value;
-    if (!(unit.error & kErrorPending)) {
-      setLine(kUnitLine[number], false);
-    }
-  } else if (offset == 0xfc) {
-    unit.enabled = value;
-  } else if (within(offset, 0x100, sizeof(unit.control))) {
-    unit.control[(offset - 0x100) / 4] = value;
-  } else if (within(offset, 0x200, sizeof(unit.tables))) {
-    unit.tables[(offset - 0x200) / 4] = value;
-  } else {
-    fail("a write to an IOMMU register that is not modeled,", offset);
-  }
-}
 
 /**********************************************************
  *   The ports
@@ -272,7 +143,7 @@ constexpr uint32_t kIdentityValid = 1u << 31;
 
 struct Port {
   Header header = bridge();
-  Unit unit = {};
+  Dart unit;
 
   // Its lane's registers, in the window the ports share.
   uint32_t laneClocks = 0;
@@ -289,7 +160,7 @@ struct Port {
   uint32_t identities[kIdentities] = {};
   uint64_t linkedAt = 0;
 };
-constinit Port Ports[kPortCount];
+constinit Port Ports[kPortCount] = {{.unit = Dart(kUnitLine[0])}, {.unit = Dart(kUnitLine[1])}};
 
 // The pin each port's device is held in reset with, and the one its clock is asked for on.
 constexpr uint32_t kFirstResetPin = 4;
@@ -486,11 +357,8 @@ void transfer() {
   if ((Tester.length != sizeof(kPattern)) || (address % sizeof(kPattern))) {
     fail("a transfer that is not of one word, to", address);
   }
-  if (translate(Ports[0].unit, 0, stream, address, physical)) {
-    if (!within(physical, MemoryBase, MemorySize)) {
-      fail("a transfer outside memory, to", physical);
-    }
-    *reinterpret_cast<volatile uint32_t *>(physical) = kPattern;
+  if (Ports[0].unit.translate(stream, address, physical)) {
+    *static_cast<volatile uint32_t *>(memoryAt(physical, sizeof(kPattern))) = kPattern;
     Tester.result = 0;
   } else {
     Tester.result = kRefused;
@@ -621,11 +489,6 @@ Header *functionAt(uint64_t offset) {
 }
 } // namespace
 
-void setPcieMemory(uint64_t base, uint64_t size) {
-  MemoryBase = base;
-  MemorySize = size;
-}
-
 bool isPcieConfiguration(uint64_t address) {
   return within(address, kConfiguration, kConfigurationSize);
 }
@@ -669,7 +532,7 @@ uint32_t readPcie(uint64_t address, unsigned size) {
   auto number = static_cast<unsigned>((address - kPorts) / kPortStride);
   auto offset = (address - kPorts) % kPortStride;
   if (within(offset, kUnits - kPorts, kPortSize)) {
-    return readUnit(Ports[number].unit, offset - (kUnits - kPorts));
+    return Ports[number].unit.read(offset - (kUnits - kPorts));
   }
   return readPort(Ports[number], offset);
 }
@@ -712,7 +575,7 @@ void writePcie(uint64_t address, unsigned size, uint32_t value) {
   auto number = static_cast<unsigned>((address - kPorts) / kPortStride);
   auto offset = (address - kPorts) % kPortStride;
   if (within(offset, kUnits - kPorts, kPortSize)) {
-    writeUnit(Ports[number].unit, number, offset - (kUnits - kPorts), value);
+    Ports[number].unit.write(offset - (kUnits - kPorts), value);
   } else {
     writePort(Ports[number], number, offset, value);
   }

@@ -53,6 +53,13 @@ SCREEN_WIDTH, SCREEN_HEIGHT = 3456, 2234
 SCREEN_STRIDE = SCREEN_WIDTH * 4
 SCREEN_MEMORY = 0x2000000
 
+# The count of the times the model has drawn the screen there, at the end of that memory, where the tables of the
+# display's IOMMUs are too (tools/macmodel/display.cpp).
+SCREEN_DRAWN = SCREEN_MEMORY - 8
+
+# How many of the panel's first rows are beside its camera, which nothing is shown in.
+NOTCH_HEIGHT = 74
+
 # An M1 Pro's processors: affinity, core name, what each does per cycle against the others, and cluster.
 PROCESSORS = [(0x00000 + n, "icestorm", 714, 0) for n in range(2)] + [
     (0x10000 | cluster << 8 | n, "firestorm", 1024, cluster) for cluster in (1, 2) for n in range(4)
@@ -74,12 +81,14 @@ AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
 # tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip, PCIe and the
-# USB-C port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp and usb.cpp beside it.
+# USB-C port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp and usb.cpp beside it, and the display's in
+# display.cpp.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
 SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
 BUS_PINS, PORT_PHY, PORT_CONNECTOR, PORT_CONTROLLER = 17, 18, 19, 29
+DISPLAY_MAILBOX, DISPLAY_PROCESSOR, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT, DISPLAY_CLOCK, DISPLAY_MANAGER = range(70, 76)
 
 # The speed tables' numbers, and the clusters'.
 SPEEDS, CLUSTERS = 24, 26
@@ -120,6 +129,8 @@ POWER_MANAGERS = [
             (0x1E8, "spi_p", ["sio"], False),
             (0x208, "spi3", ["spi_p"], False),
             (0x3B8, "ans2", ["afnc2_lw0"], False),
+            (0x328, "disp0_fe", ["afnc2_lw0"], False),
+            (0x350, "disp0_cpu0", ["disp0_fe"], False),
         ],
     ),
     (
@@ -452,6 +463,61 @@ def pcie() -> list[Node]:
     ]
 
 
+def display() -> list[Node]:
+    """The built-in display's coprocessor, which the boot loader leaves running, with its mailbox, the two IOMMUs in
+    front of it and the display, and the registers it says its need of memory's bandwidth in. An IOMMU's stream comes
+    with the addresses there are for it."""
+
+    def stream(unit: int, number: int) -> bytes:
+        return cells(unit, number) + wide(0, 0xFC000000)
+
+    units = [(0x38B304000, DISPLAY_UNIT), (0x38B30C000, DISPLAY_PROCESSOR_UNIT)]
+    return [
+        *(
+            Node(
+                f"iommu@{address:x}",
+                compatible="apple,t6000-dart",
+                reg=wide(address, 0x4000),
+                interrupts=interrupt(0x335),
+                power_domains=DOMAINS["disp0_cpu0"],
+                phandle=phandle,
+                more={"#iommu-cells": 5},
+            )
+            for address, phandle in units
+        ),
+        mailbox(0x38BC08000, 0x34A, DISPLAY_MAILBOX, power_domains=DOMAINS["disp0_cpu0"]),
+        Node(
+            "power-management@28e3d0000",
+            reg=wide(0x28E3D0000, 0x4000),
+            reg_names="dcp-fw-pmgr",
+            phandle=DISPLAY_MANAGER,
+            more={"#apple,bw-scratch-cells": 3},
+        ),
+        Node(
+            "dcp@38bc00000",
+            Node("piodma", iommus=stream(DISPLAY_UNIT, 4)),
+            compatible=["apple,t6000-dcp", "apple,dcp"],
+            reg=wide(0x38BC00000, 0x4000, 0x38A000000, 0x3000000, 0x38B320000, 0x4000, 0x38B344000, 0x4000)
+            + wide(0x38B800000, 0x800000),
+            reg_names=["coproc", "disp-0", "disp-1", "disp-2", "disp-3"],
+            mboxes=DISPLAY_MAILBOX,
+            iommus=stream(DISPLAY_PROCESSOR_UNIT, 0),
+            power_domains=DOMAINS["disp0_cpu0"],
+            resets=DOMAINS["disp0_cpu0"],
+            clocks=DISPLAY_CLOCK,
+            phandle=DISPLAY_PROCESSOR,
+            more={
+                "apple,bw-scratch": cells(DISPLAY_MANAGER, 0, 4, 0x988),
+                "apple,firmware-compat": cells(13, 5, 0),
+                "apple,notch-height": NOTCH_HEIGHT,
+                "#address-cells": 2,
+                "#size-cells": 2,
+            },
+        ),
+        Node("display-subsystem", compatible="apple,display-subsystem", iommus=stream(DISPLAY_UNIT, 0)),
+    ]
+
+
 # The slot of the board's PCIe host whose USB controller is behind the modeled USB-C port instead, where the kernel
 # does not see it, and the board's wired line it interrupts with.
 PORT_SLOT = 31
@@ -660,7 +726,7 @@ def devicetree(
 ) -> bytes:
     """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
     devices among the Mac's, its IOMMU in front of PCIe if `iommu`, or the Mac's PCIe host in place of its own if
-    `own_pcie`, a screen, keyboard and touchpad if the screen's pixels are anywhere, and its SSD if `ssd`."""
+    `own_pcie`, a display, keyboard and touchpad if the screen's pixels are anywhere, and its SSD if `ssd`."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -764,6 +830,7 @@ def devicetree(
         *keyboard(bool(screen)),
         *controller(),
         *(storage() if ssd else []),
+        *(display() if screen else []),
         *(pcie() if own_pcie else []),
         *(usb_port() if has_usb_port(iommu, own_pcie) else []),
         # The rest is the board's.
@@ -802,6 +869,13 @@ def devicetree(
             interrupts=b"".join(interrupt(number, AIC_FIQ) for number in (2, 3, 0, 1)),
         ),
         Node("clock-ref", compatible="fixed-clock", clock_frequency=24000000, phandle=CLOCK, more={"#clock-cells": 0}),
+        Node(
+            "clock-disp0",
+            compatible="fixed-clock",
+            clock_frequency=237333328,
+            phandle=DISPLAY_CLOCK,
+            more={"#clock-cells": 0},
+        ),
         soc,
         compatible=["apple,j316s", "apple,t6000", "apple,arm-platform"],
         model="Apple MacBook Pro (16-inch, M1 Pro, 2021)",
@@ -873,7 +947,19 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie", "processors", "usb")
+        parts = (
+            "monitor",
+            "power",
+            "input",
+            "coprocessor",
+            "storage",
+            "smc",
+            "powerchip",
+            "dart",
+            "pcie",
+            "processors",
+        )
+        parts += ("usb", "display")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
@@ -932,7 +1018,7 @@ def convert(command: list[str], directory: str, panel: bool, own_pcie: bool = Fa
     with open(os.path.join(directory, PARAMETERS), "wb") as output:
         described = (memory + disk_size, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS))
         disk_described = (disk_at, disk_size, first_writable, writable)
-        output.write(PARAMETERS_MAGIC + struct.pack("<10Q", *described, *disk_described, int(time.time())))
+        output.write(PARAMETERS_MAGIC + struct.pack("<11Q", *described, *disk_described, int(time.time()), screen))
 
     # EL2 is the monitor's, and message interrupts go through the GICv2m frame, which the Mac's interrupt controller can
     # stand behind as the ITS cannot. The configuration space and window PCIe has below 4 GB stay where they are
@@ -1020,6 +1106,10 @@ def plug_change(name: str) -> bytes:
     """Something else in the USB-C port. What is on its USB controller stays there, and is reached while the plug is a
     device's."""
     return report(5, b"".join(value.to_bytes(4, "big") for value in PLUGS[name]))
+
+
+# Has the model draw what is on the panel where the boot loader's picture was, and count that it has.
+DRAW = report(6, b"\0")
 
 
 def picture(pixels: bytes) -> bytes:

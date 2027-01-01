@@ -8,6 +8,7 @@
  **********************************************************/
 #include "input.h"
 
+#include "display.h"
 #include "monitor.h"
 #include "power.h"
 #include "smc.h"
@@ -489,6 +490,9 @@ constexpr uint8_t kNotice = 4;
 // What the chip that runs the USB-C port says from now on: its status, and what the port carries.
 constexpr uint8_t kPlugChange = 5;
 
+// That what is on the screen is to be drawn where it can be read.
+constexpr uint8_t kDraw = 6;
+
 // A report under way, as text: which device it is from, then its bytes, all in hexadecimal.
 uint8_t Text[1 + kLongestBody];
 uint32_t TextDigits;
@@ -510,6 +514,8 @@ void deliver() {
     notice(word(Text + 1));
   } else if ((device == kPlugChange) && (length == 9)) {
     changePlug(word(Text + 1), word(Text + 5));
+  } else if (device == kDraw) {
+    drawDisplay();
   } else if (!Enabled) {
     return;
   } else if (device == kKeyboard) {

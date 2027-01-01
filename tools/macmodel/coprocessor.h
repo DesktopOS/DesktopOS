@@ -16,11 +16,11 @@ class Coprocessor {
 public:
   // Raises `line` while there is a message to read. With `shared` it asks for the memory it logs
   // to, which `shared` finds, stopping the run if it may not reach it. Without, it has memory of
-  // its own. `hear` takes the messages for its own endpoint, or is null if it has none it is sent
-  // any for.
+  // its own. `hear` takes the messages for its own endpoint, which is number `endpoint`, or is null
+  // if it has none it is sent any for.
   constexpr Coprocessor(uint32_t line, uint8_t *(*shared)(uint64_t address, uint64_t size),
-                        void (*hear)(uint64_t message))
-      : line_(line), shared_(shared), hear_(hear) {}
+                        void (*hear)(uint64_t message), uint32_t endpoint = 32)
+      : line_(line), shared_(shared), hear_(hear), endpoint_(endpoint) {}
 
   bool running() const { return running_; }
   bool awake() const { return running_ && (step_ == kAwake); }
@@ -37,7 +37,7 @@ public:
   void writeMailbox(uint64_t offset, uint64_t value);
 
   // Sends a message from its own endpoint.
-  void say(uint64_t message) { say(kOwnEndpoint, message); }
+  void say(uint64_t message) { say(endpoint_, message); }
 
 private:
   // It says hello, lists its endpoints, asks for memory to log to and then is awake, each once the
@@ -52,7 +52,6 @@ private:
     kAwake,
     kAsleep
   };
-  static constexpr uint32_t kOwnEndpoint = 32;
   static constexpr uint32_t kMost = 64;
   struct Mail {
     uint64_t data;
@@ -70,6 +69,7 @@ private:
   uint32_t line_;
   uint8_t *(*shared_)(uint64_t, uint64_t);
   void (*hear_)(uint64_t);
+  uint32_t endpoint_;
   Mail mails_[kMost] = {};
   uint32_t first_ = 0;
   uint32_t count_ = 0;

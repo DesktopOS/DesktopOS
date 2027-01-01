@@ -8,6 +8,8 @@
  **********************************************************/
 #include "monitor.h"
 
+#include "dart.h"
+#include "display.h"
 #include "input.h"
 #include "pcie.h"
 #include "power.h"
@@ -44,6 +46,9 @@ struct Parameters {
 
   // The time as the run starts, in seconds since the epoch.
   uint64_t time;
+
+  // The picture the boot loader leaves on the screen, or zero without one.
+  uint64_t screen;
 };
 constexpr uint64_t kParametersMagic = 0x4c45444f4d43414d; // "MACMODEL"
 constexpr uint64_t kParametersAddress = 0x43fff000;
@@ -836,13 +841,14 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   auto iommu = within(kBoardIommu, 0x1000);
   auto storage = isStorage(address);
   auto smc = isSmc(address);
+  auto display = isDisplay(address);
   auto pcie = isPcie(address);
   auto cluster = isCluster(address);
   auto size = 1u << ((syndrome >> 22) & 3);
   auto wide = size == 8;
   auto hidden = isHiddenFunction(address);
   if (!(syndrome & kValid) ||
-      !(((size == 4) && !cluster) || (wide && (iommu || storage || smc || cluster)) ||
+      !(((size == 4) && !cluster) || (wide && (iommu || storage || smc || display || cluster)) ||
         (!wide && (hidden || isPcieConfiguration(address) || (isUsbHost(address) && !write))))) {
     fail("an access that is not one register's, at", address);
   }
@@ -877,6 +883,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writeSmc(address, whole, wide) : void(result = readSmc(address, wide));
   } else if (storage) {
     write ? writeStorage(address, whole, wide) : void(result = readStorage(address, wide));
+  } else if (display) {
+    write ? writeDisplay(address, whole, wide) : void(result = readDisplay(address, wide));
   } else if (pcie) {
     write ? writePcie(address, size, value) : void(result = readPcie(address, size));
   } else if (cluster) {
@@ -934,9 +942,10 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
     buildTables();
     const auto &disk = parameters().disk;
     setDisk(disk, kMemoryBase, disk.address - kMemoryBase);
-    setPcieMemory(kMemoryBase, disk.address - kMemoryBase);
+    setMemory(kMemoryBase, disk.address - kMemoryBase);
     initializeSmc(parameters().time);
     initializeUsb();
+    initializeDisplay(parameters().screen);
   }
   loadTables();
   if (!number) {
