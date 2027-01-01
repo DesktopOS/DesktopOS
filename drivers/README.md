@@ -1507,6 +1507,13 @@ which its firmware has and the boot loader puts in the devicetree. [core.h](appl
 controller needs to be a host. Both are tested on the build machine (`meson test "Apple USB-C port"`), as
 is what the chip says (`meson test "Apple USB-C port chip"`).
 
+An idle controller times its link by a standby clock, whose rate the driver has to give it: with what a
+reset leaves there, an empty port looks for a USB 3 device every 1.5 s instead of every 12 to 18 ms, and a
+device that tries USB 3 in between gives up. The devicetree does not say the rate. It is 171 kHz on an
+M1 Pro, from the time between the looks at eleven settings of the scale, each 1.1207 ms longer for each
+step where the controller counts 192 periods of 16 kHz (2027-01-01, the link state in the controller's
+register 0xd050, read every 20 µs on a port with only a USB 2 keyboard in it).
+
 A port carries USB 2 and USB 3. Of a display, USB4 or Thunderbolt in it only the USB 2 beside them works.
 The controller is behind [IOMMUs](../kernel/iommu.md) of its own.
 

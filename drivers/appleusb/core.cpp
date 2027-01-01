@@ -17,6 +17,13 @@ constexpr uint32_t kControlScaleDown = 3u << 4;
 constexpr uint32_t kControlRole = 3u << 12;
 constexpr uint32_t kControlHost = 1u << 12;
 
+// How many periods of its standby clock the controller takes for one of 16 kHz, by which it times
+// the link while it is idle. That clock runs at 171 kHz, and a reset leaves a number for one of
+// 25 MHz. A port then looks for a USB 3 device every 1.5 s, and misses one that tries USB 3 in
+// between. With this it looks every 15 ms, where USB 3 has it wait between 12 and 18.
+constexpr uint32_t kControlStandby = 0x1fffu << 19;
+constexpr uint32_t kControlStandbyScale = 13u << 19;
+
 // "U3", "31" or "32" and then the version, or nothing known for a controller without a clock.
 constexpr uint32_t kIdentity = 0xc120;
 constexpr uint32_t kIdentityKind = 0xffff0000;
@@ -80,6 +87,7 @@ bool Core::start() {
 
   registers_.clear(Window::kController, kControl,
                    kControlScaleDown | kControlNoScramble | kControlNoClockGating);
+  registers_.change(Window::kController, kControl, kControlStandby, kControlStandbyScale);
   for (const auto &timing : kLinkTimings) {
     registers_.change(Window::kController, timing.at, timing.mask, timing.value);
   }

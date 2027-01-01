@@ -154,6 +154,7 @@ void testUsb3(bool flipped) {
   expect((model.at(Window::kUsb2, 0x08) & 0x7000) == 0x7000, "as a host");
   expect((model.at(Window::kController, 0xc110) & 0x3000) == 0x1000, "so does the controller");
   expect(model.at(Window::kController, 0xcd40) == 0x140a10, "with Apple's timings");
+  expect((model.at(Window::kController, 0xc110) >> 19) == 13, "and its standby clock's rate");
 
   // Each lane's own, for what it carries.
   expect(model.at(Window::kFabric, 0) == 0x12, "the fabric is calibrated");
