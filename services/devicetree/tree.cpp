@@ -101,8 +101,9 @@ bool taken(const DevicetreeNode &node) {
 
 // The parts that go to the device they serve rather than being devices themselves: the mailbox of
 // one of Apple's coprocessors, the filter that says which memory the SSD's may reach, the PHY of a
-// USB-C port, which goes to the port's USB controller, and the registers in which a display says
-// how much of memory's bandwidth it needs. A device has at most one of each.
+// port, which goes to the USB-C port's USB controller or the HDMI port's display, what connects
+// that PHY to the display, and the registers in which a display says how much of memory's bandwidth
+// it needs. A device has at most one of each.
 struct CompanionKind {
   // The property naming it, in its first cell.
   const char *property;
@@ -117,6 +118,7 @@ constexpr CompanionKind kCompanions[] = {
     {"mboxes", "apple,asc-mailbox-v4", "recv-not-empty"},
     {"apple,sart", "apple,t6000-sart", nullptr},
     {"phys", "apple,t8103-atcphy", nullptr},
+    {"mux-controls", "apple,t6000-display-crossbar", nullptr},
     {"apple,bw-scratch", nullptr, nullptr},
 };
 

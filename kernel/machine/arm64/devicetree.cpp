@@ -633,11 +633,12 @@ void describeUsb(const FdtHeader *fdt, const DevicetreeNode &node, IommuDescript
   }
 }
 
-// A Mac's display coprocessor, which the boot loader leaves running with the screen lit. What it is
-// given to show is read by three streams: its own, and two of the display's unit, which are its
-// DMA's, named by its child, and the display's, named by the node of the displays together. It
-// drives the display's registers itself, which are its windows after the first, and writes how much
-// of the memory's bandwidth it needs to one of the power manager's.
+// A Mac's display coprocessor, which the boot loader leaves running: the built-in display's with
+// the screen lit, and the HDMI port's with nothing to show. What one is given to show is read by
+// three streams: its own, and two of the display's unit, which are its DMA's, named by its child,
+// and the display's, named by the node of the displays together. It drives the display's registers
+// itself, which are its windows after the first, and writes how much of the memory's bandwidth it
+// needs to one of the power manager's.
 void describeDisplay(const FdtHeader *fdt, const DevicetreeNode &node,
                      IommuDescription &description) {
   IommuDevice device;
@@ -697,8 +698,8 @@ void describeDisplay(const FdtHeader *fdt, const DevicetreeNode &node,
 }
 } // namespace
 
-// Only what is in front of PCIe, and of a Mac's USB controllers and built-in display. QEMU's virt
-// board has no other unit, and the many others of a Mac belong to devices whose drivers, if there
+// Only what is in front of PCIe, and of a Mac's USB controllers and displays. QEMU's virt board has
+// no other unit, and the many others of a Mac belong to devices whose drivers, if there
 // are any, have no memory of their own to give away.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   // iommu-map entries: requester base, unit phandle, one cell of stream base (both kinds'
@@ -739,7 +740,8 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   forEachNode(fdt, [&](const DevicetreeNode &node) {
     if (node.compatible("apple,t8103-dwc3") && node.enabled()) {
       describeUsb(fdt, node, description);
-    } else if (node.compatible("apple,t6000-dcp") && node.enabled()) {
+    } else if ((node.compatible("apple,t6000-dcp") || node.compatible("apple,t6000-dcpext")) &&
+               node.enabled()) {
       describeDisplay(fdt, node, description);
     }
     return false;

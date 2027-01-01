@@ -54,6 +54,7 @@ enum : uint32_t {
   kPowerPins,
   kUsbPower,
   kPhy,
+  kCrossbar,
   kControllerEnd,
   kConnectorEnd,
   kScratch
@@ -202,6 +203,13 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.begin("bw-scratch@28e3d0000").cells("reg", {2, 0x8e3d0000, 0, 0x4000});
   tree.cells("phandle", {kScratch}).end();
 
+  // The HDMI port's, which shares the other's registers in that node and has what connects it.
+  tree.begin("dcp@289c00000").text("compatible", "apple,t6000-dcpext");
+  tree.cells("reg", {2, 0x89c00000, 0, 0x4000}).cells("apple,bw-scratch", {kScratch, 0, 4, 0x990});
+  tree.cells("phys", {kPhy, 6}).cells("mux-controls", {kCrossbar, 0}).end();
+  tree.begin("mux@130304c000").text("compatible", "apple,t6000-display-crossbar");
+  tree.cells("reg", {0x13, 0x304c000, 0, 0x4000}).cells("phandle", {kCrossbar}).end();
+
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
   tree.begin("dangling@3").text("compatible", "test,dangling").cells("reg", {0, 0x3000, 0, 4});
@@ -260,7 +268,8 @@ void devices(const Tree &tree) {
   check("nor what the kernel or the service has",
         !has("/chosen/framebuffer@0") && !has("/soc/dart@1") && !has("/soc/power@28e580000"));
   check("nor what only serves another device",
-        !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000") && !has("/soc/phy@703000000"));
+        !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000") && !has("/soc/phy@703000000") &&
+            !has("/soc/mux@130304c000"));
   check("the flash chip's controller is no device", !has("/soc/spi@39b104000"));
   check("nor the power chips' bus or the Secure Enclave",
         !has("/soc/spmi@2920a1300") && !has("/soc/sep@25e400000"));
@@ -305,6 +314,9 @@ void companions(const Tree &tree) {
   auto scratch = tree.companion("/soc/dcp@38bc00000", "apple,bw-scratch");
   check("one that is not compatible with anything",
         scratch && (scratch->registers == 2) && (scratch->registerCount == 1));
+  auto crossbar = tree.companion("/soc/dcp@289c00000", "mux-controls");
+  check("one after a device's others",
+        crossbar && (crossbar->registers == 3) && (crossbar->registerCount == 1));
   check("a device with no mailbox", !tree.companion("/soc/spi@39b10c000", "mboxes"));
   check("a property that names something else", !tree.companion(disk, "power-domains"));
 
