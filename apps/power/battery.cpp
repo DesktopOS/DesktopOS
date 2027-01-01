@@ -101,8 +101,13 @@ void show(const desktop::power::Status &status) {
       continue;
     }
 
-    printf("%s: %s %s, %s", battery.path.c_str(), battery.model.c_str(), battery.serial.c_str(),
-           state(battery));
+    printf("%s: ", battery.path.c_str());
+    for (const auto &part : {battery.model, battery.serial}) {
+      if (!part.empty()) {
+        printf("%s, ", part.c_str());
+      }
+    }
+    printf("%s", state(battery));
     if (battery.percent != 255) {
       printf(", %u%%", battery.percent);
     }

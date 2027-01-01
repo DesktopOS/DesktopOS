@@ -1439,9 +1439,23 @@ Nothing translates the addresses this SSD uses, so those two filters are what co
 [AppleSmc](applesmc/applesmc.cpp) handles `dt:apple,smc`, the system management controller of an Apple
 silicon Mac: a [coprocessor](rtkit/README.md) that runs its power, battery and fans, whose values are
 *keys* of four letters. It presents the `firmware` class, as the [ACPI service](../services/acpi/acpi.md)
-does on a PC, and implements one thing of that interface: turning the machine off. It writes one key,
-`MBSE`, which says what the machine is about to do, and answers that there is no battery, no lid and
-no sleep.
+does on a PC, with the battery, the charger, the lid, the power button and turning the machine off. It
+answers that there is no sleep.
+
+It writes two keys: `MBSE`, which says what the machine is about to do, and once as it starts `NTAP`,
+which has the SMC send a notice when something happens. A notice says what it is about, and the driver
+passes it on as an event; callers then read what they want to know. Charging and the fans are left to
+the SMC.
+
+- **The battery** is read on each call ([keys.cpp](applesmc/keys.cpp)), in mAh. Its remaining charge
+  comes with its two bytes in either order, by the version of the SMC's firmware, and the order that
+  agrees with the percentage is taken.
+- **The sensors** are those the devicetree names under `apple,smc-hwmon`, of its temperatures, fans and
+  power, without the ones the SMC does not have. They make the `sensors` class
+  ([sensors.md](sensors.md)).
+- **The time** is the SMC's clock and an offset the power chip keeps. The kernel has no clock to read on
+  a Mac, so the driver sets the system's when it starts, unless something has by then. The offset is
+  never written, so a time set here does not outlast the machine being turned off.
 
 A Mac also keeps a few values about starts and stops in its power chip, which outlast both. No driver
 can reach that chip, so AppleSmc asks the Devicetree service to read and set them

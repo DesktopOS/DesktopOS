@@ -6,303 +6,46 @@
  *   The system management controller of a Mac
  *   Desktop Drivers
  **********************************************************/
-#include "../rtkit/coprocessor.h"
+#include "../sensors/sensors.h"
+#include "controller.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
-#include <base/async.h>
-#include <base/channel.h>
-#include <base/executor.h>
-#include <base/handle.h>
 #include <base/log.h>
-#include <base/pageset.h>
-#include <base/process.h>
-#include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <base/timer.h>
 #include <base/waiters.h>
-#include <chrono>
-#include <cstdint>
-#include <device.capnp.h>
-#include <device.rpc.h>
-#include <devicetree.capnp.h>
-#include <devicetree.rpc.h>
-#include <memory>
-#include <optional>
+#include <exception>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <string>
-#include <vector>
 
-// The system management controller (SMC), a coprocessor that runs a Mac's power, battery and fans,
-// and is asked here for one thing: to turn the machine off. Its node also names the values the
-// machine's power chip keeps about starts and stops. See drivers/README.md#a-macs-smc.
+// The services of a Mac's SMC: the machine's firmware, as the system asks for it, and its sensors.
+// See drivers/README.md#a-macs-smc.
 namespace desktop::apple_smc {
-namespace {
-// Its own endpoint, whose messages are a command, an identifier the answer repeats, how many bytes
-// the command moves and the key it is for. The bytes are in the coprocessor's memory.
-constexpr uint32_t kEndpoint = 32;
-constexpr uint8_t kWriteKey = 0x11;
-constexpr uint8_t kWhereMemoryIs = 0x17;
-constexpr uint8_t kNotification = 0x18;
-constexpr unsigned kIdentifierShift = 12;
-constexpr uint64_t kIdentifierMask = 0xf;
-constexpr unsigned kSizeShift = 16;
-constexpr unsigned kKeyShift = 32;
+// What has happened, which every caller hears of: how many events there were and the latest.
+struct Events {
+  explicit Events(base::Executor &executor) : waiters(executor) {}
 
-// How long it may take to answer, and how often to look.
-constexpr unsigned kLooks = 1000;
-constexpr std::chrono::microseconds kLook{1000};
-
-// How long the machine is given to turn off once the SMC has answered that it will, which it does
-// first.
-constexpr std::chrono::seconds kTurningOff{10};
-
-// A key or a value of four letters.
-constexpr uint32_t letters(const char (&name)[5]) {
-  return (uint32_t{static_cast<uint8_t>(name[0])} << 24) |
-         (uint32_t{static_cast<uint8_t>(name[1])} << 16) |
-         (uint32_t{static_cast<uint8_t>(name[2])} << 8) | static_cast<uint8_t>(name[3]);
-}
-
-// The key that says what the machine is about to do, which is the only one written, and its values:
-// that it will turn off, and to do so now.
-constexpr uint32_t kMachineState = letters("MBSE");
-constexpr uint32_t kWillTurnOff = letters("offw");
-constexpr uint32_t kTurnOff = letters("off1");
-
-// The node under its own that names the power chip's values, and what it calls them: the stage the
-// last start reached, whether the machine is to stay off, and how many starts failed or panicked.
-constexpr char kRestarter[] = "dt:apple,smc-reboot";
-constexpr char kStage[] = "boot_stage";
-constexpr char kStayOff[] = "shutdown_flag";
-constexpr char kFailedStarts[] = "boot_error_count";
-constexpr char kPanics[] = "panic_count";
-} // namespace
-
-class Controller {
-public:
-  Controller(base::Executor &executor, std::string name, base::Channel transport)
-      : executor_(executor), name_(std::move(name)), lock_(executor),
-        transport_(executor, std::move(transport), rpc::DevicetreeNode::kInterfaceId),
-        node_(transport_) {
-    transport_.start();
+  void add(Notice notice) {
+    latest = (notice == Notice::kPowerButton) ? ::Event::POWER_BUTTON
+             : (notice == Notice::kLid)       ? ::Event::LID_CHANGED
+                                              : ::Event::BATTERY_CHANGED;
+    ++count;
+    waiters.notify();
   }
 
-  const std::string &name() const { return name_; }
+  base::Waiters waiters;
 
-  base::Async<bool> start(rpc::DeviceManager::Client &manager, uint64_t memoryAddress,
-                          const char *&reason) {
-    memory_ = co_await rtkit::window(manager, 1);
-    memoryAddress_ = memoryAddress;
-    auto mailbox = co_await rtkit::companion(node_, manager, "mboxes");
-    if (!memory_.base() || !mailbox) {
-      reason = "its registers are not all there";
-      co_return false;
-    }
-    auto powered = co_await node_.powerOnRequest().send();
-    if (!powered.ok()) {
-      reason = "it has no power";
-      co_return false;
-    }
-
-    // It logs to memory of its own, so it is given none.
-    rtkit::Host host;
-    host.allocate = [](size_t) { return std::nullopt; };
-    host.find = [this](uint64_t address, size_t size) { return find(address, size); };
-    host.log = [this](const std::string &line) {
-      base::logDebug("%s: %s", name_.c_str(), line.c_str());
-    };
-    coprocessor_ = std::make_unique<rtkit::Coprocessor>(executor_, name_, std::move(*mailbox),
-                                                        std::move(host));
-    if (!co_await coprocessor_->start()) {
-      reason = coprocessor_->failure().c_str();
-      co_return false;
-    }
-    if (!coprocessor_->open(kEndpoint, [this](uint64_t message) { take(message); })) {
-      reason = "it has no endpoint for keys";
-      co_return false;
-    }
-
-    // The one answer that is an address and nothing else.
-    auto where = co_await ask(kWhereMemoryIs, 0, 0);
-    values_ = where ? find(*where, sizeof(uint32_t)) : nullptr;
-    if (!values_) {
-      reason = "it did not say where its memory is";
-      co_return false;
-    }
-    if (co_await findChip()) {
-      (void)co_await forgetFailures();
-    }
-    co_return true;
-  }
-
-  // Returns only if the machine is still on. The SMC restarts it unless the power chip says that it
-  // is to stay off.
-  base::Async<bool> turnOff() {
-    if (!co_await write(kWillTurnOff)) {
-      co_return false;
-    }
-    (void)co_await setChip(kStage, 0);
-    (void)co_await setChip(kStayOff, 1);
-    if (!co_await write(kTurnOff)) {
-      co_return false;
-    }
-    auto timer = base::Timer::create();
-    timer.setAfter(kTurningOff);
-    (void)co_await base::Awaitable(executor_, timer.handle());
-    base::logError("%s did not turn the machine off.", name_.c_str());
-    co_return false;
-  }
-
-  // Has the next start taken as one that was asked for, rather than as one after a failure.
-  base::Async<bool> expectRestart() {
-    auto stage = co_await setChip(kStage, 0);
-    co_return co_await setChip(kStayOff, 0) && stage;
-  }
-
-private:
-  // Finds the node that names the power chip's values. Without it the machine can only be asked to
-  // turn off.
-  base::Async<bool> findChip() {
-    auto children = co_await node_.childrenRequest().send();
-    if (!children.ok()) {
-      co_return false;
-    }
-    for (auto child : children.results().getChildren()) {
-      for (auto identifier : child.getIdentifiers()) {
-        if (identifier != kRestarter) {
-          continue;
-        }
-        auto request = node_.childRequest();
-        request.setName(child.getName());
-        auto opened = co_await request.send();
-        if (!opened.ok()) {
-          co_return false;
-        }
-        chipTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.node.take(),
-                                                             rpc::DevicetreeNode::kInterfaceId);
-        chip_ = std::make_unique<rpc::DevicetreeNode::Client>(*chipTransport_);
-        chipTransport_->start();
-        co_return true;
-      }
-    }
-    co_return false;
-  }
-
-  // The firmware counts starts that fail, and enough of them have it start its recovery system in
-  // place of this one.
-  base::Async<bool> forgetFailures() {
-    auto failed = co_await chip(kFailedStarts);
-    auto panicked = co_await chip(kPanics);
-    if (failed || panicked) {
-      base::logWarning("%s: the firmware counted %u failed start(s) and %u panic(s).",
-                       name_.c_str(), failed, panicked);
-    }
-    auto cleared = !failed || co_await setChip(kFailedStarts, 0);
-    co_return (!panicked || co_await setChip(kPanics, 0)) && cleared;
-  }
-
-  // A value of the power chip's, or zero if it cannot be read.
-  base::Async<uint8_t> chip(const char *which) {
-    auto request = chip_->chipValueRequest();
-    request.setName(which);
-    auto answer = co_await request.send();
-    if (!answer.ok()) {
-      base::logError("%s: the power chip's %s could not be read (%ld).", name_.c_str(), which,
-                     static_cast<long>(answer.status()));
-      co_return 0;
-    }
-    co_return answer.results().getValue();
-  }
-
-  base::Async<bool> setChip(const char *which, uint8_t value) {
-    if (!chip_) {
-      co_return false;
-    }
-    auto request = chip_->setChipValueRequest();
-    request.setName(which);
-    request.setValue(value);
-    auto answer = co_await request.send();
-    if (!answer.ok()) {
-      base::logError("%s: the power chip's %s could not be set (%ld).", name_.c_str(), which,
-                     static_cast<long>(answer.status()));
-    }
-    co_return answer.ok();
-  }
-
-  volatile uint8_t *find(uint64_t address, size_t size) const {
-    if ((address < memoryAddress_) || (address - memoryAddress_ > memory_.size()) ||
-        (size > memory_.size() - (address - memoryAddress_))) {
-      return nullptr;
-    }
-    return memory_.base() + (address - memoryAddress_);
-  }
-
-  void take(uint64_t message) {
-    if ((message & 0xff) != kNotification) {
-      answer_ = message;
-    }
-  }
-
-  // Sends a command and waits for its answer.
-  base::Async<std::optional<uint64_t>> ask(uint8_t command, uint32_t key, uint16_t size) {
-    auto held = co_await lock_.lock();
-    answer_.reset();
-    identifier_ = (identifier_ + 1) & kIdentifierMask;
-    coprocessor_->send(kEndpoint, command | (identifier_ << kIdentifierShift) |
-                                      (uint64_t{size} << kSizeShift) |
-                                      (uint64_t{key} << kKeyShift));
-    auto timer = base::Timer::create();
-    for (unsigned looks = 0; !answer_ && (looks < kLooks); ++looks) {
-      timer.setAfter(kLook);
-      (void)co_await base::Awaitable(executor_, timer.handle());
-    }
-    co_return answer_;
-  }
-
-  // Writes the machine's state, which nothing else here writes.
-  base::Async<bool> write(uint32_t state) {
-    *reinterpret_cast<volatile uint32_t *>(values_) = state;
-    auto answer = co_await ask(kWriteKey, kMachineState, sizeof(state));
-    if (!answer) {
-      base::logError("%s did not answer.", name_.c_str());
-      co_return false;
-    }
-    if (auto error = *answer & 0xff) {
-      base::logError("%s refused to turn the machine off: %#llx.", name_.c_str(),
-                     static_cast<unsigned long long>(error));
-      co_return false;
-    }
-    co_return true;
-  }
-
-  base::Executor &executor_;
-  std::string name_;
-  base::AsyncMutex lock_;
-  base::rpc::Client transport_;
-  rpc::DevicetreeNode::Client node_;
-  std::unique_ptr<rtkit::Coprocessor> coprocessor_;
-
-  // The node that names the power chip's values, if there is one.
-  std::unique_ptr<base::rpc::Client> chipTransport_;
-  std::unique_ptr<rpc::DevicetreeNode::Client> chip_;
-
-  // The coprocessor's memory, and where in it a key's value goes.
-  rtkit::Registers memory_;
-  uint64_t memoryAddress_ = 0;
-  volatile uint8_t *values_ = nullptr;
-
-  uint64_t identifier_ = 0;
-  std::optional<uint64_t> answer_;
+  // Not zero before the first, so that a caller's first question is answered at once and it reads
+  // how the lid is before that changes.
+  uint64_t count = 1;
+  ::Event latest = ::Event::NONE;
 };
 
 // The interface of the machine's firmware (services/acpi/acpi.capnp), of which it has what stops
-// the machine. What it says of batteries, a lid and sleep is that there are none.
+// the machine, its battery, its charger and its lid. What it says of sleep is that there is none.
 class Firmware : public rpc::Acpi::Service {
 public:
-  Firmware(base::Executor &executor, Controller &controller)
-      : controller_(controller), events_(executor) {}
+  Firmware(Controller &controller, Events &events) : controller_(controller), events_(events) {}
 
   base::rpc::Handled powerOff(PowerOffContext context) override {
     base::logInfo("Turning the machine off.");
@@ -320,22 +63,63 @@ public:
     co_return;
   }
 
-  // Never answers, since there are no events.
   base::rpc::Handled watch(WatchContext context) override {
-    for (;;) {
-      co_await events_;
+    auto seen = context.params().getSeen();
+    while (events_.count == seen) {
+      co_await events_.waiters;
     }
+    context.results().setCount(events_.count);
+    context.results().setEvent(events_.latest);
+    context.reply();
+    co_return;
   }
 
   base::rpc::Handled batteries(BatteriesContext context) override {
+    BatteryKeys keys;
+    keys.percent = co_await controller_.number(letters("BUIC"));
+    keys.remaining = co_await controller_.number(letters("B0RM"));
+    keys.full = co_await controller_.number(letters("B0FC"));
+    keys.design = co_await controller_.number(letters("B0DC"));
+    keys.millivolts = co_await controller_.number(letters("B0AV"));
+    keys.milliamps = co_await controller_.number(letters("B0AC"));
+    keys.cycles = co_await controller_.number(letters("B0CT"));
+    keys.untilEmpty = co_await controller_.number(letters("B0TE"));
+    keys.untilFull = co_await controller_.number(letters("B0TF"));
+    keys.almostEmpty = co_await controller_.number(letters("BCF0"));
+
+    if (auto battery = batteryFrom(keys)) {
+      auto into = context.results().initBatteries(1)[0];
+      into.setPath(controller_.name().c_str());
+      into.setInstalled(true);
+      into.setDischarging(battery->discharging);
+      into.setCharging(battery->charging);
+      into.setCritical(battery->critical);
+      into.setRemaining(battery->remaining);
+      into.setLastFull(battery->lastFull);
+      into.setDesignCapacity(battery->designCapacity);
+      into.setPercent(battery->percent);
+      into.setRate(battery->rate);
+      into.setSeconds(battery->seconds);
+      into.setVoltage(battery->voltage);
+      into.setCycles(battery->cycles);
+    }
     context.reply();
     co_return;
   }
+
+  // Which charger is in use is not zero while there is one.
   base::rpc::Handled acAdapter(AcAdapterContext context) override {
+    auto charger = co_await controller_.number(letters("CHIS"));
+    context.results().setPresent(charger.has_value());
+    context.results().setOnline(charger.value_or(0) != 0);
     context.reply();
     co_return;
   }
+
   base::rpc::Handled lid(LidContext context) override {
+    auto shut = co_await controller_.number(letters("MSLD"));
+    context.results().setPresent(shut.has_value());
+    context.results().setOpen(!shut.value_or(0));
     context.reply();
     co_return;
   }
@@ -350,17 +134,57 @@ public:
 
 private:
   Controller &controller_;
-  base::Waiters events_;
+  Events &events_;
 };
+
+// What the devicetree says there is to measure, as it stands.
+base::Async<sensors::Report> measure(Controller &controller) {
+  sensors::Report report{.device = "System board", .readings = {}};
+  for (const auto &sensor : controller.sensors()) {
+    auto value = co_await controller.read(sensor.key);
+    auto amount = value ? thousandths(*value) : std::nullopt;
+    if (!amount) {
+      continue;
+    }
+    sensors::Reading reading{.name = sensor.name, .value = *amount};
+    switch (sensor.kind) {
+    case Sensor::Kind::kTemperature:
+      reading.kind = ::SensorKind::TEMPERATURE;
+      break;
+    case Sensor::Kind::kPower:
+      reading.kind = ::SensorKind::POWER;
+      break;
+    case Sensor::Kind::kFan:
+      reading.kind = ::SensorKind::FAN;
+      reading.value /= 1000;
+      if (auto highest = sensor.highest ? co_await controller.read(sensor.highest) : std::nullopt) {
+        if (auto speed = thousandths(*highest)) {
+          reading.high = *speed / 1000;
+        }
+      }
+      break;
+    }
+    report.readings.push_back(std::move(reading));
+  }
+  co_return report;
+}
 
 class Callers : public rpc::DeviceProvider::Service {
 public:
   Callers(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller) {}
+      : executor_(executor), controller_(controller), events_(executor),
+        sensors_(executor, [this] { return measure(controller_); }) {
+    controller_.onNotice([this](Notice notice) { events_.add(notice); });
+  }
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller =
-        std::make_unique<Caller>(executor_, controller_, context.paramHandles.client.take());
+    if (context.params().getClass() == "sensors") {
+      sensors_.serve(context.paramHandles.client.take());
+      context.reply();
+      co_return;
+    }
+    auto caller = std::make_unique<Caller>(executor_, controller_, events_,
+                                           context.paramHandles.client.take());
     caller->server.start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -369,14 +193,16 @@ public:
 
 private:
   struct Caller {
-    Caller(base::Executor &executor, Controller &controller, base::Channel client)
-        : firmware(executor, controller), server(executor, std::move(client), firmware) {}
+    Caller(base::Executor &executor, Controller &controller, Events &events, base::Channel client)
+        : firmware(controller, events), server(executor, std::move(client), firmware) {}
     Firmware firmware;
     rpc::Acpi::Server server;
   };
 
   base::Executor &executor_;
   Controller &controller_;
+  Events events_;
+  sensors::Provider sensors_;
   std::vector<std::unique_ptr<Caller>> callers_;
 };
 
@@ -422,6 +248,9 @@ public:
                                                                    bound.callers);
     bound.provider->start();
     base::logInfo("Took %s: Apple SMC.", bound.controller.name().c_str());
+    if (!bound.controller.sensors().empty()) {
+      context.results().initPresents(1).set(0, "sensors");
+    }
     context.handles.provider = std::move(pair.second);
     context.reply();
     co_return;

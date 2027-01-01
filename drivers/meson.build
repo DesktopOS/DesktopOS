@@ -148,7 +148,13 @@ if arch == 'aarch64'
       'rtkit/coprocessor.cpp',
       'rtkit/protocol.cpp',
     ),
-    'AppleSmc': files('applesmc/applesmc.cpp', 'rtkit/coprocessor.cpp', 'rtkit/protocol.cpp'),
+    'AppleSmc': files(
+      'applesmc/applesmc.cpp',
+      'applesmc/controller.cpp',
+      'applesmc/keys.cpp',
+      'rtkit/coprocessor.cpp',
+      'rtkit/protocol.cpp',
+    ),
     'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp'),
     'AppleSpiHid': files(
       'applespihid/applespihid.cpp',
@@ -161,7 +167,16 @@ if arch == 'aarch64'
   program_schemas += {
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
     'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
-    'AppleSmc': ['device', 'devicetree', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
+    'AppleSmc': [
+      'device',
+      'devicetree',
+      'gpio',
+      'acpi',
+      'power',
+      'sensors',
+      'service_registry',
+      'logger',
+    ],
     'AppleSpi': ['device', 'devicetree', 'spi', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleSpiHid': [
       'device',
@@ -522,6 +537,15 @@ rtkit_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple coprocessor protocol', rtkit_test)
+
+# What the keys of a Mac's SMC say of its battery, buttons and clock.
+apple_smc_test = executable(
+  'apple-smc-test',
+  files('applesmc/keys_test.cpp', 'applesmc/keys.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple SMC keys', apple_smc_test)
 
 # Which blocks of a Mac's SSD its driver lets be written.
 write_guard_test = executable(
