@@ -161,10 +161,11 @@ struct IommuStreams {
   size_t unit = 0;
 };
 
-// A device that is no PCI function, by its first registers, and the streams it presents, each to a
-// unit of its own.
+// A device that is no PCI function, by its first registers, and the streams it presents, which may
+// share a unit.
 struct IommuDevice {
-  static constexpr size_t kMaxStreams = 2;
+  static constexpr size_t kMaxStreams = 3;
+  static constexpr size_t kMaxWindows = 6;
   struct Stream {
     size_t unit = 0;
     uint32_t stream = 0;
@@ -173,10 +174,21 @@ struct IommuDevice {
   uint64_t registers = 0;
   Stream streams[kMaxStreams];
   size_t streamCount = 0;
+
+  // Whether the boot loader left the device running, so that its units have power and translate for
+  // it already, through tables that have to be kept.
+  bool running = false;
+
+  // The end of the addresses it can use.
+  uint64_t addressEnd = uint64_t{1} << 32;
+
+  // The registers it reaches itself, which its units have to map for it.
+  MemoryRange windows[kMaxWindows];
+  size_t windowCount = 0;
 };
 
 struct IommuDescription {
-  static constexpr size_t kMaxUnits = 12;
+  static constexpr size_t kMaxUnits = 16;
   static constexpr size_t kMaxStreams = 8;
   static constexpr size_t kMaxDevices = 4;
   static constexpr size_t kMaxWindows = 4;

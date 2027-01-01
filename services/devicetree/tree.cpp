@@ -100,11 +100,14 @@ bool taken(const DevicetreeNode &node) {
 }
 
 // The parts that go to the device they serve rather than being devices themselves: the mailbox of
-// one of Apple's coprocessors, the filter that says which memory the SSD's may reach, and the PHY
-// of a USB-C port, which goes to the port's USB controller. A device has at most one of each.
+// one of Apple's coprocessors, the filter that says which memory the SSD's may reach, the PHY of a
+// USB-C port, which goes to the port's USB controller, and the registers in which a display says
+// how much of memory's bandwidth it needs. A device has at most one of each.
 struct CompanionKind {
   // The property naming it, in its first cell.
   const char *property;
+
+  // Null for one that is never taken for a device, since its node is not compatible with anything.
   const char *compatible;
 
   // The name of the one of its interrupts the device needs, or null for none.
@@ -114,11 +117,14 @@ constexpr CompanionKind kCompanions[] = {
     {"mboxes", "apple,asc-mailbox-v4", "recv-not-empty"},
     {"apple,sart", "apple,t6000-sart", nullptr},
     {"phys", "apple,t8103-atcphy", nullptr},
+    {"apple,bw-scratch", nullptr, nullptr},
 };
 
 bool isCompanion(const DevicetreeNode &node) {
   return std::any_of(std::begin(kCompanions), std::end(kCompanions),
-                     [&](const CompanionKind &kind) { return node.compatible(kind.compatible); });
+                     [&](const CompanionKind &kind) {
+                       return kind.compatible && node.compatible(kind.compatible);
+                     });
 }
 
 // Calls `visit` with each companion of a device and its kind.
@@ -126,7 +132,7 @@ template <typename Visit>
 void forEachCompanion(const FdtHeader *fdt, const DevicetreeNode &node, Visit &&visit) {
   for (const auto &kind : kCompanions) {
     withPhandle(fdt, node.cell(kind.property, 0), [&](const DevicetreeNode &companion) {
-      if (companion.compatible(kind.compatible)) {
+      if (!kind.compatible || companion.compatible(kind.compatible)) {
         visit(kind, companion);
       }
     });

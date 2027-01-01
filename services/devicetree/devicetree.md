@@ -70,6 +70,7 @@ part's own node for its properties:
 | `mboxes` | `apple,asc-mailbox-v4` | the mailbox of the device's coprocessor, with its `recv-not-empty` interrupt |
 | `apple,sart` | `apple,t6000-sart` | the filter that says which memory the SSD's coprocessor may reach |
 | `phys` | `apple,t8103-atcphy` | the PHY of the USB-C port a USB controller is behind |
+| `apple,bw-scratch` | any | the registers in which the built-in display's coprocessor says how much of memory's bandwidth it needs |
 
 ### Power domains
 

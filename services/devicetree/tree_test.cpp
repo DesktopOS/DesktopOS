@@ -55,7 +55,8 @@ enum : uint32_t {
   kUsbPower,
   kPhy,
   kControllerEnd,
-  kConnectorEnd
+  kConnectorEnd,
+  kScratch
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
@@ -194,6 +195,13 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.cells("reg", {7, 0x03000000, 0, 0x4c000, 7, 0x02a90000, 0, 0x4000});
   tree.cells("phandle", {kPhy}).cells("#phy-cells", {1}).end();
 
+  // A display's coprocessor, which names registers in a node that is not a device's.
+  tree.begin("dcp@38bc00000").text("compatible", "apple,t6000-dcp");
+  tree.cells("reg", {3, 0x8bc00000, 0, 0x4000, 3, 0x8a000000, 0, 0x3000000});
+  tree.cells("apple,bw-scratch", {kScratch, 0, 4, 0x988}).end();
+  tree.begin("bw-scratch@28e3d0000").cells("reg", {2, 0x8e3d0000, 0, 0x4000});
+  tree.cells("phandle", {kScratch}).end();
+
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
   tree.begin("dangling@3").text("compatible", "test,dangling").cells("reg", {0, 0x3000, 0, 4});
@@ -294,6 +302,9 @@ void companions(const Tree &tree) {
   auto filter = tree.companion(disk, "apple,sart");
   check("and its filter, which has no interrupt",
         filter && (filter->registers == 3) && !filter->interrupt);
+  auto scratch = tree.companion("/soc/dcp@38bc00000", "apple,bw-scratch");
+  check("one that is not compatible with anything",
+        scratch && (scratch->registers == 2) && (scratch->registerCount == 1));
   check("a device with no mailbox", !tree.companion("/soc/spi@39b10c000", "mboxes"));
   check("a property that names something else", !tree.companion(disk, "power-domains"));
 

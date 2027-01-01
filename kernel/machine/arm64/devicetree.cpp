@@ -570,34 +570,136 @@ std::optional<size_t> iommuUnit(const FdtHeader *fdt, uint32_t phandle,
   return description.unitCount++;
 }
 
-// A USB controller of a Mac's, which has one stream at each of two units. Left out unless the
-// kernel has both, since it may use either.
-void describeIommuDevice(const FdtHeader *fdt, const DevicetreeNode &node,
-                         IommuDescription &description) {
-  // A unit and one cell of stream.
-  constexpr uint32_t kEntryCells = 2;
+// Adds to `device` the streams `node` names in its `iommus`, only those at unit `only` if it is
+// given. False if there are none, or one is at a unit the kernel does not have.
+//
+// An entry is a unit, a stream and, where the unit's #iommu-cells says there is more, the addresses
+// the device can use: a start and a size of two cells each.
+bool describeStreams(const FdtHeader *fdt, const DevicetreeNode &node,
+                     IommuDescription &description, IommuDevice &device,
+                     std::optional<size_t> only = std::nullopt) {
+  constexpr uint32_t kRangeCells = 5;
   auto list = node.property("iommus");
-  IommuDevice device;
-  uint64_t size = 0;
-  if (!list || (list.cells() > kEntryCells * IommuDevice::kMaxStreams) ||
-      (description.deviceCount == IommuDescription::kMaxDevices) ||
-      !node.registers(0, device.registers, size)) {
-    return;
-  }
-  for (uint32_t at = 0; at + kEntryCells <= list.cells(); at += kEntryCells) {
-    auto unit = iommuUnit(fdt, list.cell(at), description);
-    if (!unit) {
-      return;
+  auto found = false;
+  for (uint32_t at = 0; list && (at + 1 < list.cells());) {
+    auto phandle = list.cell(at);
+    uint32_t cells = 1;
+    forEachNode(fdt, [&](const DevicetreeNode &unit) {
+      if (unit.phandle() != phandle) {
+        return false;
+      }
+      cells = unit.cell("#iommu-cells", 1);
+      return true;
+    });
+    if (!cells || (cells >= list.cells()) || (at + cells >= list.cells())) {
+      return false;
     }
-    device.streams[device.streamCount++] = {*unit, list.cell(at + 1)};
+
+    auto unit = iommuUnit(fdt, phandle, description);
+    if (!only || (unit == only)) {
+      if (!unit || (device.streamCount == IommuDevice::kMaxStreams)) {
+        return false;
+      }
+      device.streams[device.streamCount++] = {*unit, list.cell(at + 1)};
+      found = true;
+      if (cells == kRangeCells) {
+        device.addressEnd =
+            std::min(device.addressEnd, list.number(at + 2, 2) + list.number(at + 4, 2));
+      }
+    }
+    at += 1 + cells;
+  }
+  return found;
+}
+
+void addDevice(IommuDescription &description, const IommuDevice &device) {
+  if (description.deviceCount == IommuDescription::kMaxDevices) {
+    DbgPrintf(
+        "There are more than the %zu devices behind IOMMUs the kernel keeps; leaving out %llx",
+        IommuDescription::kMaxDevices, static_cast<unsigned long long>(device.registers));
+    return;
   }
   description.devices[description.deviceCount++] = device;
 }
+
+// A USB controller of a Mac's, which has one stream at each of two units. Left out unless the
+// kernel has both, since it may use either.
+void describeUsb(const FdtHeader *fdt, const DevicetreeNode &node, IommuDescription &description) {
+  IommuDevice device;
+  uint64_t size = 0;
+  if (node.registers(0, device.registers, size) &&
+      describeStreams(fdt, node, description, device)) {
+    addDevice(description, device);
+  }
+}
+
+// A Mac's display coprocessor, which the boot loader leaves running with the screen lit. What it is
+// given to show is read by three streams: its own, and two of the display's unit, which are its
+// DMA's, named by its child, and the display's, named by the node of the displays together. It
+// drives the display's registers itself, which are its windows after the first, and writes how much
+// of the memory's bandwidth it needs to one of the power manager's.
+void describeDisplay(const FdtHeader *fdt, const DevicetreeNode &node,
+                     IommuDescription &description) {
+  IommuDevice device;
+  device.running = true;
+  uint64_t size = 0;
+  if (!node.registers(0, device.registers, size) ||
+      !describeStreams(fdt, node, description, device)) {
+    return;
+  }
+
+  auto complete = false;
+  forEachNode(fdt, [&](const DevicetreeNode &child) {
+    if (strcmp(child.name(), "piodma") || (child.parent()->phandle() != node.phandle())) {
+      return false;
+    }
+    complete = describeStreams(fdt, child, description, device);
+    return true;
+  });
+  if (!complete) {
+    return;
+  }
+
+  auto display = device.streams[device.streamCount - 1].unit;
+  complete = false;
+  forEachNode(fdt, [&](const DevicetreeNode &displays) {
+    if (!displays.compatible("apple,display-subsystem")) {
+      return false;
+    }
+    complete = describeStreams(fdt, displays, description, device, display);
+    return true;
+  });
+  if (!complete) {
+    return;
+  }
+
+  MemoryRange window;
+  for (uint32_t i = 1; node.registers(i, window.start, window.size); ++i) {
+    collect(window, device.windows, std::size(device.windows), device.windowCount);
+  }
+  if (auto scratch = node.property("apple,bw-scratch")) {
+    forEachNode(fdt, [&](const DevicetreeNode &manager) {
+      if (manager.phandle() != scratch.cell(0)) {
+        return false;
+      }
+      if (manager.registers(scratch.cell(1), window.start, window.size)) {
+        collect(window, device.windows, std::size(device.windows), device.windowCount);
+      }
+      return true;
+    });
+  }
+  if (device.windowCount > std::size(device.windows)) {
+    DbgPrintf("The display has more than the %zu windows the kernel keeps; leaving it out",
+              std::size(device.windows));
+    return;
+  }
+  addDevice(description, device);
+}
 } // namespace
 
-// Only what is in front of PCIe and of a Mac's USB controllers. QEMU's virt board has no other
-// unit, and the many others of a Mac belong to devices whose drivers, if there are any, have no
-// memory of their own to give away.
+// Only what is in front of PCIe, and of a Mac's USB controllers and built-in display. QEMU's virt
+// board has no other unit, and the many others of a Mac belong to devices whose drivers, if there
+// are any, have no memory of their own to give away.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   // iommu-map entries: requester base, unit phandle, one cell of stream base (both kinds'
   // #iommu-cells), count.
@@ -636,7 +738,9 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
 
   forEachNode(fdt, [&](const DevicetreeNode &node) {
     if (node.compatible("apple,t8103-dwc3") && node.enabled()) {
-      describeIommuDevice(fdt, node, description);
+      describeUsb(fdt, node, description);
+    } else if (node.compatible("apple,t6000-dcp") && node.enabled()) {
+      describeDisplay(fdt, node, description);
     }
     return false;
   });

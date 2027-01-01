@@ -1,8 +1,8 @@
 # A translation per device
 
 The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi or Intel's VT-d on the PC,
-QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports and USB controllers, so each
-device behind one reaches only memory allocated for it and, on the PC, raises only the message
+QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports, USB controllers and built-in
+display, so each device behind one reaches only memory allocated for it and, on the PC, raises only the message
 interrupts created for it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
 [vt_d.cpp](machine/pc/vt_d.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp),
 [dart.cpp](machine/arm64/dart.cpp)). The Device
@@ -51,8 +51,9 @@ device is left as firmware left it ([The kernel's part](#the-kernels-part)).
 A platform device, one ACPI or the devicetree names rather than PCI, has no requester of its own.
 The Device Manager passes where its registers are (`DeviceDescription::registers`), and the unit that
 knows a device there answers with the requester the kernel gave it, in PCI segment `kDeviceSegment`,
-which no PCI host has (`Unit::requesterAt`). A Mac's USB controllers are the ones it does this for,
-from their nodes' `iommus` properties. The HP's IVRS names a platform device too, an SD host controller
+which no PCI host has (`Unit::requesterAt`). A Mac's USB controllers and the coprocessor of its
+[built-in display](#a-device-that-is-running) are the ones it does this for, from their nodes'
+`iommus` properties. The HP's IVRS names a platform device too, an SD host controller
 no driver serves ([The HP](#what-the-hps-firmware-describes)); the XPS and the virt board have none.
 
 ### Device addresses
@@ -96,6 +97,25 @@ need no change, since their transfers go through memory allocated this way.
 An untranslated device, one that no IOMMU the kernel drives sits in front of, keeps today's
 behavior: its addresses are physical, a contiguous run is contiguous memory, and nothing limits what
 it reaches.
+
+### A device that is running
+
+The boot loader leaves a Mac's built-in display lit, with its coprocessor running and the two DARTs in
+front of them translating. Those DARTs are locked: where a stream's tables are cannot be changed until the
+machine restarts. So the kernel keeps the tables as they are and adds to them
+([dart.cpp](machine/arm64/dart.cpp)):
+
+- **Three streams are one device:** the coprocessor's own, its DMA's and the display's. Each has tables of
+  its own, and an allocation is entered in all three at the same address, since what the driver is given
+  to show is written by one and read by another.
+- **Its device addresses** are those where no stream had anything, in steps of the 32 MB a lower table
+  covers. No lower table of the boot loader's is ever written.
+- **The display's registers,** which the coprocessor drives itself, and the one it says its need of
+  memory's bandwidth in, are mapped for its own stream at the low 32 bits of their physical addresses,
+  which is where its driver tells it they are. They are the ones its devicetree node names.
+
+If any of it is not as the kernel expects, such as a stream that does not translate, the kernel leaves
+those DARTs alone, and the coprocessor's driver then fails to start it.
 
 ### Mapping and unmapping
 
@@ -248,7 +268,8 @@ Discovery prints what it finds at boot in every build:
   only a unit that is coherent (`dma-coherent`, and IDR0 says so), since it writes tables and queues
   through the direct map; one that is not is left as firmware left it, with a line saying why.
 - **A Mac.** The `apple,t6000-dart` nodes the PCIe node's `iommu-map` names, one in front of each
-  port, and those the `iommus` of each USB controller names, two to a controller. The DARTs of the
+  port, those the `iommus` of each USB controller names, two to a controller, and those of the
+  built-in display's coprocessor, its `piodma` child and the display at the same DART. The DARTs of the
   chip's other devices are not taken.
 
 Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
@@ -261,7 +282,8 @@ device table holds but [those the kernel keeps](#interrupts); a VT-d root table 
 table with no valid entry, so that the unit refuses the requester's accesses and records them. The
 kernel does no DMA of its own, so nothing it needs stops. A device firmware left mastering, such as
 an xHCI controller under the firmware's legacy USB support, faults until its driver resets it.
-Firmware that left the IOMMU enabled at the hand-off is disabled and programmed afresh. The kernel
+Firmware that left the IOMMU enabled at the hand-off is disabled and programmed afresh, except the
+DARTs of [a display that is running](#a-device-that-is-running). The kernel
 also takes down VT-d's protected memory regions, firmware's barrier from before translation starts,
 once its unit translates. An AMD-Vi unit whose IVRS has IVMD entries, or a VT-d unit in front of a
 device an RMRR names, is left as firmware left it, with a line saying so. On the PC this happens in
@@ -388,6 +410,8 @@ Only the PC suspends; the virt board's SMMUv3 keeps its state for as long as the
 - **A GPU's address translation cache.** Where firmware says a device needs its own, as the XPS's
   does of the GPU and NPU, the hardware trusts the translations the device keeps, so a device that
   is itself malicious, rather than its driver, could use one it made up.
+- **What a Mac's display had.** Its coprocessor keeps what the boot loader entered for it, which is its own
+  firmware's memory and the boot loader's screen, and reaches the display's registers.
 - **Before translation starts:** the firmware and the boot loader.
 - **What a device writes into its own memory.** A confined device can still hand its driver
   malformed rings and completions. For the threat model to include a device's firmware, and not
@@ -486,7 +510,8 @@ From Linux on the XPS 13 DX13260, captured on 2026-11-29, with DMAR decoded as t
 - **DART on the Mac model.** `tools/run.py test aarch64 --headless --mac --iommu dart --tests
   iommu,iommuHeldMemory` puts a device of the model's behind a DART and a PCIe port it models too. It
   makes the same checks as the test device described below, and that a message interrupt arrives after
-  each transfer.
+  each transfer. With `--hardware` the model has the built-in display's DARTs, locked and translating, and
+  stops the run if the kernel changes what it found there or the display is sent where it does not reach.
 - **AMD-Vi under QEMU.** QEMU 11.1.2's `amd-iommu` builds an IVRS for its unit, which the kernel
   finds: one IVHD of type 11h with an entry for each function and the I/O APIC as 00:14.0, and no
   HPET, alias or ACPI device, so the HP's table is the one that exercises those. Its model
