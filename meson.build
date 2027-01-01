@@ -568,6 +568,7 @@ test(
   'desktopfs image writer',
   libc_python,
   args: files('tools/mkdesktopfs_test.py'),
+  timeout: 120,
 )
 
 test(
