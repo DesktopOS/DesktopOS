@@ -135,7 +135,9 @@ endif
 
 # The drivers of an Apple laptop: its SSD and its SMC, which are coprocessors (drivers/README.md), and
 # its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
-# (drivers/i2c.md#spi). Its PCIe host is PciBus's, but for bringing up the ports.
+# (drivers/i2c.md#spi). Its PCIe host is PciBus's, but for bringing up the ports. Its USB-C ports are
+# AppleUsb's to bring up as AppleTypeC, over AppleI2c, says what is in them, and their controllers
+# Xhci's (drivers/README.md#a-macs-usb-c-ports).
 if arch == 'aarch64'
   program_sources += {
     'PciBus': program_sources['PciBus'] + files(
@@ -145,6 +147,7 @@ if arch == 'aarch64'
       'registers/registers.cpp',
     ),
     'AppleGpio': files('applegpio/applegpio.cpp'),
+    'AppleI2c': files('applei2c/applei2c.cpp', 'firmware/firmware.cpp', 'firmware/pins.cpp'),
     'AppleNvme': files(
       '../services/volumes/guidtable.cpp',
       'applenvme/applenvme.cpp',
@@ -171,9 +174,18 @@ if arch == 'aarch64'
       'hid/report.cpp',
       'hid/functions.cpp',
     ),
+    'AppleTypeC': files('appletypec/appletypec.cpp', 'firmware/firmware.cpp'),
+    'AppleUsb': files(
+      'appleusb/appleusb.cpp',
+      'appleusb/core.cpp',
+      'appleusb/phy.cpp',
+      'firmware/firmware.cpp',
+      'registers/registers.cpp',
+    ),
   }
   program_schemas += {
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
+    'AppleI2c': ['device', 'devicetree', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
     'AppleSmc': [
       'device',
@@ -198,14 +210,48 @@ if arch == 'aarch64'
       'service_registry',
       'logger',
     ],
+    'AppleTypeC': [
+      'device',
+      'devicetree',
+      'i2c',
+      'usbc',
+      'gpio',
+      'acpi',
+      'power',
+      'service_registry',
+      'logger',
+    ],
+    'AppleUsb': [
+      'device',
+      'devicetree',
+      'usb',
+      'usbc',
+      'gpio',
+      'acpi',
+      'power',
+      'service_registry',
+      'logger',
+    ],
   }
-  service_programs += ['AppleGpio', 'AppleNvme', 'AppleSmc', 'AppleSpi', 'AppleSpiHid']
+  service_programs += [
+    'AppleGpio',
+    'AppleI2c',
+    'AppleNvme',
+    'AppleSmc',
+    'AppleSpi',
+    'AppleSpiHid',
+    'AppleTypeC',
+    'AppleUsb',
+  ]
   package_manifests += files(
     'applegpio/applegpio.json',
+    'applei2c/applei2c.json',
     'applenvme/applenvme.json',
     'applesmc/applesmc.json',
     'applespi/applespi.json',
     'applespihid/applespihid.json',
+    'appletypec/appletypec.json',
+    'appleusb/appleusb.json',
   )
 endif
 
@@ -421,6 +467,7 @@ capnp_schemas += {
   'spi': 'drivers/spi.capnp',
   'tpm': 'drivers/tpm.capnp',
   'usb': 'drivers/usb.capnp',
+  'usbc': 'drivers/usbc.capnp',
   'pci': 'drivers/pci.capnp',
   'wireless': 'drivers/wireless.capnp',
 }
@@ -563,6 +610,25 @@ apple_smc_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple SMC keys', apple_smc_test)
+
+# What the chip that runs a Mac's USB-C port says is in it, and the two registers of it that may be
+# written.
+apple_typec_test = executable(
+  'apple-typec-test',
+  files('appletypec/chip_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple USB-C port chip', apple_typec_test)
+
+# The order in which a Mac's USB-C port is brought up and turned off.
+apple_usb_test = executable(
+  'apple-usb-test',
+  files('appleusb/port_test.cpp', 'appleusb/core.cpp', 'appleusb/phy.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple USB-C port', apple_usb_test)
 
 # Which blocks of a Mac's SSD its driver lets be written.
 write_guard_test = executable(

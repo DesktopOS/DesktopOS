@@ -33,6 +33,10 @@ enum DomainName : unsigned {
   kPcieDeviceReference,
   kPcieDevices,
   kPcieSystem,
+  kI2c0,
+  kPort0Common,
+  kPort0Always,
+  kPort0,
   kDomainCount
 };
 

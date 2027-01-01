@@ -17,11 +17,11 @@ PCI 8086:4d51 (LPSS I2C) ───────────┘                   
                                                           compositor
 ```
 
-Neither QEMU machine has an I2C bus. The I2C drivers are x86-64 only, since what is on an
-I2C bus is described in the ACPI namespace. The SPI drivers are for ARM machines, whose
-[devicetree](../services/devicetree/devicetree.md) describes what is on an SPI bus, and the
-[Mac model](../tools/macmodel/README.md) has the devices. The HID layer above them is not
-tied to a bus or an architecture.
+Neither QEMU machine has an I2C bus. The drivers above are x86-64 only, since what is on
+their buses is described in the ACPI namespace. Those for [Apple's I2C controllers](#apples-i2c-controllers)
+and for SPI are for ARM machines, whose [devicetree](../services/devicetree/devicetree.md)
+describes what is on a bus, and the [Mac model](../tools/macmodel/README.md) has the devices. The
+HID layer above them is not tied to a bus or an architecture.
 
 ## Who publishes an I2C device
 
@@ -125,6 +125,21 @@ same controller, `GPP_E_18`, configured as the touchpad's is. Firmware picks TPL
 variable (`TLTP`) among `LXT2021`, `LXST2023` and `LXST2024`; I2cHid binds each by `PNP0C50`.
 Linux's reads of the pad's descriptor and reports use the repeated start.
 
+## Apple's I2C controllers
+
+[AppleI2c](applei2c/applei2c.cpp) drives the controllers in Apple's processors (`dt:apple,i2c`), whose
+registers are those of OpenBSD's `apliic.c` (ISC). It asks its `DevicetreeNode` for the devices on the
+bus and publishes each with an `I2cDevice` bound to its address, whether or not there is a driver for
+it. A controller gets its power and its pins at the first transfer, so one whose devices nothing uses
+is never turned on.
+
+The driver puts a whole transfer in the controller's FIFO, which holds writes and reads of up to 64
+bytes, joined by a repeated start. It ends with an interrupt, or as `kTimedOut` after 100 ms, and after
+any failure the FIFOs are emptied and the bus is let go.
+
+The devices a driver takes are the chips that run a Mac's [USB-C
+ports](README.md#a-macs-usb-c-ports).
+
 ## HID over I2C
 
 [I2cHid](i2chid/i2chid.cpp) implements version 1.00 of Microsoft's HID over I2C protocol for
@@ -176,7 +191,8 @@ given one end of an [event pair](../common-include/base/system/event.h), on whic
 sets `kGpioFired` ([gpio.h](gpio.h)) each time the pin fires. A pin that fires is held until the
 consumer acknowledges it, after servicing its device, as the kernel holds a level-triggered line
 until its driver acknowledges. The consumer clears the bit before acknowledging, so a firing
-cannot be lost between the two. A driver may also `read` a pin's level without claiming it, as the
+cannot be lost between the two. A claim ends when the consumer's end of the event is closed, so a
+driver that is started again can claim its pin. A driver may also `read` a pin's level without claiming it, as the
 Intel audio driver reads the XPS 13's speaker ID from two pins firmware describes with a
 `GpioIo`; reading changes nothing.
 

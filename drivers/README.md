@@ -654,8 +654,8 @@ See [device.h](../common-include/base/system/device.h) for the calls and
 
 The handle is shaped for an IOMMU: drivers see only device addresses, and the
 requester the kernel holds selects the device's translation. Where the kernel drives
-one in front of the requester, an AMD-Vi or VT-d unit on the PC or the SMMUv3 of QEMU's
-virt board run with `--iommu`, `deviceAllocate` enters the memory in the requester's
+one in front of the requester, an AMD-Vi or VT-d unit on the PC, a Mac's DART or the SMMUv3
+of QEMU's virt board run with `--iommu`, `deviceAllocate` enters the memory in the requester's
 translation at addresses of its own, `deviceUnmap` removes it and waits for the unit
 before the pages can be freed, and the device reaches that memory and nothing else.
 The PC's units also remap the requester's interrupts: `interruptCreateMessage` returns
@@ -887,6 +887,11 @@ Command, event and transfer rings enforce cycle and alignment rules. Transfers c
 through the controller's pool. Control, bulk and interrupt
 transfers support short packets, stalls, endpoint reset and cancellation, and
 isochronous IN endpoints are read as [streams](#streams).
+
+A controller identified as `xhci:switched` runs only while something is plugged in. Its transport is a
+[`UsbHostSwitch`](usb.capnp), which Xhci asks when to start it and when to stop, and it touches none of
+the registers in between. Stopping removes every device, as if each was unplugged, and starting resets
+the controller and scans its ports. The start of the system does not wait for what is on one.
 
 The interrupt pump clears USBSTS.EINT and then IMAN.IP before draining events,
 and acknowledges the kernel interrupt before clearing ERDP.EHB. EHB suppresses
@@ -1469,6 +1474,37 @@ Firmware leaves it off, so PciBus first does what the machine's own firmware doe
 
 A function's driver asks PciBus for its node in the devicetree (`PciFunction.node`), which has what the
 card cannot say itself, such as its network address.
+
+## A Mac's USB-C ports
+
+Each port has a chip that runs it, a USB controller and a PHY between the controller and the plug, and
+four drivers share the work:
+
+```text
+AppleI2c ──I2cDevice──> AppleTypeC ──UsbcPort──> AppleUsb ──UsbHostSwitch──> Xhci
+(the chips' bus)        (the chips)              (PHY and controller)        (the controller, as a host)
+```
+
+- **[AppleTypeC](appletypec/appletypec.cpp)** handles `dt:apple,cd321x`, the chip of each port and of
+  the MagSafe connector. The chip settles by itself what the port is used for, and which end gives power
+  to the other. The driver only reads the outcome, and writes two of its registers, which choose its
+  interrupts and clear them ([chip.h](appletypec/chip.h)). It sends the chip no command. It presents the
+  class `usbc`, whose `watch` says what is in the port.
+- **[AppleUsb](appleusb/appleusb.cpp)** handles `dt:apple,t8103-dwc3`, the controller and its PHY, which
+  it finds as the controller's [companion](../services/devicetree/devicetree.md#companions). While a USB
+  device is in the port both are on, with the lanes the way up the plug is. They are started from
+  nothing for every plug and turned off when it comes out, since a controller left on does not see the
+  next device. A port with nothing in it, a charger, or a computer that is itself the host stays off.
+- **Xhci** has the controller as `xhci:switched` ([above](#device-removal-and-usb)). AppleUsb turns the
+  controller off only once Xhci has said that it no longer uses it.
+
+The PHY's start follows Linux's `atc.c` ([phy.h](appleusb/phy.h)), with the calibration of each machine,
+which its firmware has and the boot loader puts in the devicetree. [core.h](appleusb/core.h) is what the
+controller needs to be a host. Both are tested on the build machine (`meson test "Apple USB-C port"`), as
+is what the chip says (`meson test "Apple USB-C port chip"`).
+
+A port carries USB 2 and USB 3. Of a display, USB4 or Thunderbolt in it only the USB 2 beside them works.
+The controller is behind [IOMMUs](../kernel/iommu.md) of its own.
 
 ## A Mac's SMC
 

@@ -23,6 +23,9 @@ void writeInput(uint64_t address, uint32_t value);
 uint64_t drivesHighSince(uint32_t pin);
 uint32_t functionOf(uint32_t pin);
 
+// Notes that something else drives a pin of the larger controller's another way than it did.
+void pinChanged();
+
 // The next character of what arrives on the board's serial port.
 void takeCharacter(char character);
 } // namespace desktop::macmodel

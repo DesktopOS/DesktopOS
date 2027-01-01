@@ -36,8 +36,12 @@ each other. It is no evidence that the hardware is as written.
   is the card reader's, whose power the SMC's driver does not turn on. The USB tests have nothing to
   test, and a run names the ones it wants (`--tests iommu,iommuHeldMemory,useMacSmc`).
 - **Otherwise a GICv2m frame** for message interrupts, whose lines are the AIC's.
-- **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard and
-  touchpad need.
+- **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard,
+  touchpad and USB-C port need.
+- **A USB-C port**, without `--iommu`: the chip that runs it, the I2C controller the chip is on, and
+  the port's PHY and USB controller. Made a host, that controller is the board's first, which the kernel
+  does not see on the board's PCIe host, with everything a run plugs into it.
+  [What is in the port](#the-usb-c-port) changes from outside.
 - **With `--hardware`, a panel** of 3456×2234 with 10 bits a channel, in the virtio GPU's
   place. As with the one Apple's loader leaves lit, its pixels are in memory past what the
   devicetree gives the kernel. QEMU shows no picture of it, since its displays have no such
@@ -77,6 +81,11 @@ command whose entry in the controller's filter does not match it or whose identi
 a completion acknowledged before the filter was told, a shutdown with the queues in place, and any
 command but those a disk needs. It covers a write anywhere but in the partitions between Apple's.
 
+For the USB-C port it covers any of the chip's registers written but the two of its interrupts, the
+PHY set up without its power or powered in another order than it takes, its pipe moved while the
+controller uses it, and a register of the controller used while it is in reset, without its PHY or, for
+xHCI's, before it is a host. A controller put into reset loses what it held.
+
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space
 read where no link is up, and an access the port does not pass on. It covers a transfer by a device that may make none or that its port has no
@@ -101,6 +110,13 @@ its new value, and one for `04` is the upper half of the message to send, each v
 its most significant byte first. The SMC says nothing until the driver has asked for notices. The suite's `useMacSmc` reads the
 battery, the sensors and the time, on the model and on a Mac alike.
 
+## The USB-C port
+
+`tools/drive.py`'s `usb_port` step says what is in it: a plug, one the other way up, a charger or
+nothing. It sends a line for device `05`, the chip's status and what the port carries, each value of 32
+bits with its most significant byte first. The devices on the port's controller are QEMU's and stay
+there.
+
 ## The PCIe device
 
 It has the registers of QEMU's iommu-testdev, which
@@ -113,9 +129,9 @@ may, so memory given back without telling it stays within the device's reach and
 ## What it leaves out
 
 - EL2, which the model has for itself, and so virtual machines.
-- What else an M1 Pro has and the board does not: its other power domains, pins and SPI
-  controllers, I2C, the wireless card, most of the SMC's keys, the rest of its power chip, display
-  controller, GPU and sound.
+- What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
+  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip,
+  display controller, GPU and sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -134,6 +150,7 @@ may, so memory given back without telling it stays within the device's reach and
 | [smc.cpp](smc.cpp) | The SMC |
 | [powerchip.cpp](powerchip.cpp) | The power chip and its bus |
 | [pcie.cpp](pcie.cpp) | The PCIe host, its IOMMUs and the device behind it |
+| [usb.cpp](usb.cpp) | The USB-C port, its chip and the I2C controller that is on |
 | [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 

@@ -11,6 +11,7 @@
 #include "monitor.h"
 #include "power.h"
 #include "smc.h"
+#include "usb.h"
 
 namespace desktop::macmodel {
 namespace {
@@ -261,6 +262,9 @@ bool levelOf(const Pins &pins, uint32_t pin) {
   if ((&pins == &Nub) && (pin == kInterruptPin)) {
     return !deviceInterrupts();
   }
+  if ((&pins == &Main) && (pin == kPortPin)) {
+    return !portInterrupts();
+  }
   auto configuration = pins.configuration[pin];
   return (modeOf(configuration) == kModeOutput) && (configuration & kPinLevel);
 }
@@ -482,6 +486,9 @@ bool within(uint64_t address, uint64_t base) {
 constexpr uint8_t kKeyChange = 3;
 constexpr uint8_t kNotice = 4;
 
+// What the chip that runs the USB-C port says from now on: its status, and what the port carries.
+constexpr uint8_t kPlugChange = 5;
+
 // A report under way, as text: which device it is from, then its bytes, all in hexadecimal.
 uint8_t Text[1 + kLongestBody];
 uint32_t TextDigits;
@@ -501,6 +508,8 @@ void deliver() {
     changeKey(word(Text + 1), word(Text + 5));
   } else if ((device == kNotice) && (length == 5)) {
     notice(word(Text + 1));
+  } else if ((device == kPlugChange) && (length == 9)) {
+    changePlug(word(Text + 1), word(Text + 5));
   } else if (!Enabled) {
     return;
   } else if (device == kKeyboard) {
@@ -514,6 +523,11 @@ void deliver() {
 uint64_t drivesHighSince(uint32_t pin) {
   Region region(InputLock);
   return Main.highSince[pin];
+}
+
+void pinChanged() {
+  Region region(InputLock);
+  updatePins(Main);
 }
 
 uint32_t functionOf(uint32_t pin) {
@@ -568,6 +582,7 @@ void takeCharacter(char character) {
     if (digit == 16) {
       deliver();
       updatePins(Nub);
+      updatePins(Main);
     }
     return;
   }

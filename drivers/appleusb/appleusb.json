@@ -1,0 +1,10 @@
+{
+  "program": "AppleUsb",
+  "services": ["driver.apple-usb"],
+  "uses": ["devices:usbc"],
+  "devices": ["dt:apple,t8103-dwc3"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}

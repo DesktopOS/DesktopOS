@@ -64,6 +64,9 @@ A step file is a JSON list of steps, each an object with one action:
     {"lid": "shut"}                                      with --mac, shut the lid, or with "open" open it
     {"charger": false}                                   with --mac, take the charger away, or with true connect it
     {"power_button": true}                               with --mac, press the power button and let it go
+    {"usb_port": "out"}                                  with --mac, take the plug out of the USB-C port, or put it
+                                                         "in", "flipped" the other way up, or a "charger" in. What
+                                                         is on the port is the same each time
     {"sleep": 2}                                         wait this many seconds
     {"link": false}                                      take the network's cable out, or with true put it back:
                                                          QEMU's set_link on the machine's network, net0
@@ -228,6 +231,7 @@ ACTIONS = {
     "lid": set(),
     "charger": set(),
     "power_button": set(),
+    "usb_port": set(),
     "sleep": set(),
     "link": set(),
 }
@@ -829,6 +833,14 @@ class Machine:
 
     def do_power_button(self, value, step) -> str:
         return self.tell_smc({}, 0x72010101, 0x72010100)
+
+    def do_usb_port(self, value, step) -> str:
+        if not self.mac:
+            raise StepError("only --mac gives the machine a USB-C port")
+        if value not in macmodel.PLUGS:
+            raise StepError("usb_port is one of " + ", ".join(macmodel.PLUGS))
+        self.send_report(macmodel.plug_change(value))
+        return ""
 
     def do_sleep(self, value, step) -> str:
         if not isinstance(value, (int, float)) or value < 0:

@@ -73,12 +73,13 @@ WIRED_LINES = 1024
 AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
-# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip and PCIe are
-# in power.cpp, storage.cpp, smc.cpp, powerchip.cpp and pcie.cpp beside it.
+# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip, PCIe and the
+# USB-C port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp and usb.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
 SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
+BUS_PINS, PORT_PHY, PORT_CONNECTOR, PORT_CONTROLLER = 17, 18, 19, 29
 
 # The speed tables' numbers, and the clusters'.
 SPEEDS, CLUSTERS = 24, 26
@@ -103,6 +104,7 @@ POWER_MANAGERS = [
             (0x138, "pcie0_ref", [], False),
             (0x150, "apcie_gp", ["pcie0_ref"], False),
             (0x320, "apcie_gp_sys", ["afnc1_lw2", "apcie_gp"], False),
+            (0x238, "atc0_common", [], False),
         ],
     ),
     (
@@ -114,12 +116,21 @@ POWER_MANAGERS = [
             (0x158, "afnc2_lw0", ["afnc2_ls"], True),
             (0x160, "afnc2_lw1", ["afnc2_ls"], True),
             (0x180, "sio", ["afnc2_lw1"], False),
+            (0x1A8, "i2c0", ["sio"], False),
             (0x1E8, "spi_p", ["sio"], False),
             (0x208, "spi3", ["spi_p"], False),
             (0x3B8, "ans2", ["afnc2_lw0"], False),
         ],
     ),
-    (0x292280000, 0x4000, [(0x80, "nub_gpio", [], True)]),
+    (
+        0x292280000,
+        0x4000,
+        [
+            (0x80, "nub_gpio", [], True),
+            (0x88, "atc0_usb_aon", [], True),
+            (0xD0, "atc0_usb", ["atc0_usb_aon", "atc0_common"], False),
+        ],
+    ),
 ]
 DOMAINS = {
     name: 32 + index for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
@@ -267,6 +278,7 @@ def keyboard(present: bool) -> list[Node]:
             PINS,
             Node("spi3-pins", pinmux=cells(*(1 << 16 | pin for pin in range(52, 56))), phandle=SPI_PINS),
             Node("pcie-pins", pinmux=cells(*(1 << 16 | pin for pin in range(4))), phandle=PCIE_PINS),
+            Node("i2c0-pins", pinmux=cells(1 << 16 | 92, 1 << 16 | 93), phandle=BUS_PINS),
         ),
         Node(
             "spi@39b10c000",
@@ -440,6 +452,76 @@ def pcie() -> list[Node]:
     ]
 
 
+# The slot of the board's PCIe host whose USB controller is behind the modeled USB-C port instead, where the kernel
+# does not see it, and the board's wired line it interrupts with.
+PORT_SLOT = 31
+PORT_LINE = 3 + PORT_SLOT % 4
+
+PORT_CHIP_PIN = 174
+
+
+def usb_port() -> list[Node]:
+    """The first USB-C port: the chip that runs it, its USB controller and the PHY between the controller and the
+    plug. What m1n1 has the PHY calibrated to is made up."""
+
+    def end(port: int, phandle: int, other: int) -> Node:
+        return Node(f"port@{port}", Node("endpoint", phandle=phandle, remote_endpoint=other), reg=port)
+
+    graph = {"#address-cells": 1, "#size-cells": 0}
+    tuning = cells(0x80, 0xFF00, 0x1200)
+    return [
+        Node(
+            "i2c@39b040000",
+            Node(
+                "usb-pd@38",
+                Node(
+                    "connector",
+                    Node("ports", end(0, PORT_CONNECTOR, PORT_CONTROLLER), more=graph),
+                    compatible="usb-c-connector",
+                    label="USB-C Left Back",
+                ),
+                compatible="apple,cd321x",
+                reg=0x38,
+                interrupts_extended=cells(PINS, PORT_CHIP_PIN, LEVEL_LOW),
+                interrupt_names="irq",
+            ),
+            compatible=["apple,t6000-i2c", "apple,i2c"],
+            reg=wide(0x39B040000, 0x4000),
+            interrupts=interrupt(0x45F),
+            clocks=CLOCK,
+            pinctrl_0=BUS_PINS,
+            pinctrl_names="default",
+            power_domains=DOMAINS["i2c0"],
+            more=graph,
+        ),
+        Node(
+            "usb@702280000",
+            Node("ports", end(0, PORT_CONTROLLER, PORT_CONNECTOR), more=graph),
+            compatible=["apple,t6000-dwc3", "apple,t8103-dwc3"],
+            reg=wide(0x702280000, 0xCD00, 0x70228CD00, 0x3200),
+            reg_names=["dwc3-core", "dwc3-apple"],
+            interrupts=interrupt(WIRED_LINES + PORT_LINE),
+            power_domains=DOMAINS["atc0_usb"],
+            phys=cells(PORT_PHY, 4, PORT_PHY, 3),
+            phy_names=["usb2-phy", "usb3-phy"],
+        ),
+        Node(
+            "phy@703000000",
+            compatible=["apple,t6000-atcphy", "apple,t8103-atcphy"],
+            reg=wide(0x703000000, 0x4C000, 0x703050000, 0x8000, 0x700000000, 0x4000, 0x702A90000, 0x4000)
+            + wide(0x702A84000, 0x4000),
+            reg_names=["core", "lpdptx", "axi2af", "usb2phy", "pipehandler"],
+            power_domains=DOMAINS["atc0_usb"],
+            phandle=PORT_PHY,
+            more={"#phy-cells": 1}
+            | {
+                f"apple,tunable-{name}": tuning
+                for name in ("axi2af", "common-a", "common-b", "lane0-usb", "lane1-usb", "lane0-dp", "lane1-dp")
+            },
+        ),
+    ]
+
+
 def board_pcie(iommu: bool) -> list[Node]:
     """The board's own PCIe host, and the frame its message interrupts go to."""
     return [
@@ -455,7 +537,8 @@ def board_pcie(iommu: bool) -> list[Node]:
             compatible="pci-host-ecam-generic",
             reg=wide(0x3F000000, 0x1000000),
             bus_range=cells(0, 15),
-            ranges=cells(0x02000000) + wide(0x10000000, 0x10000000, 0x2EFF0000),
+            # Short of the 64 KB at the end that the USB-C port's controller is in (tools/macmodel/usb.cpp).
+            ranges=cells(0x02000000) + wide(0x10000000, 0x10000000, 0x2EFE0000),
             msi_map=cells(0, MESSAGES, 0, 0x10000),
             dma_coherent=True,
             more={"device_type": "pci", "#address-cells": 3, "#size-cells": 2}
@@ -682,6 +765,7 @@ def devicetree(
         *controller(),
         *(storage() if ssd else []),
         *(pcie() if own_pcie else []),
+        *(usb_port() if has_usb_port(iommu, own_pcie) else []),
         # The rest is the board's.
         *transports,
         *(units if iommu else []),
@@ -753,6 +837,12 @@ def take_nvme(command: list[str]) -> str | None:
     return dict(part.split("=", 1) for part in drive.split(","))["file"]
 
 
+def has_usb_port(iommu: bool, own_pcie: bool) -> bool:
+    """Whether the first USB controller is behind a USB-C port, rather than with the others: not with the board's IOMMU,
+    which would refuse a device the kernel has not told it of."""
+    return not iommu and not own_pcie
+
+
 def remove_usb(command: list[str]) -> None:
     """Removes the USB controllers, which are on the board's PCIe host, and what is plugged into them."""
     for at in reversed(range(len(command) - 1)):
@@ -783,7 +873,7 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie", "processors")
+        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie", "processors", "usb")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
@@ -819,6 +909,9 @@ def convert(command: list[str], directory: str, panel: bool, own_pcie: bool = Fa
     if own_pcie:
         remove_usb(command)
     iommu = ",iommu=smmuv3" if ",iommu=smmuv3" in command[command.index("-M") + 1] else ""
+    if has_usb_port(bool(iommu), own_pcie):
+        at = next(index for index, word in enumerate(command) if word.startswith("qemu-xhci,"))
+        command[at] += f",addr={PORT_SLOT:#x}"
 
     with open(os.path.join(directory, kernel), "rb") as image:
         header = image.read(64)
@@ -917,6 +1010,16 @@ def key_change(name: str, value: int) -> bytes:
 def notice(what: int) -> bytes:
     """The SMC saying that something happened, by the upper half of its message."""
     return report(4, what.to_bytes(4, "big"))
+
+
+# What the chip that runs the USB-C port says with each of these in it: its status, and what the port carries.
+PLUGS = {"out": (0, 0), "charger": (0x01, 0), "in": (0x01, 0x31), "flipped": (0x11, 0x31)}
+
+
+def plug_change(name: str) -> bytes:
+    """Something else in the USB-C port. What is on its USB controller stays there, and is reached while the plug is a
+    device's."""
+    return report(5, b"".join(value.to_bytes(4, "big") for value in PLUGS[name]))
 
 
 def picture(pixels: bytes) -> bytes:

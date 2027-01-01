@@ -15,6 +15,7 @@
 #include "processors.h"
 #include "smc.h"
 #include "storage.h"
+#include "usb.h"
 
 // Makes QEMU's virt board look to a kernel at EL1 like an M1 Pro Mac, as far as the kernel's own
 // drivers can tell. See README.md for what it models and how.
@@ -227,6 +228,7 @@ constexpr uint64_t kStageDevice = kAccessed | kStageAccess | (1 << 2);
 alignas(32768) uint64_t Stage1[4096];
 alignas(4096) uint64_t Stage2[512];
 alignas(4096) uint64_t StageSmall[512];
+alignas(4096) uint64_t StageFunctions[512];
 
 void buildTables() {
   auto gigabytes = (parameters().memorySize + kGigabyte - 1) / kGigabyte;
@@ -250,6 +252,14 @@ void buildTables() {
   Stage2[0x0a000000 / kMegabytes2] = 0x0a000000 | kBlock | kStageDevice;
   for (uint64_t address = 0x10000000; address < 0x40000000; address += kMegabytes2) {
     Stage2[address / kMegabytes2] = address | kBlock | kStageDevice;
+  }
+
+  // The configuration space of the first buses, without the controller behind the USB-C port.
+  constexpr uint64_t kFunctions = 0x3f000000;
+  Stage2[kFunctions / kMegabytes2] = reinterpret_cast<uint64_t>(StageFunctions) | kTable;
+  for (uint64_t address = kFunctions; address < kFunctions + kMegabytes2; address += 4096) {
+    StageFunctions[(address / 4096) % 512] =
+        isHiddenFunction(address) ? 0 : (address | kPage | kStageDevice);
   }
 }
 
@@ -822,7 +832,7 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   };
 
   // Only the board's IOMMU, the mailboxes and what sets the processors' speed have registers of 64
-  // bits, and only PCI's configuration space ones of fewer than 32.
+  // bits, and only PCI's configuration space and a USB controller ones of fewer than 32.
   auto iommu = within(kBoardIommu, 0x1000);
   auto storage = isStorage(address);
   auto smc = isSmc(address);
@@ -830,13 +840,16 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   auto cluster = isCluster(address);
   auto size = 1u << ((syndrome >> 22) & 3);
   auto wide = size == 8;
+  auto hidden = isHiddenFunction(address);
   if (!(syndrome & kValid) ||
       !(((size == 4) && !cluster) || (wide && (iommu || storage || smc || cluster)) ||
-        (!wide && isPcieConfiguration(address)))) {
+        (!wide && (hidden || isPcieConfiguration(address) || (isUsbHost(address) && !write))))) {
     fail("an access that is not one register's, at", address);
   }
 
-  checkMemoryType(address, isPcieWindow(address));
+  if (!hidden) {
+    checkMemoryType(address, isPcieWindow(address));
+  }
   uint64_t result = 0;
   if (iommu) {
     write ? writeIommu(address - kBoardIommu, whole, wide)
@@ -868,6 +881,10 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writePcie(address, size, value) : void(result = readPcie(address, size));
   } else if (cluster) {
     write ? writeCluster(address, whole) : void(result = readCluster(address));
+  } else if (isUsb(address)) {
+    write ? writeUsb(address, value) : void(result = readUsb(address, size));
+  } else if (hidden) {
+    result = ~uint32_t{0} >> (32 - 8 * size);
   } else {
     fail("an access to nothing, at", address);
   }
@@ -919,6 +936,7 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
     setDisk(disk, kMemoryBase, disk.address - kMemoryBase);
     setPcieMemory(kMemoryBase, disk.address - kMemoryBase);
     initializeSmc(parameters().time);
+    initializeUsb();
   }
   loadTables();
   if (!number) {

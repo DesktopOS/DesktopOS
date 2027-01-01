@@ -1,0 +1,10 @@
+{
+  "program": "AppleI2c",
+  "services": ["driver.apple-i2c"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,i2c"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0,
+  "priority": "high"
+}

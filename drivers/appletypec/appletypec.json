@@ -1,0 +1,9 @@
+{
+  "program": "AppleTypeC",
+  "services": ["driver.apple-typec"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,cd321x"],
+  "class": "usbc",
+  "dma": 0,
+  "priority": "high"
+}
