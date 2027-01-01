@@ -38,6 +38,13 @@ constexpr uint32_t letters(const char (&name)[5]) {
          (uint32_t{static_cast<uint8_t>(name[2])} << 8) | static_cast<uint8_t>(name[3]);
 }
 
+// The pins that turn on the HDMI port and what converts for it.
+struct Switch {
+  uint32_t name;
+  uint32_t on;
+};
+Switch HdmiSwitches[] = {{letters("gP17"), 0}, {letters("gP06"), 0}};
+
 // The keys there are to read, with the charger in use, a battery it charges and the lid open. A
 // number's least significant byte is its first, but for the charge left, which is as the battery's
 // gauge gives it.
@@ -130,8 +137,9 @@ void tell(uint64_t identifier, bool read, uint32_t name, uint64_t size) {
   Processor.say(identifier | (size << 16));
 }
 
-// The keys there are to write are the machine's state, whether to say what happens, and the pin
-// that turns on the wireless card, which is not to be turned off again. A Mac told to turn off
+// The keys there are to write are the machine's state, whether to say what happens, and the pins
+// that turn on the wireless card, the HDMI port and its converter, which are not to be turned off
+// again. A Mac told to turn off
 // restarts unless its power chip has been told that it stays off.
 void hear(uint64_t message) {
   auto command = message & 0xff;
@@ -157,6 +165,13 @@ void hear(uint64_t message) {
     }
     Processor.say(identifier);
     return;
+  }
+  for (auto &each : HdmiSwitches) {
+    if ((command == 0x11) && (key == each.name) && (size == 4) && (Values[0] == kPinOn)) {
+      __atomic_store_n(&each.on, 1u, __ATOMIC_RELEASE);
+      Processor.say(identifier);
+      return;
+    }
   }
   if ((command != 0x11) || (key != letters("MBSE")) || (size != 4)) {
     fail("the SMC asked for what it is not to be,", message);
@@ -184,6 +199,11 @@ void initializeSmc(uint64_t seconds) {
 }
 
 uint64_t wirelessPoweredSince() { return __atomic_load_n(&WirelessPoweredSince, __ATOMIC_ACQUIRE); }
+
+bool convertsToHdmi() {
+  return __atomic_load_n(&HdmiSwitches[0].on, __ATOMIC_ACQUIRE) &&
+         __atomic_load_n(&HdmiSwitches[1].on, __ATOMIC_ACQUIRE);
+}
 
 void changeKey(uint32_t name, uint32_t value) {
   Region region(SmcLock);

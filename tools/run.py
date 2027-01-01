@@ -860,11 +860,10 @@ install_fixture: str | None = None
 # The user name and password the fixture's /login page takes, which the suite's useKeyAgent keeps in the key agent.
 FIXTURE_LOGIN = ("suite", "fixture-password")
 
-# The VNC servers of the outputs after the first, by head, and the size their displays are plugged in at, which
-# FixtureHandler's /display/unplug/N and /display/plug/N use to take output N's display away and put it back, for the
-# suite's useOutputs. Set when --outputs gives a test run more than one.
-display_fixture_heads: dict[int, str] = {}
-display_fixture_size = (1280, 800)
+# What puts a display into each output after the first, or takes it away, by the output's number, which FixtureHandler's
+# /display/plug/N and /display/unplug/N call for the suite's useOutputs. Set when --outputs gives a test run more than
+# one.
+display_fixture: dict[int, Callable[[bool], object]] = {}
 
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
@@ -972,10 +971,10 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
     def display(self, path: str) -> bool:
         """Handles /display/unplug/N and /display/plug/N, or says it is neither."""
         action, _, head = path.partition("/")
-        if action not in ("plug", "unplug") or not head.isdigit() or int(head) not in display_fixture_heads:
+        if action not in ("plug", "unplug") or not head.isdigit() or int(head) not in display_fixture:
             return False
         try:
-            request_size(display_fixture_heads[int(head)], *(display_fixture_size if action == "plug" else (0, 0)))
+            display_fixture[int(head)](action == "plug")
         except OSError as error:
             self.reply(500, f"{error}\n".encode())
             return True
@@ -1875,6 +1874,7 @@ def watch(
     again_console: tuple[str, ...] = (),
     again_cold: bool = False,
     inject: str = "",
+    stdin: int | None = None,
 ) -> int:
     """Run QEMU without a display and report whether the system came up.
 
@@ -1890,12 +1890,14 @@ def watch(
 
     With `expect_panic`, the first boot passes by panicking and then being reset, rather than by the suite passing: by
     the kernel itself for "kernel", and by QEMU's watchdog, which QMP reports, for "watchdog". `inject`, if any, is what
-    QEMU's monitor is told when the suite says it is ready for the panic.
+    QEMU's monitor is told when the suite says it is ready for the panic. `stdin` is a file the machine's serial port
+    reads, in place of this program's own input.
     """
     success = SUCCESS[mode]
     process = subprocess.Popen(
         command,
         cwd=directory,
+        stdin=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         env=environment,
@@ -2268,8 +2270,8 @@ def main() -> int:
         type=int,
         default=1,
         metavar="N",
-        help="give the virtio GPU N outputs, each with a display plugged in at the first's size; a headless test run"
-        " only. See services/displays.md",
+        help="give the virtio GPU N outputs, each with a display plugged in at the first's size, or with --mac"
+        " --hardware and N of 2 a monitor in the HDMI port; a headless test run only. See services/displays.md",
     )
     parser.add_argument(
         "--graphics",
@@ -2490,11 +2492,11 @@ def main() -> int:
         arguments.mode != "test"
         or not arguments.headless
         or (arguments.graphics == "vulkan" and sys.platform == "darwin")
-        or arguments.hardware
+        or (arguments.hardware and not (arguments.mac and arguments.outputs == 2))
     ):
         raise SystemExit(
             "--outputs is a headless test run's: it plugs the other outputs in through VNC servers QEMU makes for them,"
-            " which needs a virtio GPU and not UTM's machine."
+            " which needs a virtio GPU and not UTM's machine. --mac --hardware has two outputs at most."
         )
 
     if arguments.usb and arguments.headless:
@@ -2599,6 +2601,11 @@ def main() -> int:
     if arguments.tests:
         line = (line + " tests=" + re.sub(r"\s+", "-", arguments.tests.strip())).strip()
 
+    # The suite has a display plugged in and taken out over the network, and the system drives no card QEMU emulates.
+    if arguments.outputs != 1 and arguments.hardware:
+        at = command.index("user,model=e1000e")
+        command[at - 1 : at + 1] = ["-netdev", "user,id=net0", "-device", "virtio-net-device,netdev=net0"]
+
     # How the suite ends, read only by the suite. Passed on every run so a value left from an earlier run cannot decide
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
@@ -2676,7 +2683,7 @@ def main() -> int:
 
     if arguments.memory:
         set_memory(command, arguments.memory)
-    if arguments.outputs != 1:
+    if arguments.outputs != 1 and not arguments.hardware:
         set_outputs(command, arguments.outputs)
     if arguments.headless:
         command += ["-display", "none"]
@@ -2783,7 +2790,8 @@ def main() -> int:
             netboot.listen_for_loader("127.0.0.1")
         set_command_line(directory, command, line, medium)
         if arguments.mac:
-            command = macmodel.convert(command, directory, arguments.hardware, arguments.iommu == "dart")
+            own_pcie = arguments.iommu == "dart"
+            command = macmodel.convert(command, directory, arguments.hardware, own_pcie, arguments.outputs != 1)
         runtime = select_runtime(build_directory(arguments.architecture), arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:
@@ -3302,14 +3310,20 @@ def run_qemu(
                 ]
 
             command += ["-qmp", "unix:" + qmp_path + ",server=on,wait=off"]
-            if arguments.outputs != 1:
+            stdin = None
+            if arguments.outputs != 1 and arguments.hardware:
+                stdin, serial = os.pipe()
+                display_fixture[1] = lambda present: os.write(serial, macmodel.monitor_change(present))
+            elif arguments.outputs != 1:
                 heads = [os.path.join(private, f"vnc-{head}.sock") for head in range(1, arguments.outputs)]
                 for head, path in enumerate(heads, start=1):
                     command += ["-vnc", f"unix:{path},id=head{head},display={GPU_ID},head={head}"]
-                global display_fixture_size
-                display_fixture_size = configured_display_size(command)
-                display_fixture_heads.update(enumerate(heads, start=1))
-                plug_outputs(heads, *display_fixture_size)
+                size = configured_display_size(command)
+                for head, path in enumerate(heads, start=1):
+                    display_fixture[head] = lambda present, path=path: request_size(
+                        path, *(size if present else (0, 0))
+                    )
+                plug_outputs(heads, *size)
             return watch(
                 command,
                 directory,
@@ -3325,6 +3339,7 @@ def run_qemu(
                 again_console,
                 again_cold,
                 MACHINE_CHECK if arguments.lockup == "check" else "",
+                stdin,
             )
 
     return watch(

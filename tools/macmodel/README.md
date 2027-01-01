@@ -37,7 +37,7 @@ each other. It is no evidence that the hardware is as written.
   test, and a run names the ones it wants (`--tests iommu,iommuHeldMemory,useMacSmc`).
 - **Otherwise a GICv2m frame** for message interrupts, whose lines are the AIC's.
 - **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard,
-  touchpad and USB-C port need.
+  touchpad, USB-C port and displays need.
 - **A USB-C port**, without `--iommu`: the chip that runs it, the I2C controller the chip is on, and
   the port's PHY and USB controller. Made a host, that controller is the board's first, which the kernel
   does not see on the board's PCIe host, with everything a run plugs into it.
@@ -47,6 +47,9 @@ each other. It is no evidence that the hardware is as written.
   are locked. What the boot loader leaves on the screen is in memory past what the devicetree gives the
   kernel, with 10 bits a channel. [What is shown](#the-display) later comes from the driver. QEMU has no
   picture of either; a `screenshot` step of `tools/drive.py --mac` does.
+- **With `--hardware`, the HDMI port**: the coprocessor that runs it, with IOMMUs of its own, the PHY it
+  sends through and the crossbar between the two. `--outputs 2` has a monitor of 3840×2160 in the port,
+  which [comes and goes](#the-hdmi-port) from outside. What the monitor shows cannot be seen.
 - **With `--hardware`, the keyboard and touchpad** on the SPI controller, in the USB keyboard's
   place. The USB tablet and mouse stay. [What they report](#the-keyboard-and-touchpad) is sent to
   them from outside.
@@ -69,7 +72,8 @@ does not know. It covers a device used without its power domain, a domain turned
 turned on before one it needs, SPI data sent before the pins are connected, or faster or
 sooner than the keyboard takes it, and a damaged request to the keyboard. It covers an SMC
 key read in another size than its own, and any written but the machine's state, the one
-that turns notices on and the one that turns the wireless card's power on. It covers
+that turns notices on and the ones that turn on the power of the wireless card, the HDMI port and its
+converter. It covers
 anything of the power chip's but [the values there are to
 use](../../services/devicetree/devicetree.md#the-power-chip), a change to the bits beside
 one, and the machine turned off before the chip was told that it stops in order.
@@ -92,6 +96,10 @@ coprocessor does not have, out of turn or with input or output of another size, 
 what it asked for. It covers a picture that is not whole, not as its description says or not where the
 display reaches, one begun before the last was, a mode chosen before the panel says it is there, and a
 light it does not have.
+
+For the HDMI port it covers an entry in a ring that is not as the coprocessor expects, a display asked for
+at another PHY or twice, a question about the lanes answered wrongly, and a mode or a picture before the
+crossbar is connected and the lanes have the rate they were given.
 
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space
@@ -135,6 +143,13 @@ A line for device `06` with any byte has the model draw what is on the screen ov
 in the same format, and then add one to the count in the last eight bytes of that memory.
 `tools/drive.py` does this for each screenshot.
 
+## The HDMI port
+
+`tools/drive.py`'s `monitor` step, and the suite's `useOutputs` through `tools/run.py`, plug the monitor in
+or take it out. A line for device `07` says which, with one byte. The pin the converter raises follows once
+both of the SMC's switches are on. The coprocessor then asks its driver what a Mac's asks to agree on lanes,
+and says what modes there are.
+
 ## The PCIe device
 
 It has the registers of QEMU's iommu-testdev, which
@@ -148,8 +163,8 @@ may, so memory given back without telling it stays within the device's reach and
 
 - EL2, which the model has for itself, and so virtual machines.
 - What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
-  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, the
-  HDMI port's display, GPU and sound.
+  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, GPU and
+  sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -167,10 +182,12 @@ may, so memory given back without telling it stays within the device's reach and
 | [storage.cpp](storage.cpp) | The SSD |
 | [smc.cpp](smc.cpp) | The SMC |
 | [powerchip.cpp](powerchip.cpp) | The power chip and its bus |
-| [dart.cpp](dart.cpp) | An IOMMU, as the PCIe ports' and the display's are |
+| [dart.cpp](dart.cpp) | An IOMMU, as the PCIe ports' and the displays' are |
 | [pcie.cpp](pcie.cpp) | The PCIe host and the device behind it |
-| [display.cpp](display.cpp) | The built-in display's coprocessor, and what is on the screen |
-| [usb.cpp](usb.cpp) | The USB-C port, its chip and the I2C controller that is on |
+| [display.cpp](display.cpp) | The coprocessors of the built-in display and the HDMI port's, and what is on the screen |
+| [hdmi.cpp](hdmi.cpp) | What else the HDMI port has: its services, the crossbar and the monitor |
+| [phy.cpp](phy.cpp) | The PHY of the USB-C port or the HDMI port |
+| [usb.cpp](usb.cpp) | The USB-C port's chip, the I2C controller that is on and the USB controller |
 | [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 

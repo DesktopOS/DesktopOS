@@ -67,6 +67,8 @@ A step file is a JSON list of steps, each an object with one action:
     {"usb_port": "out"}                                  with --mac, take the plug out of the USB-C port, or put it
                                                          "in", "flipped" the other way up, or a "charger" in. What
                                                          is on the port is the same each time
+    {"monitor": true}                                    with --mac, plug a monitor into the HDMI port, or with
+                                                         false take it out. Its picture cannot be photographed
     {"sleep": 2}                                         wait this many seconds
     {"link": false}                                      take the network's cable out, or with true put it back:
                                                          QEMU's set_link on the machine's network, net0
@@ -235,6 +237,7 @@ ACTIONS = {
     "charger": set(),
     "power_button": set(),
     "usb_port": set(),
+    "monitor": set(),
     "sleep": set(),
     "link": set(),
 }
@@ -843,6 +846,14 @@ class Machine:
         if value not in macmodel.PLUGS:
             raise StepError("usb_port is one of " + ", ".join(macmodel.PLUGS))
         self.send_report(macmodel.plug_change(value))
+        return ""
+
+    def do_monitor(self, value, step) -> str:
+        if not self.mac:
+            raise StepError("only --mac gives the machine an HDMI port; plug and unplug are for other outputs")
+        if not isinstance(value, bool):
+            raise StepError("monitor is true or false")
+        self.send_report(macmodel.monitor_change(value))
         return ""
 
     def do_sleep(self, value, step) -> str:

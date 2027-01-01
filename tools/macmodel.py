@@ -80,15 +80,16 @@ WIRED_LINES = 1024
 AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
-# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip, PCIe and the
-# USB-C port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp and usb.cpp beside it, and the display's in
-# display.cpp.
+# tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip, PCIe, the
+# USB-C port, the displays and the HDMI port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp, usb.cpp,
+# display.cpp and hdmi.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
 SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
 BUS_PINS, PORT_PHY, PORT_CONNECTOR, PORT_CONTROLLER = 17, 18, 19, 29
 DISPLAY_MAILBOX, DISPLAY_PROCESSOR, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT, DISPLAY_CLOCK, DISPLAY_MANAGER = range(70, 76)
+HDMI_MAILBOX, HDMI_PROCESSOR, HDMI_UNIT, HDMI_PROCESSOR_UNIT, HDMI_PHY, HDMI_CROSSBAR = range(76, 82)
 
 # The speed tables' numbers, and the clusters'.
 SPEEDS, CLUSTERS = 24, 26
@@ -114,6 +115,9 @@ POWER_MANAGERS = [
             (0x150, "apcie_gp", ["pcie0_ref"], False),
             (0x320, "apcie_gp_sys", ["afnc1_lw2", "apcie_gp"], False),
             (0x238, "atc0_common", [], False),
+            (0x300, "atc3_common", [], True),
+            (0x258, "dispext0_fe", ["afi"], False),
+            (0x280, "dispext0_cpu0", ["dispext0_fe"], False),
         ],
     ),
     (
@@ -140,6 +144,8 @@ POWER_MANAGERS = [
             (0x80, "nub_gpio", [], True),
             (0x88, "atc0_usb_aon", [], True),
             (0xD0, "atc0_usb", ["atc0_usb_aon", "atc0_common"], False),
+            (0xA0, "atc3_usb_aon", [], True),
+            (0xE8, "atc3_usb", ["atc3_usb_aon", "atc3_common"], False),
         ],
     ),
 ]
@@ -463,28 +469,75 @@ def pcie() -> list[Node]:
     ]
 
 
+# A PHY's windows, from where it starts.
+PHY_WINDOWS = ((0x3000000, 0x4C000), (0x3050000, 0x8000), (0, 0x4000), (0x2A90000, 0x4000), (0x2A84000, 0x4000))
+
+
+def phy(base: int, domain: str, phandle: int) -> Node:
+    """A port's PHY. What m1n1 has it calibrated to is made up."""
+    names = ("axi2af", "common-a", "common-b", "lane0-usb", "lane1-usb", "lane0-dp", "lane1-dp")
+    return Node(
+        f"phy@{base + 0x3000000:x}",
+        compatible=["apple,t6000-atcphy", "apple,t8103-atcphy"],
+        reg=b"".join(wide(base + offset, size) for offset, size in PHY_WINDOWS),
+        reg_names=["core", "lpdptx", "axi2af", "usb2phy", "pipehandler"],
+        power_domains=DOMAINS[domain],
+        phandle=phandle,
+        more={"#phy-cells": 1} | {f"apple,tunable-{name}": cells(0x80, 0xFF00, 0x1200) for name in names},
+    )
+
+
 def display() -> list[Node]:
-    """The built-in display's coprocessor, which the boot loader leaves running, with its mailbox, the two IOMMUs in
-    front of it and the display, and the registers it says its need of memory's bandwidth in. An IOMMU's stream comes
-    with the addresses there are for it."""
+    """The coprocessors of the built-in display and the HDMI port's, which the boot loader leaves running. Each has its
+    mailbox, the two IOMMUs in front of it and its display, and the register it says its need of memory's bandwidth in.
+    An IOMMU's stream comes with the addresses there are for it. The HDMI port's has a PHY, the crossbar that connects
+    the two, and pins."""
 
     def stream(unit: int, number: int) -> bytes:
         return cells(unit, number) + wide(0, 0xFC000000)
 
-    units = [(0x38B304000, DISPLAY_UNIT), (0x38B30C000, DISPLAY_PROCESSOR_UNIT)]
-    return [
-        *(
+    def units(addresses: tuple[int, int], line: int, domain: str, phandles: tuple[int, int]) -> list[Node]:
+        return [
             Node(
                 f"iommu@{address:x}",
                 compatible="apple,t6000-dart",
                 reg=wide(address, 0x4000),
-                interrupts=interrupt(0x335),
-                power_domains=DOMAINS["disp0_cpu0"],
+                interrupts=interrupt(line),
+                power_domains=DOMAINS[domain],
                 phandle=phandle,
                 more={"#iommu-cells": 5},
             )
-            for address, phandle in units
-        ),
+            for address, phandle in zip(addresses, phandles, strict=True)
+        ]
+
+    def processor(
+        base: int, kind: str, domain: str, phandles: tuple[int, int, int, int], scratch: int, **more: object
+    ) -> Node:
+        own, box, unit, own_unit = phandles
+        return Node(
+            f"dcp@{base + 0x1C00000:x}",
+            Node("piodma", iommus=stream(unit, 4)),
+            compatible=[f"apple,t6000-{kind}", f"apple,{kind}"],
+            reg=wide(base + 0x1C00000, 0x4000, base, 0x3000000, base + 0x1320000, 0x4000)
+            + wide(base + 0x1344000, 0x4000, base + 0x1800000, 0x800000),
+            reg_names=["coproc", "disp-0", "disp-1", "disp-2", "disp-3"],
+            mboxes=box,
+            iommus=stream(own_unit, 0),
+            power_domains=DOMAINS[domain],
+            resets=DOMAINS[domain],
+            clocks=DISPLAY_CLOCK,
+            phandle=own,
+            more={
+                "apple,bw-scratch": cells(DISPLAY_MANAGER, 0, 4, scratch),
+                "apple,firmware-compat": cells(13, 5, 0),
+                "#address-cells": 2,
+                "#size-cells": 2,
+            }
+            | {name.replace("_", "-").replace("apple-", "apple,"): value for name, value in more.items()},
+        )
+
+    return [
+        *units((0x38B304000, 0x38B30C000), 0x335, "disp0_cpu0", (DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT)),
         mailbox(0x38BC08000, 0x34A, DISPLAY_MAILBOX, power_domains=DOMAINS["disp0_cpu0"]),
         Node(
             "power-management@28e3d0000",
@@ -493,28 +546,47 @@ def display() -> list[Node]:
             phandle=DISPLAY_MANAGER,
             more={"#apple,bw-scratch-cells": 3},
         ),
-        Node(
-            "dcp@38bc00000",
-            Node("piodma", iommus=stream(DISPLAY_UNIT, 4)),
-            compatible=["apple,t6000-dcp", "apple,dcp"],
-            reg=wide(0x38BC00000, 0x4000, 0x38A000000, 0x3000000, 0x38B320000, 0x4000, 0x38B344000, 0x4000)
-            + wide(0x38B800000, 0x800000),
-            reg_names=["coproc", "disp-0", "disp-1", "disp-2", "disp-3"],
-            mboxes=DISPLAY_MAILBOX,
-            iommus=stream(DISPLAY_PROCESSOR_UNIT, 0),
-            power_domains=DOMAINS["disp0_cpu0"],
-            resets=DOMAINS["disp0_cpu0"],
-            clocks=DISPLAY_CLOCK,
-            phandle=DISPLAY_PROCESSOR,
-            more={
-                "apple,bw-scratch": cells(DISPLAY_MANAGER, 0, 4, 0x988),
-                "apple,firmware-compat": cells(13, 5, 0),
-                "apple,notch-height": NOTCH_HEIGHT,
-                "#address-cells": 2,
-                "#size-cells": 2,
-            },
+        processor(
+            0x38A000000,
+            "dcp",
+            "disp0_cpu0",
+            (DISPLAY_PROCESSOR, DISPLAY_MAILBOX, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT),
+            0x988,
+            apple_notch_height=NOTCH_HEIGHT,
         ),
-        Node("display-subsystem", compatible="apple,display-subsystem", iommus=stream(DISPLAY_UNIT, 0)),
+        Node(
+            "display-subsystem",
+            compatible="apple,display-subsystem",
+            iommus=stream(DISPLAY_UNIT, 0) + stream(HDMI_UNIT, 0),
+        ),
+        *units((0x289304000, 0x28930C000), 0x369, "dispext0_cpu0", (HDMI_UNIT, HDMI_PROCESSOR_UNIT)),
+        mailbox(0x289C08000, 0x37E, HDMI_MAILBOX, power_domains=DOMAINS["dispext0_cpu0"]),
+        processor(
+            0x288000000,
+            "dcpext",
+            "dispext0_cpu0",
+            (HDMI_PROCESSOR, HDMI_MAILBOX, HDMI_UNIT, HDMI_PROCESSOR_UNIT),
+            0x990,
+            apple_connector_type="HDMI-A",
+            apple_dptx_phy=3,
+            hdmi_hpd_gpios=cells(NUB_PINS, 15, 0),
+            hdmi_pwren_gpios=cells(SMC_PINS, 0x17, 0),
+            dp2hdmi_pwren_gpios=cells(SMC_PINS, 0x06, 0),
+            phys=cells(HDMI_PHY, 6),
+            phy_names="dp-phy",
+            mux_controls=cells(HDMI_CROSSBAR, 0),
+            mux_control_names="dp-xbar",
+            mux_index=0,
+        ),
+        phy(0x1300000000, "atc3_usb", HDMI_PHY),
+        Node(
+            "mux@130304c000",
+            compatible="apple,t6000-display-crossbar",
+            reg=wide(0x130304C000, 0x4000),
+            power_domains=DOMAINS["atc3_usb"],
+            phandle=HDMI_CROSSBAR,
+            more={"#mux-control-cells": 1},
+        ),
     ]
 
 
@@ -528,13 +600,12 @@ PORT_CHIP_PIN = 174
 
 def usb_port() -> list[Node]:
     """The first USB-C port: the chip that runs it, its USB controller and the PHY between the controller and the
-    plug. What m1n1 has the PHY calibrated to is made up."""
+    plug."""
 
     def end(port: int, phandle: int, other: int) -> Node:
         return Node(f"port@{port}", Node("endpoint", phandle=phandle, remote_endpoint=other), reg=port)
 
     graph = {"#address-cells": 1, "#size-cells": 0}
-    tuning = cells(0x80, 0xFF00, 0x1200)
     return [
         Node(
             "i2c@39b040000",
@@ -571,20 +642,7 @@ def usb_port() -> list[Node]:
             phys=cells(PORT_PHY, 4, PORT_PHY, 3),
             phy_names=["usb2-phy", "usb3-phy"],
         ),
-        Node(
-            "phy@703000000",
-            compatible=["apple,t6000-atcphy", "apple,t8103-atcphy"],
-            reg=wide(0x703000000, 0x4C000, 0x703050000, 0x8000, 0x700000000, 0x4000, 0x702A90000, 0x4000)
-            + wide(0x702A84000, 0x4000),
-            reg_names=["core", "lpdptx", "axi2af", "usb2phy", "pipehandler"],
-            power_domains=DOMAINS["atc0_usb"],
-            phandle=PORT_PHY,
-            more={"#phy-cells": 1}
-            | {
-                f"apple,tunable-{name}": tuning
-                for name in ("axi2af", "common-a", "common-b", "lane0-usb", "lane1-usb", "lane0-dp", "lane1-dp")
-            },
-        ),
+        phy(0x700000000, "atc0_usb", PORT_PHY),
     ]
 
 
@@ -959,7 +1017,7 @@ def build(output: str) -> None:
             "pcie",
             "processors",
         )
-        parts += ("usb", "display")
+        parts += ("usb", "display", "phy", "hdmi")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
@@ -968,11 +1026,14 @@ def build(output: str) -> None:
         run("llvm-objcopy", "-O", "binary", "monitor.elf", os.path.abspath(output))
 
 
-def convert(command: list[str], directory: str, panel: bool, own_pcie: bool = False) -> list[str]:
+def convert(
+    command: list[str], directory: str, panel: bool, own_pcie: bool = False, monitor: bool = False
+) -> list[str]:
     """The virt board's command, complete with its -append, made to boot the same media on the model. With `panel` it
     has the Mac's own screen in place of the board's virtio GPU, its keyboard and touchpad in place of the USB keyboard,
     and its SSD in place of an NVMe disk, if the board has one. With `own_pcie` it has the Mac's PCIe host and IOMMUs
-    in place of the board's host and the USB controllers there."""
+    in place of the board's host and the USB controllers there. With `monitor` there is one in the HDMI port, which is
+    among what comes with `panel`."""
     build(os.path.join(directory, MONITOR))
 
     command = list(command)
@@ -1018,7 +1079,9 @@ def convert(command: list[str], directory: str, panel: bool, own_pcie: bool = Fa
     with open(os.path.join(directory, PARAMETERS), "wb") as output:
         described = (memory + disk_size, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS))
         disk_described = (disk_at, disk_size, first_writable, writable)
-        output.write(PARAMETERS_MAGIC + struct.pack("<11Q", *described, *disk_described, int(time.time()), screen))
+        output.write(
+            PARAMETERS_MAGIC + struct.pack("<12Q", *described, *disk_described, int(time.time()), screen, monitor)
+        )
 
     # EL2 is the monitor's, and message interrupts go through the GICv2m frame, which the Mac's interrupt controller can
     # stand behind as the ITS cannot. The configuration space and window PCIe has below 4 GB stay where they are
@@ -1106,6 +1169,11 @@ def plug_change(name: str) -> bytes:
     """Something else in the USB-C port. What is on its USB controller stays there, and is reached while the plug is a
     device's."""
     return report(5, b"".join(value.to_bytes(4, "big") for value in PLUGS[name]))
+
+
+def monitor_change(present: bool) -> bytes:
+    """A monitor put into the HDMI port, or taken out."""
+    return report(7, bytes([present]))
 
 
 # Has the model draw what is on the panel where the boot loader's picture was, and count that it has.

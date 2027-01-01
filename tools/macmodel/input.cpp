@@ -9,6 +9,7 @@
 #include "input.h"
 
 #include "display.h"
+#include "hdmi.h"
 #include "monitor.h"
 #include "power.h"
 #include "smc.h"
@@ -239,6 +240,9 @@ uint32_t chosenFunction(uint32_t configuration) { return (configuration >> 5) & 
 constexpr uint32_t kModeOutput = 1;
 constexpr uint32_t kModeLevelHigh = 2;
 constexpr uint32_t kModeLevelLow = 3;
+constexpr uint32_t kModeRises = 4;
+constexpr uint32_t kModeFalls = 5;
+constexpr uint32_t kModeChanges = 6;
 
 struct Pins {
   uint64_t base;
@@ -248,11 +252,14 @@ struct Pins {
   uint32_t configuration[256];
   uint32_t pending[kGroups][kStatusWords];
 
+  // The level each pin had when it was last looked at.
+  bool was[256];
+
   // When each pin that is driven high was first, and zero for any other.
   uint64_t highSince[256];
 };
-Pins Main = {0x39b028000, 255, 0x1ab, kGpio, {}, {}, {}};
-Pins Nub = {0x2921f0000, 16, 0x26f, kNubGpio, {}, {}, {}};
+Pins Main = {0x39b028000, 255, 0x1ab, kGpio, {}, {}, {}, {}};
+Pins Nub = {0x2921f0000, 16, 0x26f, kNubGpio, {}, {}, {}, {}};
 
 constexpr uint32_t kEnablePin = 194;
 constexpr uint32_t kInterruptPin = 6;
@@ -263,6 +270,9 @@ bool levelOf(const Pins &pins, uint32_t pin) {
   if ((&pins == &Nub) && (pin == kInterruptPin)) {
     return !deviceInterrupts();
   }
+  if ((&pins == &Nub) && (pin == kPlugPin)) {
+    return somethingPlugged();
+  }
   if ((&pins == &Main) && (pin == kPortPin)) {
     return !portInterrupts();
   }
@@ -270,13 +280,18 @@ bool levelOf(const Pins &pins, uint32_t pin) {
   return (modeOf(configuration) == kModeOutput) && (configuration & kPinLevel);
 }
 
-// Notes every pin whose level is what it interrupts for, and sets the controller's lines.
+// Notes every pin whose level, or the change of it, is what it interrupts for, and sets the
+// controller's lines.
 void updatePins(Pins &pins) {
   for (uint32_t pin = 0; pin < pins.count; ++pin) {
     auto configuration = pins.configuration[pin];
     auto mode = modeOf(configuration);
+    auto level = levelOf(pins, pin);
+    auto changed = level != pins.was[pin];
+    pins.was[pin] = level;
     if ((configuration & kPinInput) &&
-        (mode == (levelOf(pins, pin) ? kModeLevelHigh : kModeLevelLow))) {
+        ((mode == (level ? kModeLevelHigh : kModeLevelLow)) ||
+         (changed && ((mode == kModeChanges) || (mode == (level ? kModeRises : kModeFalls)))))) {
       auto group = (configuration >> 16) & 7;
       if (group < kGroups) {
         pins.pending[group][pin / 32] |= 1u << (pin % 32);
@@ -493,6 +508,9 @@ constexpr uint8_t kPlugChange = 5;
 // That what is on the screen is to be drawn where it can be read.
 constexpr uint8_t kDraw = 6;
 
+// Whether a monitor is in the HDMI port.
+constexpr uint8_t kMonitorChange = 7;
+
 // A report under way, as text: which device it is from, then its bytes, all in hexadecimal.
 uint8_t Text[1 + kLongestBody];
 uint32_t TextDigits;
@@ -516,6 +534,8 @@ void deliver() {
     changePlug(word(Text + 1), word(Text + 5));
   } else if (device == kDraw) {
     drawDisplay();
+  } else if (device == kMonitorChange) {
+    changeMonitor(Text[1]);
   } else if (!Enabled) {
     return;
   } else if (device == kKeyboard) {

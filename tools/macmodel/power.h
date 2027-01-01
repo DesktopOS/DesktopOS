@@ -39,6 +39,11 @@ enum DomainName : unsigned {
   kPort0,
   kDisplayFrontEnd,
   kDisplay,
+  kPort3Common,
+  kPort3Always,
+  kPort3,
+  kPortDisplayFrontEnd,
+  kPortDisplay,
   kDomainCount
 };
 

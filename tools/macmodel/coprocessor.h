@@ -17,10 +17,13 @@ public:
   // Raises `line` while there is a message to read. With `shared` it asks for the memory it logs
   // to, which `shared` finds, stopping the run if it may not reach it. Without, it has memory of
   // its own. `hear` takes the messages for its own endpoint, which is number `endpoint`, or is null
-  // if it has none it is sent any for.
+  // if it has none it is sent any for. `more` has a bit for each other endpoint of its own, from 32
+  // on, whose messages `hearMore` takes.
   constexpr Coprocessor(uint32_t line, uint8_t *(*shared)(uint64_t address, uint64_t size),
-                        void (*hear)(uint64_t message), uint32_t endpoint = 32)
-      : line_(line), shared_(shared), hear_(hear), endpoint_(endpoint) {}
+                        void (*hear)(uint64_t message), uint32_t endpoint = 32, uint32_t more = 0,
+                        void (*hearMore)(uint32_t endpoint, uint64_t message) = nullptr)
+      : line_(line), shared_(shared), hear_(hear), endpoint_(endpoint),
+        own_(more | (1u << (endpoint - 32))), hearMore_(hearMore) {}
 
   bool running() const { return running_; }
   bool awake() const { return running_ && (step_ == kAwake); }
@@ -36,8 +39,9 @@ public:
   uint64_t readMailbox(uint64_t offset);
   void writeMailbox(uint64_t offset, uint64_t value);
 
-  // Sends a message from its own endpoint.
+  // Sends a message from its own endpoint, or from another.
   void say(uint64_t message) { say(endpoint_, message); }
+  void say(uint64_t endpoint, uint64_t data);
 
 private:
   // It says hello, lists its endpoints, asks for memory to log to and then is awake, each once the
@@ -58,7 +62,6 @@ private:
     uint64_t endpoint;
   };
 
-  void say(uint64_t endpoint, uint64_t data);
   void sayHello();
   void wake();
   void writeEntry();
@@ -70,6 +73,8 @@ private:
   uint8_t *(*shared_)(uint64_t, uint64_t);
   void (*hear_)(uint64_t);
   uint32_t endpoint_;
+  uint32_t own_;
+  void (*hearMore_)(uint32_t, uint64_t);
   Mail mails_[kMost] = {};
   uint32_t first_ = 0;
   uint32_t count_ = 0;
@@ -79,10 +84,10 @@ private:
   bool wanted_ = false;
   bool joined_ = false;
 
-  // A bit for each endpoint started, and for each given memory.
+  // A bit for each endpoint started, and for each given memory, and for each of its own started.
   uint32_t started_ = 0;
   uint32_t given_ = 0;
-  bool opened_ = false;
+  uint32_t opened_ = 0;
   uint64_t log_ = 0;
 };
 } // namespace desktop::macmodel

@@ -10,6 +10,7 @@
 
 #include "dart.h"
 #include "display.h"
+#include "hdmi.h"
 #include "input.h"
 #include "pcie.h"
 #include "power.h"
@@ -49,6 +50,9 @@ struct Parameters {
 
   // The picture the boot loader leaves on the screen, or zero without one.
   uint64_t screen;
+
+  // Whether a monitor is in the HDMI port.
+  uint64_t monitor;
 };
 constexpr uint64_t kParametersMagic = 0x4c45444f4d43414d; // "MACMODEL"
 constexpr uint64_t kParametersAddress = 0x43fff000;
@@ -889,6 +893,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writePcie(address, size, value) : void(result = readPcie(address, size));
   } else if (cluster) {
     write ? writeCluster(address, whole) : void(result = readCluster(address));
+  } else if (isPort(address)) {
+    write ? writePortRegister(address, value) : void(result = readPortRegister(address));
   } else if (isUsb(address)) {
     write ? writeUsb(address, value) : void(result = readUsb(address, size));
   } else if (hidden) {
@@ -945,7 +951,7 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
     setMemory(kMemoryBase, disk.address - kMemoryBase);
     initializeSmc(parameters().time);
     initializeUsb();
-    initializeDisplay(parameters().screen);
+    initializeDisplay(parameters().screen, parameters().monitor);
   }
   loadTables();
   if (!number) {

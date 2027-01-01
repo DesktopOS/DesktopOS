@@ -108,6 +108,10 @@ the place it was put. The rest of the suite assumes one output. `tools/drive.py 
 each output a VNC server; its steps name an output with `head`, and `plug`, `unplug` and `resize`
 act on one (`tools/drive.py --help`).
 
+`tools/run.py test aarch64 --headless --mac --hardware --outputs 2 --tests useDisplay,useOutputs` does the
+same with [the Mac model's](../tools/macmodel/README.md) HDMI port, and `tools/drive.py --mac` has a
+`monitor` step.
+
 What QEMU 11.1.3 does, as those runs found (2026-11-16):
 
 - A size of 0x0 disables an output, and any other size enables it. QEMU passes a size on only when

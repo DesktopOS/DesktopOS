@@ -41,7 +41,7 @@ void Coprocessor::say(uint64_t endpoint, uint64_t data) {
 void Coprocessor::sayHello() {
   step_ = kHello;
   started_ = given_ = 0;
-  opened_ = false;
+  opened_ = 0;
   say(0, management(1, (12 << 16) | 11));
 }
 
@@ -80,7 +80,7 @@ void Coprocessor::hearManagement(uint64_t data) {
   case 8:
     if ((step_ == kFirstEndpoints) && (rest == 1)) {
       step_ = kLastEndpoints;
-      say(0, management(8, kLast | kSecondGroup | (uint64_t{1} << (endpoint_ - 32))));
+      say(0, management(8, kLast | kSecondGroup | own_));
       return;
     }
     if ((step_ == kLastEndpoints) && (rest == (kLast | kSecondGroup))) {
@@ -90,8 +90,10 @@ void Coprocessor::hearManagement(uint64_t data) {
     break;
   case 5: {
     auto endpoint = (data >> 32) & 0xff;
-    if ((endpoint == endpoint_) && (step_ == kAwake) && joined_ && (data & 2) && hear_) {
-      opened_ = true;
+    if ((endpoint > 31) && (endpoint < 64) && (own_ & (1u << (endpoint - 32))) &&
+        (step_ == kAwake) && joined_ && (data & 2) &&
+        ((endpoint == endpoint_) ? hear_ != nullptr : hearMore_ != nullptr)) {
+      opened_ |= 1u << (endpoint - 32);
       return;
     }
     if ((step_ != kMemory) || !(data & 2) || (endpoint > 31) || !(kEndpoints & (1u << endpoint)) ||
@@ -179,8 +181,8 @@ void Coprocessor::hear(uint64_t data, uint64_t endpoint) {
   }
   if (!endpoint) {
     hearManagement(data);
-  } else if ((endpoint == endpoint_) && opened_ && awake()) {
-    hear_(data);
+  } else if ((endpoint > 31) && (endpoint < 64) && (opened_ & (1u << (endpoint - 32))) && awake()) {
+    (endpoint == endpoint_) ? hear_(data) : hearMore_(static_cast<uint32_t>(endpoint), data);
   } else if ((endpoint == 2) && (step_ == kEntry) && (((data >> 52) & 0xff) == 5)) {
     wake();
   } else if (shared_ && (endpoint < 32) && (step_ == kMemory) &&

@@ -10,6 +10,7 @@
 
 #include "input.h"
 #include "monitor.h"
+#include "phy.h"
 #include "power.h"
 
 namespace desktop::macmodel {
@@ -234,73 +235,21 @@ void writeBus(uint64_t offset, uint32_t value) {
 }
 
 /**********************************************************
- *   The PHY and the USB controller
+ *   The USB controller
  *
- *   Most of their registers only keep what is written to them. What has rules of its own is the
- *   PHY's power, the pipe between the two and the controller's reset.
+ *   Until it is a host, its registers only keep what is written to them.
  **********************************************************/
 
 constexpr uint64_t kUsb = 0x702280000;
 constexpr uint64_t kUsbSize = 0xff00;
 constexpr uint64_t kHostSize = 0x8000;
-constexpr uint64_t kPhyCore = 0x703000000;
-constexpr uint64_t kPhyCoreSize = 0x4c000;
-constexpr uint64_t kPhyDisplay = 0x703050000;
-constexpr uint64_t kPhyDisplaySize = 0x8000;
-constexpr uint64_t kPhyFabric = 0x700000000;
-constexpr uint64_t kPhyUsb2 = 0x702a90000;
-constexpr uint64_t kPhyPipe = 0x702a84000;
 constexpr uint64_t kSmallSize = 0x4000;
-
-constexpr uint64_t kPhyPower = kPhyCore + 0x20000;
-constexpr uint64_t kPhyPowerStatus = kPhyCore + 0x20004;
-constexpr uint64_t kTestStatus = kPhyCore + 0x9c;
-constexpr uint64_t kPipeSelect = kPhyPipe + 0x0c;
-constexpr uint64_t kPipeLock = kPhyPipe + 0x10;
-constexpr uint64_t kPipeLocked = kPhyPipe + 0x14;
-constexpr uint64_t kControllerReset = kPhyPipe + 0x1c;
 constexpr uint64_t kControl = kUsb + 0xc110;
 constexpr uint64_t kIdentity = kUsb + 0xc120;
 constexpr uint64_t kDeviceControl = kUsb + 0xc704;
 
-constexpr uint32_t kPowerParts = 3;
-constexpr uint32_t kPowerClamp = 1u << 2;
-constexpr uint32_t kPowerBusResetOff = 1u << 3;
-constexpr uint32_t kPowerResetOff = 1u << 4;
-
-// Registers that were written, and their values. The rest read as zero.
-struct Kept {
-  uint64_t address;
-  uint32_t value;
-};
-Kept Values[256];
-uint32_t ValueCount;
-
-Kept *keptAt(uint64_t address) {
-  for (uint32_t i = 0; i < ValueCount; ++i) {
-    if (Values[i].address == address) {
-      return &Values[i];
-    }
-  }
-  return nullptr;
-}
-
-uint32_t kept(uint64_t address) {
-  auto found = keptAt(address);
-  return found ? found->value : 0;
-}
-
-void keep(uint64_t address, uint32_t value) {
-  auto found = keptAt(address);
-  if (!found) {
-    if (ValueCount == sizeof(Values) / sizeof(Values[0])) {
-      fail("more registers of the USB-C port written than are kept, at", address);
-    }
-    found = &Values[ValueCount++];
-    found->address = address;
-  }
-  found->value = value;
-}
+constinit Phy PortPhy(0x700000000);
+Kept Values;
 
 // The board's controller: its configuration, and the address it is given, at the end of the window
 // the board's PCIe host has.
@@ -308,20 +257,17 @@ constexpr uint64_t kFunction = 0x3f0f8000;
 constexpr uint64_t kFunctionSize = 0x1000;
 constexpr uint32_t kHostAddress = 0x3efe0000;
 
-bool held() { return !(kept(kControllerReset) & 1); }
-bool hasPower() { return (kept(kPhyPower) & (kPowerParts | kPowerClamp)) == kPowerParts; }
-
 // Stops the run unless the controller can answer, and as a host if that is what is asked.
 void needController(uint64_t address, bool host) {
-  if (held()) {
+  if (PortPhy.holds()) {
     fail("the USB controller used while it is in reset, at", address);
   }
-  if (!hasPower() || !(kept(kPhyPower) & kPowerResetOff) || (kept(kPhyUsb2) != 2)) {
+  if (!PortPhy.runs()) {
     fail("the USB controller used without its PHY, at", address);
   }
   constexpr uint32_t kRole = 3u << 12;
   constexpr uint32_t kHost = 1u << 12;
-  if (host && ((kept(kControl) & kRole) != kHost)) {
+  if (host && ((Values.at(kControl) & kRole) != kHost)) {
     fail("the USB controller used as a host while it is not one, at", address);
   }
 }
@@ -336,66 +282,26 @@ void resetHost() {
 }
 
 uint32_t readPort(uint64_t address) {
-  if (address == kPhyPowerStatus) {
-    return kept(kPhyPower) & kPowerParts;
+  if (PortPhy.has(address)) {
+    return PortPhy.read(address);
   }
-  if (address == kTestStatus) {
-    return 1;
-  }
-  if (address == kPipeLocked) {
-    return kept(kPipeLock) & 1;
-  }
-  if (within(address, kPhyCore, kPhyCoreSize) && (address < kPhyPower) && !hasPower() &&
-      (address != kPhyCore + 0x7000)) {
-    fail("the USB-C port's PHY used without its power, at", address);
-  }
-  if (within(address, kUsb, kUsbSize)) {
-    needController(address, false);
-    return (address == kIdentity) ? 0x33313830 : kept(address);
-  }
-  return kept(address);
+  needController(address, false);
+  return (address == kIdentity) ? 0x33313830 : Values.at(address);
 }
 
 void writePort(uint64_t address, uint32_t value) {
-  if (address == kPhyPower) {
-    auto was = kept(address);
-    constexpr uint32_t kSmall = 1;
-    constexpr uint32_t kBig = 2;
-    if ((value & kBig) && !(value & kSmall)) {
-      fail("the larger part of the PHY's power on without the smaller,", value);
-    }
-    if (!(value & kPowerClamp) && (was & kPowerClamp) && ((value & kPowerParts) != kPowerParts)) {
-      fail("the PHY connected without its power,", value);
-    }
-    if ((value & kPowerResetOff) && (~value & (kPowerParts | kPowerBusResetOff))) {
-      fail("the PHY let out of reset without its power,", value);
-    }
-  } else if (within(address, kPhyCore, kPhyCoreSize) && (address < kPhyPower)) {
-    if (!hasPower() && (address != kPhyCore + 0x7000)) {
-      fail("the USB-C port's PHY set up without its power, at", address);
-    }
-  } else if (address == kPipeSelect) {
-    if (!held() && !(kept(kPipeLock) & 1)) {
-      fail("the USB controller's pipe moved while it was not locked,", value);
-    }
-  } else if (address == kControllerReset) {
-    auto was = held();
-    keep(address, value);
-    if (held() && !was) {
+  if (PortPhy.has(address)) {
+    auto held = PortPhy.holds();
+    PortPhy.write(address, value);
+    if (PortPhy.holds() && !held) {
       resetHost();
-      keep(kControl, 0);
-    } else if (!held() && !hasPower()) {
-      fail("the USB controller let out of reset without its PHY,", value);
+      Values.set(kControl, 0);
     }
     return;
-  } else if (within(address, kUsb, kUsbSize)) {
-    needController(address, false);
-    constexpr uint32_t kDeviceReset = 1u << 30;
-    if (address == kDeviceControl) {
-      value &= ~kDeviceReset;
-    }
   }
-  keep(address, value);
+  needController(address, false);
+  constexpr uint32_t kDeviceReset = 1u << 30;
+  Values.set(address, (address == kDeviceControl) ? value & ~kDeviceReset : value);
 }
 } // namespace
 
@@ -412,9 +318,7 @@ void initializeUsb() {
 
 bool isUsb(uint64_t address) {
   return within(address, kI2c, kSmallSize) || within(address, kUsb, kUsbSize) ||
-         within(address, kPhyCore, kPhyCoreSize) || within(address, kPhyDisplay, kPhyDisplaySize) ||
-         within(address, kPhyFabric, kSmallSize) || within(address, kPhyUsb2, kSmallSize) ||
-         within(address, kPhyPipe, kSmallSize);
+         PortPhy.has(address);
 }
 
 bool isUsbHost(uint64_t address) { return within(address, kUsb, kHostSize); }

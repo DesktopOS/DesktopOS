@@ -23,6 +23,9 @@ void notice(uint32_t what);
 // When the power of the wireless card was turned on, as `nanoseconds` has it, or zero if it is off.
 uint64_t wirelessPoweredSince();
 
+// Whether the HDMI port and the chip that makes HDMI for it have power.
+bool convertsToHdmi();
+
 // Whether a register is its mailbox's or in its memory. A mailbox's messages are read and written
 // 64 bits at a time, and everything else 32.
 bool isSmc(uint64_t address);
