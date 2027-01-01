@@ -35,8 +35,8 @@ virtio network driver and the laptop's Realtek RTL8168ep driver.
 [Wi-Fi](wireless.md) describes the `wireless` class, the simulated radio and the driver
 for the laptop's Intel Wireless-AC 9260. [Bluetooth](bluetooth.md) describes the
 `bluetooth` class, its driver, which pairs with LE mice and publishes them as HID devices, under
-QEMU and on that card's Bluetooth half, and reaches the XPS 13's controller over PCIe, and the
-bluetooth service that keeps their bonds.
+QEMU and on that card's Bluetooth half, and reaches the XPS 13's controller and an M1 Pro MacBook
+Pro's over PCIe, and the bluetooth service that keeps their bonds.
 [The TPM](tpm.md) describes the `tpm` class and the driver for discrete and firmware TPMs. [Cameras](camera.md) describes the `camera` class and the driver for USB
 cameras. [Sensors](sensors.md) describes the `sensors` class, which devices of other
 classes present as well, for temperatures and fan speeds. [The XPS 13 proposal](xps13-proposal.md) plans bringing up a Dell XPS 13
@@ -334,7 +334,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | LPSS I2C | Takes the transfer lock and disables the controller | Brings the function to D0, resets it and programs the master again |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
 | TPM | Sends TPM2_Shutdown(STATE) and holds commands | Lets them through and sends TPM2_Startup(CLEAR); see [tpm.md](tpm.md#what-the-driver-does-itself) |
-| Bluetooth | Asks a PCIe controller into D3; a serial or USB controller is left as it is | Brings a USB controller up again, and a PCIe controller that did not come back; see [bluetooth.md](bluetooth.md#one-driver-every-controller) |
+| Bluetooth | Asks a PCIe controller to sleep; a serial or USB controller is left as it is | Brings a USB controller up again, and a PCIe controller that did not come back; see [bluetooth.md](bluetooth.md#one-driver-every-controller) |
 | HID touchpad and touchscreen | Nothing | Selects the input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
 | IntelGpu | To idle only, refusing a suspend to RAM: darkens its outputs as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights them again with the whole frame, or the buffer held, unless blanked, and a monitor only if it is still there; see [intelgpu/README.md](intelgpu/README.md#suspending) |

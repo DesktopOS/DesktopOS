@@ -18,7 +18,9 @@ phone](#passkeys-from-a-phone) do; and simulated headphones pair and reconnect o
 what the computer plays, as AAC or SBC ([Audio devices](#audio-devices)). On the laptop, the driver
 loads the Intel controller's firmware and the MX Master 3S pairs, moves the pointer and reconnects
 ([On the laptop](#on-the-laptop)). The XPS 13's controller, integrated in its chipset, works through
-a [PCIe transport](#the-pcie-transport). The rest is under [Later](#later) or marked proposed.
+[Intel's PCIe transport](#the-pcie-transport), and an M1 Pro MacBook Pro's, half of its wireless
+card, through [Broadcom's](#the-broadcom-transport). The rest is under [Later](#later) or marked
+proposed.
 
 ## The hardware
 
@@ -41,6 +43,14 @@ The Dell XPS 13 DX13260's, read from its Linux on 2026-11-29 ([Data from Linux](
 | Firmware | `intel/ibt-1190-01a1-iml.sfi`, an intermediate loader, then `intel/ibt-1190-01a1-pci.sfi`, the operational firmware the loader names, and its `.ddc` |
 | Boot | Starts in its ROM's bootloader, with secure boot on (ECDSA, secure boot engine type 1) and the API lock on. Linux sent the intermediate loader in 60 ms and it booted in 2 ms; the operational firmware took 0.56 s and booted in 39 ms. Reloading Linux's driver resets the controller to its ROM |
 | Machine | The firmware's `UefiCnvCommonDSBR` variable sets the drive strength of the controller's link to its radio, which Linux sent as enabled, value `0x0f`. No `BRDS` method, so Linux sent no SAR limits |
+
+The M1 Pro MacBook Pro's, read from it on 2027-01-01:
+
+| | |
+|---|---|
+| Device | PCI `14e4:5f71`, the second function of the Broadcom BCM4387 whose first is the [Wi-Fi](wireless.md#the-bwfm-driver): step `c2`, with HCI version 11, which is Bluetooth 5.2, LE and Classic. It has MSI and a function level reset. Its two halves share one power pin |
+| Firmware | `brcm/brcmbt4387c2-apple,madagascar-u.bin` and its board's settings, the `.ptb` beside it, from the boot partition ([firmware/README.md](../firmware/README.md)). The name is the chip and its step, the board, which the devicetree says, and whose antennas it has, which the chip's one-time programmable memory says |
+| Boot | Its ROM fetches the firmware from the host's memory. From the reset to the last of its settings takes 630 ms. The firmware is lost in each reset |
 
 ## Intel firmware
 
@@ -104,9 +114,11 @@ machine with a `BRDS` method sends its SAR limits, which this machine lacks.
 
 ## The PCIe transport
 
-[pcie.cpp](bluetooth/pcie.cpp) reaches a controller integrated in an Intel chipset, such as the
-XPS 13's BlazarIW, over PCIe. Its layouts and sequences are Linux's btintel_pcie's, and none of its
-code ([XPS 13 decisions](xps13-proposal.md#decisions)).
+[intelpcie.cpp](bluetooth/intelpcie.cpp) reaches a controller integrated in an Intel chipset, such
+as the XPS 13's BlazarIW, over PCIe. Its layouts and sequences are Linux's btintel_pcie's, and none
+of its code ([XPS 13 decisions](xps13-proposal.md#decisions)). What it shares with
+[Broadcom's](#the-broadcom-transport) is in [pcie.cpp](bluetooth/pcie.cpp): claiming the function,
+mapping its windows and programming its interrupt.
 
 - **Memory.** One allocation the controller reaches: a page holding the transmit and receive
   descriptors, the four index arrays and the context information, at btintel_pcie's offsets, then
@@ -161,6 +173,46 @@ Not built: Linux's product reset, which it uses for Hardware Error code `0x13`, 
 ([XPS 13 proposal](xps13-proposal.md#bluetooth)); its function level reset, where the driver uses
 the function's own reset instead; waking the machine from a peer; and the firmware's debug buffers
 and mailbox data, which the driver only logs at `debug`.
+
+## The Broadcom transport
+
+[broadcom.cpp](bluetooth/broadcom.cpp) reaches the Bluetooth half of the Broadcom card in an Apple
+silicon Mac over PCIe. It is adapted from Linux's hci_bcm4377, which Asahi Linux wrote, under that
+file's MIT license. [broadcom_rings.h](bluetooth/broadcom_rings.h) lays out the rings and
+[broadcom_firmware.h](bluetooth/broadcom_firmware.h) names the files and makes the commands that
+set the controller up, both apart from any device, so that the `bluetooth transport` test checks
+them on the build machine.
+
+- **Starting** always begins with [the bus resetting the function](README.md#resetting-a-function),
+  since running firmware cannot be replaced. The host then points the function's windows at the
+  chip's registers, waits 100 ms, without which the chip fails, and gives the ROM the address and
+  size of the firmware. The chip's stage register says when the firmware runs. In two more steps,
+  which the link register says, the firmware gets ready and then takes the address of the *context*,
+  which says where the rings are.
+- **Settings.** Before Sapphire starts, the host sends the calibration Apple measured for this
+  Mac's radio, from the devicetree, the board's settings, from the firmware's second file, and the
+  controller's address, also from the devicetree. The chip has an address of its own that is the
+  same in every one of its kind. A controller the devicetree does not describe is declined.
+- **Rings.** The host puts an entry for each packet in a *transfer ring* and rings a doorbell, and
+  the controller answers in a *completion ring*. There is a pair for control messages, commands and
+  events, data, and voice. Those but the first are made by messages on the control ring. What the
+  controller sends is an entry in a completion ring as well, and for data, a buffer the host gave it.
+  Each ring has 128 entries, of which the host uses 15 at a time for what comes from the
+  controller.
+- **Memory.** The rings, and the firmware while the ROM fetches it, are below the 4 GB line of the
+  controller's addresses, since it reaches one window of them.
+- **The interrupt** is a single MSI, and says only that there is something to look at: the two
+  registers, and each completion ring.
+- **What the controller gets wrong.** It says it has LE Coded, which does not work, and it puts
+  flags of its own in the reserved bits of an extended advertising report's PHYs. The driver
+  corrects both on the way to Sapphire, whose scans and connections then use the PHYs the
+  controller has ([Building Sapphire](#building-sapphire)).
+- **Suspend to idle** tells the firmware to be quiet, and resume tells it to go on and looks at what
+  came meanwhile. Firmware that is gone by then is loaded again, and Sapphire gets the bonds it
+  held, as after a USB resume.
+- **Faults.** The firmware leaving its running stage and an HCI Hardware Error event end Sapphire's
+  transport, and the driver starts the controller again under [Intel's](#the-pcie-transport) limit
+  of once in 5 s.
 
 ## The mouse
 
@@ -343,6 +395,12 @@ otherwise keep objects built against the header it shadows.
   `voice-transparent.patch` tells the transport that voice the driver encodes itself is mSBC, by
   which USB chooses how much of the bus to take. `voice-unpaced-tests.patch` and
   `voice-transparent-tests.patch` test them.
+- `controller-phys-scanner.patch`, `controller-phys-connector.patch` and
+  `controller-phys-adapter.patch`, with `extended-low-energy-scanner-header.patch` and
+  `low-energy-connector-header.patch`, scan and connect on the LE PHYs the controller says it has,
+  where Sapphire asked for LE Coded of every controller with extended advertising.
+  `controller-phys-tests.patch` tests them, with `controller-phys-fake.patch` for a simulated
+  controller that is asked for fewer PHYs.
 
 It is C++23, as the system's programs are. On the build machine, `meson test --suite sapphire`
 builds and runs Sapphire's own tests, one program per layer as upstream builds them, and pw_crypto's
@@ -385,9 +443,12 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB, PC
     on [streams](README.md#streams) both ways, in an alternate setting chosen for the codec and
     held only while there is voice. A packet that loses a part on the bus is given on as one with no
     data, and the next is found by the voice link's handle.
-  - [pcie.cpp](bluetooth/pcie.cpp) is Intel's PCIe transport, for the controllers integrated in
-    its chipsets: rings in host memory, doorbells and one MSI-X vector
+  - [intelpcie.cpp](bluetooth/intelpcie.cpp) is Intel's PCIe transport, for the controllers
+    integrated in its chipsets: rings in host memory, doorbells and one MSI-X vector
     ([The PCIe transport](#the-pcie-transport)).
+  - [broadcom.cpp](bluetooth/broadcom.cpp) is Broadcom's, for the controller in an Apple silicon
+    Mac's wireless card, and loads its firmware itself
+    ([The Broadcom transport](#the-broadcom-transport)).
   - [intel.cpp](bluetooth/intel.cpp) loads Intel's firmware through the transport before
     Sapphire starts ([Intel firmware](#intel-firmware)). Each transport is its link
     ([intel.h](bluetooth/intel.h)): the USB transport sends Secure Send on the bulk OUT endpoint,
@@ -409,9 +470,10 @@ VirtioConsole ── virtio-console:<name> ──> Bluetooth: transport (USB, PC
   USB controller, an Intel one back to its bootloader, so on resume the driver brings it up again
   as it would turn it off and on, without the reset, loading the firmware again, and hands
   Sapphire the bonds it held, so its peers reconnect under devices published anew. That path runs
-  only on the laptop ([On the laptop](#on-the-laptop)). A PCIe controller sleeps in D3hot through
-  a suspend to idle and is brought up the same way after a suspend to RAM
-  ([The PCIe transport](#the-pcie-transport)).
+  only on the laptop ([On the laptop](#on-the-laptop)). A PCIe controller sleeps with its firmware
+  loaded through a suspend to idle, Intel's in D3hot, and is brought up the same way after a suspend
+  to RAM ([The PCIe transport](#the-pcie-transport), [the Broadcom
+  transport](#the-broadcom-transport)).
 - **Why not a transport driver beneath a host driver**, as I2C HID sits beneath AmdMp2: an HCI
   transport has exactly one client, the host stack, so a separate process would add an RPC hop
   per packet and a protocol with nothing else to serve. If a raw HCI user ever appears, such as a

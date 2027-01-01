@@ -7,10 +7,10 @@ A system image carries what the licenses of the code built into it require of a 
 `/Desktop/Licenses`: DesktopOS's own license as `DesktopOS`, and an entry named after each
 third-party component. [meson.build](meson.build) lists them, at `license_files`. An entry is the
 upstream project's license file where it has one naming its copyright holders. The OpenBSD sources,
-Mesa, libdrm, Python's HACL\* hashes, openrsync and the files of the AMD and Intel GPU drivers that
-take from Linux's amdgpu, xe and i915 instead carry a notice in each file, which
-[tools/license_notices.py](tools/license_notices.py) collects; for Mesa and libdrm, from just the
-sources the Vulkan drivers are linked from. openrsync's `compats.c`, and the `config.h` its
+Mesa, libdrm, Python's HACL\* hashes, openrsync and the files of the AMD and Intel GPU and Bluetooth
+drivers that take from Linux's amdgpu, xe, i915 and hci_bcm4377 instead carry a notice in each file,
+which [tools/license_notices.py](tools/license_notices.py) collects; for Mesa and libdrm, from just
+the sources the Vulkan drivers are linked from. openrsync's `compats.c`, and the `config.h` its
 configure writes, each join several projects' sources, so every notice in them is collected. Vim's
 syntax files, plugins and manual are installed as source, under `/Desktop/Data/Vim`, so those under
 terms of their own carry their notices there

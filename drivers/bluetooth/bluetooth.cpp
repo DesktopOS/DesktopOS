@@ -10,10 +10,12 @@
 #include "../hid/report.h"
 #include "a2dp.h"
 #include "answer.h"
+#include "broadcom.h"
 #include "dispatcher.h"
 #include "h4.h"
 #include "hogp.h"
 #include "intel.h"
+#include "intelpcie.h"
 #include "pcie.h"
 #include "pw_assert/check.h"
 #include "pw_bluetooth_sapphire/internal/host/common/random.h"
@@ -63,9 +65,9 @@
 #include <vector>
 
 // The Bluetooth driver: Sapphire, Pigweed's host stack, over each controller it binds. A controller
-// on a serial port speaks H4 (h4.cpp), one on USB the HCI USB transport (usb.cpp), and one in an
-// Intel chipset Intel's PCIe transport (pcie.cpp), each after the Intel loader (intel.cpp) for
-// Intel's. See drivers/bluetooth.md.
+// on a serial port speaks H4 (h4.cpp), one on USB the HCI USB transport (usb.cpp), one in an Intel
+// chipset Intel's PCIe transport (intelpcie.cpp), and one in an Apple silicon Mac Broadcom's
+// (broadcom.cpp), each after the Intel loader (intel.cpp) for Intel's. See drivers/bluetooth.md.
 namespace desktop::bluetooth {
 namespace {
 // Scans are bounded, so a caller cannot leave the radio scanning.
@@ -364,7 +366,7 @@ struct Controller {
   // know of the machine.
   std::unique_ptr<pw::bluetooth::Controller> link;
   UsbController *usb = nullptr;
-  PcieController *pcie = nullptr;
+  PcieLink *pcie = nullptr;
   IntelLink *intel = nullptr;
   IntelSetup intelSetup;
 
@@ -1440,18 +1442,16 @@ unsigned restoreBonds(Controller &controller, std::vector<bt::gap::BondingData> 
   return restored;
 }
 
-// Loads an Intel controller's firmware, unless it already runs. A PCIe controller is started
-// first, unless its firmware runs healthy, and started and loaded once more if that fails, as
-// Linux does.
-base::Async<bool> loadFirmware(Controller &controller) {
-  if (!controller.pcie) {
-    co_return co_await loadIntelFirmware(*controller.intel, controller.intelSetup);
-  }
-  for (int tries = 0; tries < 2; ++tries) {
-    if (((tries == 0) && controller.pcie->running()) || (co_await controller.pcie->start())) {
-      if (co_await loadIntelFirmware(*controller.intel, controller.intelSetup)) {
-        co_return true;
-      }
+// Gets a controller's firmware running. A PCIe controller is started, unless its firmware runs
+// healthy, and an Intel one's firmware is loaded, unless it already runs. Where that fails, a PCIe
+// controller is started and loaded once more, as Linux does for Intel's.
+base::Async<bool> startFirmware(Controller &controller) {
+  for (int tries = 0; tries < (controller.pcie ? 2 : 1); ++tries) {
+    auto runs = !controller.pcie || ((tries == 0) && controller.pcie->running()) ||
+                co_await controller.pcie->start();
+    if (runs && (!controller.intel ||
+                 co_await loadIntelFirmware(*controller.intel, controller.intelSetup))) {
+      co_return true;
     }
   }
   co_return false;
@@ -1469,10 +1469,10 @@ void introduce(Controller &controller) {
 
 // Makes Sapphire's transport, GATT and adapter over the controller's link, and has Sapphire reset
 // the controller, read what it supports and bring up L2CAP, GATT and the LE and BR/EDR managers.
-// An Intel controller's firmware is loaded first, unless it already runs.
+// Its firmware is running first.
 base::Async<bool> bringUp(Controller &controller) {
   controller.failed = false;
-  if (controller.intel && !(co_await loadFirmware(controller))) {
+  if (!(co_await startFirmware(controller))) {
     base::logError("%s has no firmware running; it is left alone.", controller.name.c_str());
     controller.failed = true;
     co_return false;
@@ -1643,7 +1643,7 @@ base::Async<bool> bringDown(Controller &controller, bool reset = true) {
 }
 
 // A controller something else reset, as waking resets a USB controller, or that lost its firmware:
-// Sapphire is made afresh over it, an Intel controller's firmware loaded again, and the bonds
+// Sapphire is made afresh over it, its firmware loaded again, and the bonds
 // Sapphire held handed back, so its peers reconnect as they would have, under devices published
 // anew. `why` says what happened, after the controller's name. Nothing is brought up for one that
 // was off.
@@ -2493,11 +2493,13 @@ public:
     auto port = context.paramHandles.transport.take();
     auto told = context.paramHandles.manager.take();
 
-    // A PCI function, a USB interface, or else a serial port.
+    // A PCI function, which may be Broadcom's, a USB interface, or else a serial port.
     bool pci = false;
+    bool broadcom = false;
     bool usb = false;
     for (auto identifier : description.getIdentifiers()) {
       pci = pci || std::string_view(identifier.cStr()).starts_with("pci:");
+      broadcom = broadcom || (identifier == BroadcomController::kDevice);
       usb = usb || std::string_view(identifier.cStr()).starts_with("usb-class:");
     }
     if (!pci && !port.valid()) {
@@ -2512,8 +2514,23 @@ public:
     controller->manager =
         std::make_unique<rpc::DeviceManager::Client>(*controller->managerTransport);
     controller->managerTransport->start();
-    if (pci) {
-      auto link = std::make_unique<PcieController>(executor_, name);
+    if (broadcom) {
+      auto link = std::make_unique<BroadcomController>(executor_, name);
+      if (!(co_await link->open(base::Pageset(context.paramHandles.registers.release()),
+                                static_cast<size_t>(description.getRegisterOffset()),
+                                static_cast<size_t>(description.getRegisterSize()),
+                                context.paramHandles.access.take(), *controller->manager,
+                                std::move(port)))) {
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+      auto *bound = controller.get();
+      link->setFaulted([bound](const char *) { faulted(*bound); });
+      controller->pcie = link.get();
+      controller->link = std::move(link);
+      context.results().setReset(true);
+    } else if (pci) {
+      auto link = std::make_unique<IntelPcieController>(executor_, name);
       if (!(co_await link->open(base::Pageset(context.paramHandles.registers.release()),
                                 static_cast<size_t>(description.getRegisterOffset()),
                                 static_cast<size_t>(description.getRegisterSize()),

@@ -9,14 +9,19 @@
 // What the USB transport and the Intel loader do that the build machine can check: reassembling
 // packets from the pieces USB carries them in, voice from pieces that may be lost, counting the
 // connections that decide whether the controller may be suspended, the Secure Send fragments an
-// Intel firmware file becomes, reading Read Version's TLV form and the file names it gives. Given
-// the paths of installed .sfi and .ddc files, also plans those. See drivers/bluetooth.md.
+// Intel firmware file becomes, reading Read Version's TLV form and the file names it gives, and
+// what a Broadcom controller says it is, is set up with, and shares its rings by. Given the paths
+// of installed .sfi and .ddc files, also plans those. See drivers/bluetooth.md.
+#include "broadcom_firmware.h"
+#include "broadcom_rings.h"
 #include "intel_firmware.h"
 #include "links.h"
 #include "reassembler.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -401,6 +406,269 @@ void testLinks() {
   links.clear();
   check(links.empty(), "a reset ends them all");
 }
+
+std::vector<uint8_t> bytesOf(std::string_view text) { return {text.begin(), text.end()}; }
+
+void testBroadcomSetup() {
+  using namespace std::string_view_literals;
+  // A record of another kind, then the system vendor's: the chip's parameters and the board's.
+  auto otp = bytesOf("\x80\x02zz\x15\x1e\x08\0\0\0 s=C2 x=\0 M=abc V=u m=1.4\0\0\0"sv);
+  auto chip = broadcom::readOtp(otp);
+  check(chip && (chip->stepping == "c2") && (chip->vendor == "u"), "what a Broadcom chip is");
+  auto other = otp;
+  other[6] = 9;
+  check(!broadcom::readOtp(other), "a vendor's record of another kind");
+  check(!broadcom::readOtp(std::span(otp).first(20)), "a record that is cut off");
+  check(!broadcom::readOtp(bytesOf("\x15\x0d\x08\0\0\0s=C2\0V u\0"sv)),
+        "a parameter with no value");
+  check(!broadcom::readOtp({}), "no record");
+  if (chip) {
+    auto names = broadcom::fileNames(0x4387, *chip, "apple,madagascar", "bin");
+    check(names[0] == "brcm/brcmbt4387c2-apple,madagascar-u.bin", "its firmware's name");
+    check(names[1] == "brcm/brcmbt4387c2-apple,madagascar.bin", "its name for any antennas");
+  }
+
+  // Three blocks: two whole ones and one filled up.
+  std::vector<uint8_t> data(0xe6 * 2 + 5, 0xaa);
+  auto commands = broadcom::calibrationCommands(data);
+  auto last = commands.empty() ? std::vector<uint8_t>() : commands.back();
+  check((commands.size() == 3) && (commands[0].size() == 3 + 0xe9) && (commands[0][0] == 0x97) &&
+            (commands[0][1] == 0xfd) && (commands[0][2] == 0xe9) && (commands[0][3] == 3) &&
+            (commands[0][4] == 2) && (commands[0][5] == 0) && (last[4] == 0) &&
+            (last[10] == 0xaa) && (last[11] == 0) && (last.size() == 3 + 0xe9),
+        "calibration in blocks");
+  commands = broadcom::boardCommands(std::vector<uint8_t>(0xcf, 1));
+  check((commands.size() == 1) && (commands[0].size() == 3 + 0xd1) && (commands[0][3] == 0) &&
+            (commands[0][5] == 1),
+        "a board's settings in one block");
+
+  check(broadcom::isDefaultAddress(0x4387, bytesOf("\x93\x76\0\x11\x87\x43"sv)),
+        "an address every chip has");
+  check(!broadcom::isDefaultAddress(0x4387, bytesOf("\x93\x76\1\x11\x87\x43"sv)),
+        "an address of its own");
+
+  // LE Coded is bit 11 of the features, and the PHYs' upper bits are the controller's own.
+  auto features = bytesOf("\x0e\x0c\x01\x03\x20\0\xff\xff\xff\xff\xff\xff\xff\xff"sv);
+  auto corrected = features;
+  broadcom::correctEvent(corrected);
+  features[7] = 0xf7;
+  check(corrected == features, "a controller without LE Coded");
+  std::vector<uint8_t> report(4 + 2 * 24 + 3, 0xff);
+  report[0] = 0x3e;
+  report[1] = static_cast<uint8_t>(report.size() - 2);
+  report[2] = 0x0d;
+  report[3] = 2;
+  report[4 + 23] = 3;
+  report[4 + 27 + 23] = 0;
+  auto masked = report;
+  for (size_t at : {13, 14, 40, 41}) {
+    masked[at] = 0x1f;
+  }
+  broadcom::correctEvent(report);
+  check(report == masked, "the PHYs of two advertising reports");
+  auto cut = std::vector<uint8_t>(report.begin(), report.begin() + 20);
+  broadcom::correctEvent(cut);
+}
+
+// The controller's side of the rings, as its firmware has it.
+struct FakeBroadcom {
+  static constexpr uint64_t kAddress = 0x40000000;
+  struct Ring {
+    uint64_t address = 0;
+    unsigned entries = 0;
+    size_t size = 16;
+    unsigned completion = 0;
+    bool there = false;
+  };
+
+  template <typename T> T load(uint64_t address) const {
+    T value;
+    std::memcpy(&value, memory.data() + (address - kAddress), sizeof(value));
+    return value;
+  }
+  void store(uint64_t address, std::span<const uint8_t> bytes) {
+    std::memcpy(memory.data() + (address - kAddress), bytes.data(), bytes.size());
+  }
+  void storeIndex(uint64_t array, unsigned i, uint16_t value) {
+    store(array + 2 * i, {reinterpret_cast<uint8_t *>(&value), 2});
+  }
+
+  void start(uint64_t context) {
+    check((load<uint16_t>(context) == 1) && (load<uint16_t>(context + 2) == 0x68), "a context");
+    completionHeads = load<uint64_t>(context + 16);
+    transferTails = load<uint64_t>(context + 24);
+    completionTails = load<uint64_t>(context + 32);
+    transferHeads = load<uint64_t>(context + 40);
+    completions[0] = {load<uint64_t>(context + 52), load<uint16_t>(context + 70), 16, 0, true};
+    transfers[0] = {load<uint64_t>(context + 60), load<uint16_t>(context + 68),
+                    16u + 4 * memory[context - kAddress + 81], 0, true};
+  }
+
+  // Puts an entry in the completion ring that answers `ring`.
+  void complete(unsigned ring, uint16_t number, std::span<const uint8_t> bytes, uint8_t flags = 0) {
+    auto &to = completions[transfers[ring].completion];
+    auto at = transfers[ring].completion;
+    auto head = load<uint16_t>(completionHeads + 2 * at);
+    std::vector<uint8_t> entry(16);
+    entry[0] = flags;
+    entry[2] = static_cast<uint8_t>(ring);
+    entry[4] = static_cast<uint8_t>(number);
+    entry[5] = static_cast<uint8_t>(number >> 8);
+    entry[6] = static_cast<uint8_t>(bytes.size());
+    entry[7] = static_cast<uint8_t>(bytes.size() >> 8);
+    if (!flags) {
+      entry.insert(entry.end(), bytes.begin(), bytes.end());
+    }
+    store(to.address + head * to.size, entry);
+    storeIndex(completionHeads, at, static_cast<uint16_t>((head + 1) % to.entries));
+  }
+
+  // Takes everything the host put in a ring, and says it did.
+  std::vector<std::vector<uint8_t>> take(unsigned ring) {
+    std::vector<std::vector<uint8_t>> packets;
+    auto &from = transfers[ring];
+    auto tail = load<uint16_t>(transferTails + 2 * ring);
+    while (tail != load<uint16_t>(transferHeads + 2 * ring)) {
+      auto entry = from.address + tail * from.size;
+      auto length = load<uint16_t>(entry + 1);
+      auto bytes = (load<uint8_t>(entry) & 1) ? load<uint64_t>(entry + 4) : entry + 16;
+      auto start = memory.begin() + static_cast<ptrdiff_t>(bytes - kAddress);
+      packets.emplace_back(start, start + length);
+      tail = static_cast<uint16_t>((tail + 1) % from.entries);
+      storeIndex(transferTails, ring, tail);
+      complete(ring, load<uint16_t>(entry + 12), {});
+      if (!ring) {
+        make(packets.back());
+      }
+    }
+    return packets;
+  }
+
+  void make(const std::vector<uint8_t> &message) {
+    auto word = [&](size_t at) {
+      return static_cast<unsigned>(message[at] | (message[at + 1] << 8));
+    };
+    uint64_t address = 0;
+    std::memcpy(&address, message.data() + 8, sizeof(address));
+    auto size = 16u + 4 * message[2];
+    if (message[0] == 2) {
+      completions[word(4)] = {address, word(16), size, 0, true};
+    } else {
+      check(completions[word(26)].there, "a ring whose completion ring is there");
+      transfers[word(4)] = {address, word(24), size, word(26), true};
+    }
+  }
+
+  // Sends the host data through the next buffer it gave.
+  void sendData(const std::vector<uint8_t> &bytes) {
+    auto tail = load<uint16_t>(transferTails + 2 * 6);
+    check(tail != load<uint16_t>(transferHeads + 2 * 6), "a buffer to send data in");
+    auto entry = transfers[6].address + tail * 16u;
+    store(load<uint64_t>(entry + 4), bytes);
+    complete(6, load<uint16_t>(entry + 12), bytes, 1);
+    storeIndex(transferTails, 6, static_cast<uint16_t>((tail + 1) % transfers[6].entries));
+  }
+
+  std::vector<uint8_t> memory = std::vector<uint8_t>(broadcom::Rings::kSize, 0xee);
+  uint64_t completionHeads = 0, transferTails = 0, completionTails = 0, transferHeads = 0;
+  Ring completions[6];
+  Ring transfers[9];
+};
+
+void testBroadcomRings() {
+  using broadcom::Rings;
+  using broadcom::Transfer;
+  FakeBroadcom device;
+  std::vector<std::pair<unsigned, unsigned>> bells;
+  Rings rings(
+      device.memory.data(), FakeBroadcom::kAddress,
+      [&](uint16_t doorbell, uint16_t head) { bells.emplace_back(doorbell, head); },
+      [] { std::atomic_thread_fence(std::memory_order_seq_cst); });
+
+  std::vector<uint16_t> taken;
+  std::vector<std::pair<Transfer, std::vector<uint8_t>>> received;
+  auto poll = [&] {
+    return rings.poll([&](Transfer, uint16_t number) { taken.push_back(number); },
+                      [&](Transfer ring, std::span<const uint8_t> bytes) {
+                        received.push_back({ring, {bytes.begin(), bytes.end()}});
+                      });
+  };
+
+  // Twice, as when the controller is started again.
+  for (int round = 0; round < 2; ++round) {
+    rings.reset();
+    device.start(rings.context());
+    check(!rings.room(Transfer::kCommands), "no ring before it is made");
+    for (unsigned step = 0; step < Rings::kSteps; ++step) {
+      auto sent = rings.make(step);
+      device.take(0);
+      taken.clear();
+      check(poll() && sent && (taken == std::vector{*sent}), "a ring made");
+      rings.made(step);
+    }
+    auto there = [](const auto &ring) { return ring.there; };
+    check(std::ranges::count_if(device.completions, there) == 5, "five completion rings");
+    check(std::ranges::count_if(device.transfers, there) == 7, "seven transfer rings");
+    check((device.transfers[2].address == 0) && (device.transfers[4].address == 0),
+          "rings with nothing in memory");
+
+    // Each ring to the controller, often enough to go around, with no room once it is full.
+    for (auto ring : {Transfer::kCommands, Transfer::kVoiceOut, Transfer::kDataOut}) {
+      auto longest = (ring == Transfer::kDataOut) ? Rings::kLongestData : Rings::kLongestEvent;
+      check(!rings.send(ring, std::vector<uint8_t>(Rings::kLongestData + 1)), "a packet too long");
+      for (int lap = 0; lap < 3; ++lap) {
+        std::vector<std::vector<uint8_t>> sent;
+        std::vector<uint16_t> numbers;
+        bells.clear();
+        while (rings.room(ring)) {
+          std::vector<uint8_t> packet(longest - sent.size(), static_cast<uint8_t>(sent.size()));
+          auto number = rings.send(ring, packet);
+          check(number.has_value(), "a packet sent");
+          numbers.push_back(number.value_or(0));
+          sent.push_back(packet);
+        }
+        check(sent.size() == Rings::kEntries - 1, "a full ring");
+        check(bells.size() == ((ring == Transfer::kVoiceOut) ? 0 : sent.size()), "doorbells");
+        check(!rings.send(ring, sent[0]), "a packet there is no room for");
+        check(device.take(static_cast<unsigned>(ring)) == sent, "what was sent is what came");
+        taken.clear();
+        check(poll() && (taken == numbers), "the packets taken");
+      }
+    }
+
+    // Events in place, and data in the host's buffers or in place.
+    received.clear();
+    std::vector<std::pair<Transfer, std::vector<uint8_t>>> wanted;
+    bells.clear();
+    for (unsigned i = 0; i < 400; ++i) {
+      std::vector<uint8_t> event(1 + i % Rings::kLongestEvent, static_cast<uint8_t>(i));
+      device.complete(2, 0, event);
+      wanted.push_back({Transfer::kEvents, event});
+      std::vector<uint8_t> data(1 + i % Rings::kLongestData, static_cast<uint8_t>(i + 1));
+      device.sendData(data);
+      wanted.push_back({Transfer::kDataIn, data});
+      check(poll(), "what came makes sense");
+    }
+    check(received == wanted, "what the controller sent");
+    check((bells.size() == 800) && (bells[0] == std::pair{2u, 16u}) &&
+              (bells[1] == std::pair{4u, 16u}),
+          "room for one more each time");
+
+    // What makes no sense is skipped: an answer to nothing, one from another time, and too much.
+    device.complete(1, 0, {});
+    check(!poll(), "an answer to nothing");
+    device.complete(6, 0x7700, std::vector<uint8_t>(4), 1);
+    check(!poll(), "data in a buffer of another time");
+    received.clear();
+    auto place = device.completions[2].address +
+                 device.load<uint16_t>(device.completionHeads + 4) * device.completions[2].size;
+    device.complete(2, 0, std::vector<uint8_t>(4));
+    device.store(place + 6, bytesOf("\x2c\x01"));
+    check(!poll() && received.empty(), "an event that is too long");
+    device.storeIndex(device.completionHeads, 1, 999);
+    check(!poll(), "a place past the ring's end");
+  }
+}
 } // namespace
 
 int main(int argc, char *argv[]) {
@@ -411,6 +679,8 @@ int main(int argc, char *argv[]) {
   testPlanBoth();
   testVersion();
   testRecords();
+  testBroadcomSetup();
+  testBroadcomRings();
   for (int i = 1; i < argc; ++i) {
     testInstalled(argv[i]);
   }

@@ -2926,6 +2926,28 @@ license_notices = {
       src_root / 'external/cpython/Modules/_hacl',
     ],
   ),
+  # What drivers/bluetooth takes from Linux's hci_bcm4377: the rings a Mac's Broadcom controller
+  # shares with its host, and how it is started. Each file carries Asahi Linux's notice.
+  'bluetooth': custom_target(
+    'bluetooth-notices',
+    output: 'bluetooth-notices.txt',
+    input: files(
+      'drivers/bluetooth/broadcom.cpp',
+      'drivers/bluetooth/broadcom.h',
+      'drivers/bluetooth/broadcom_firmware.h',
+      'drivers/bluetooth/broadcom_rings.h',
+    ),
+    command: [
+      license_notices_tool,
+      '--title',
+      'Broadcom Bluetooth',
+      '--root',
+      src_root / 'drivers/bluetooth',
+      '--output',
+      '@OUTPUT@',
+      '@INPUT@',
+    ],
+  ),
 }
 if arch == 'x86_64'
   # What drivers/amdgpu takes from Linux's amdgpu: the GFX9 clear state, register offsets and

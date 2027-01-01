@@ -8,16 +8,21 @@ program_sources += {
     '../../services/audio/mixer.cpp',
     '../audio/input.cpp',
     '../firmware/firmware.cpp',
+    '../firmware/node.cpp',
     '../hid/functions.cpp',
     '../hid/report.cpp',
+    '../vendorfirmware/archive.cpp',
+    '../vendorfirmware/vendorfirmware.cpp',
     'a2dp.cpp',
     'bluetooth.cpp',
+    'broadcom.cpp',
     'dispatcher.cpp',
     'encoder.cpp',
     'h4.cpp',
     'headset.cpp',
     'hogp.cpp',
     'intel.cpp',
+    'intelpcie.cpp',
     'pcie.cpp',
     'remote.cpp',
     'usb.cpp',
@@ -43,7 +48,22 @@ program_extra_flags += {
 }
 program_libraries += {'Bluetooth': ['libcrypto', 'fdk-aac', 'pci']}
 program_schemas += {
-  'Bluetooth': ['device', 'serial', 'usb', 'hid', 'audio', 'bluetooth', 'acpi', 'service_registry', 'logger'],
+  'Bluetooth': [
+    'device',
+    'serial',
+    'usb',
+    'hid',
+    'audio',
+    'bluetooth',
+    'acpi',
+    'devicetree',
+    'filesystem',
+    'gpio',
+    'pci',
+    'vfs',
+    'service_registry',
+    'logger',
+  ],
 }
 service_programs += ['Bluetooth']
 package_manifests += files('bluetooth.json')
