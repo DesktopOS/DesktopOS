@@ -38200,6 +38200,7 @@ int useUserVolumes();
 int measureCrypto();
 int useTimeZones();
 int useHostName();
+int useMacSmc();
 int useUserName();
 int useUnicodeLocale();
 int useLocales();
@@ -39437,6 +39438,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useMacSsd", useMacSsd)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMacSmc", useMacSmc)) {
     return result;
   }
 

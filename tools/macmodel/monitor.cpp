@@ -38,6 +38,9 @@ struct Parameters {
 
   // The SSD's contents, after the kernel's memory.
   Disk disk;
+
+  // The time as the run starts, in seconds since the epoch.
+  uint64_t time;
 };
 constexpr uint64_t kParametersMagic = 0x4c45444f4d43414d; // "MACMODEL"
 constexpr uint64_t kParametersAddress = 0x43fff000;
@@ -52,7 +55,6 @@ constexpr uint64_t kMessageFrame = 0x08020000;
 constexpr uint64_t kRedistributors = 0x080a0000;
 constexpr uint64_t kRedistributorStride = 0x20000;
 constexpr uint64_t kBoardSerial = 0x09000000;
-constexpr uint64_t kBoardClock = 0x09010000;
 constexpr uint64_t kBoardIommu = 0x09050000;
 constexpr uint64_t kBoardIommuSecondPage = kBoardIommu + 0x10000;
 
@@ -222,14 +224,11 @@ void buildTables() {
     Stage1[address / kGigabyte] = address | kBlock | kStageMemory;
   }
 
-  // The board's devices the Mac's tree lists: the clock, the IOMMU's queue registers, virtio, and
-  // PCIe's window and configuration space.
+  // The board's devices the Mac's tree lists: the IOMMU's queue registers, virtio, and PCIe's
+  // window and configuration space.
   constexpr uint64_t kMegabytes2 = 0x200000;
-  Stage2[kBoardClock / kMegabytes2] = reinterpret_cast<uint64_t>(StageSmall) | kTable;
-  constexpr uint64_t kSmallPages[] = {kBoardClock, kBoardIommuSecondPage};
-  for (auto page : kSmallPages) {
-    StageSmall[(page / 4096) % 512] = page | kPage | kStageDevice;
-  }
+  Stage2[kBoardIommuSecondPage / kMegabytes2] = reinterpret_cast<uint64_t>(StageSmall) | kTable;
+  StageSmall[(kBoardIommuSecondPage / 4096) % 512] = kBoardIommuSecondPage | kPage | kStageDevice;
   Stage2[0x0a000000 / kMegabytes2] = 0x0a000000 | kBlock | kStageDevice;
   for (uint64_t address = 0x10000000; address < 0x40000000; address += kMegabytes2) {
     Stage2[address / kMegabytes2] = address | kBlock | kStageDevice;
@@ -398,7 +397,7 @@ void withdrawLine(uint32_t line) {
   }
 }
 
-// What arrives on the board's serial port, a report for the modeled keyboard or touchpad. The
+// What arrives on the board's serial port, a report for the modeled keyboard, touchpad or SMC. The
 // interrupt is cleared first: a character that comes after the last is read raises it again.
 void takeSerial() {
   write32(kBoardSerial + 0x44, 0x7ff);
@@ -869,7 +868,7 @@ void handleUnexpected(uint64_t *) { fail("its own exception, syndrome", READ_REG
     buildTables();
     const auto &disk = parameters().disk;
     setDisk(disk, kMemoryBase, disk.address - kMemoryBase);
-    initializeSmc();
+    initializeSmc(parameters().time);
   }
   loadTables();
   if (!number) {

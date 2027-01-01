@@ -10,6 +10,7 @@
 
 #include "monitor.h"
 #include "power.h"
+#include "smc.h"
 
 namespace desktop::macmodel {
 namespace {
@@ -475,6 +476,11 @@ bool within(uint64_t address, uint64_t base) {
   return (address >= base) && (address < base + 0x4000);
 }
 
+// What the SMC is told from outside: the four letters of a key and its value, or what it is to say
+// happened.
+constexpr uint8_t kKeyChange = 3;
+constexpr uint8_t kNotice = 4;
+
 // A report under way, as text: which device it is from, then its bytes, all in hexadecimal.
 uint8_t Text[1 + kLongestBody];
 uint32_t TextDigits;
@@ -483,10 +489,20 @@ bool TextStarted;
 void deliver() {
   auto length = TextDigits / 2;
   auto device = Text[0];
-  if ((TextDigits % 2) || (length < 2) || !Enabled) {
+  if ((TextDigits % 2) || (length < 2)) {
     return;
   }
-  if (device == kKeyboard) {
+  auto word = [](const uint8_t *bytes) {
+    return (uint32_t{bytes[0]} << 24) | (uint32_t{bytes[1]} << 16) | (uint32_t{bytes[2]} << 8) |
+           bytes[3];
+  };
+  if ((device == kKeyChange) && (length == 9)) {
+    changeKey(word(Text + 1), word(Text + 5));
+  } else if ((device == kNotice) && (length == 5)) {
+    notice(word(Text + 1));
+  } else if (!Enabled) {
+    return;
+  } else if (device == kKeyboard) {
     sendMessage(kReport, device, device, 0x0110, 0, Text + 1, length - 1);
   } else if ((device == kTouchpad) && SendsContacts) {
     sendMessage(kReport, device, device, 0x0210, 0, Text + 1, length - 1);

@@ -21,9 +21,12 @@ each other. It is no evidence that the hardware is as written.
   raised through Apple's IPI registers.
 - **Apple's serial port and watchdog.** The watchdog resets the machine as the kernel's
   only way to restart.
-- **The SMC**, as far as turning the machine off, and **the power chip's values** about starts and
-  stops. As a Mac does, the model restarts unless the chip has been told that the machine stays off.
-  A test run looks for the line the model prints when it turns off.
+- **The SMC**, which turns the machine off, and has a charger, a battery, a lid, a clock and a few
+  sensors to read. [What changes](#the-smc) is sent to it from outside. The clock and **the power chip's
+  offset for it** give the time the run started at, from the build machine.
+- **The power chip's values** about starts and stops. As a Mac does, the model restarts unless the
+  chip has been told that the machine stays off. A test run looks for the line the model prints when
+  it turns off.
 - **A GICv2m frame** for message interrupts, whose lines are the AIC's, in place of the
   Mac's own PCIe message controller.
 - **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard and
@@ -44,7 +47,7 @@ each other. It is no evidence that the hardware is as written.
 - **With `--iommu`, an SMMUv3 with 16 KB pages alone** in front of PCIe. It is not a Mac's
   IOMMU, but what the kernel does differently for one is the same: its page is larger than
   the processor's, and it cannot translate the addresses RAM has.
-- **The board's own devices**, for everything else: virtio, PCIe and the clock.
+- **The board's own devices**, for everything else: virtio and PCIe.
 
 An access the Mac would refuse stops the run with `KERNEL PANIC: the Mac model stopped:`,
 which says what it was and where. That covers a register the model does not have, one of
@@ -52,7 +55,8 @@ the chip's registers accessed in another size than its own or mapped as anything
 Device-nGnRnE, and a system register it does not know. It covers a device used without its power
 domain, a domain turned off or turned on before one it needs, SPI data sent before the pins are
 connected, or faster or sooner than the keyboard takes it, and a damaged request to the keyboard. It
-covers anything of the power chip's but
+covers an SMC key read in another size than its own, and any written but the machine's state and the
+one that turns notices on. It covers anything of the power chip's but
 [the values there are to use](../../services/devicetree/devicetree.md#the-power-chip), a change to
 the bits beside one, and the machine turned off before the chip was told that it stops in order.
 
@@ -72,11 +76,19 @@ A report reaches them as a line of text on the board's serial port, which `tools
 lowercase hexadecimal. Anything else that arrives is ignored. The functions at the end of
 [macmodel.py](../macmodel.py) make the lines.
 
+## The SMC
+
+`tools/drive.py`'s `lid`, `charger` and `power_button` steps change the SMC's keys and have it say
+that something happened, on the same serial port. A line for device `03` is a key's four letters and
+its new value, and one for `04` is the upper half of the message to send, each value of 32 bits with
+its most significant byte first. The SMC says nothing until the driver has asked for notices. The suite's `useMacSmc` reads the
+battery, the sensors and the time, on the model and on a Mac alike.
+
 ## What it leaves out
 
 - EL2, which the model has for itself, and so virtual machines.
 - What else an M1 Pro has and the board does not: its other power domains, pins and SPI
-  controllers, I2C, the SMC's other keys, the rest of its power chip, display controller, GPU and
+  controllers, I2C, most of the SMC's keys, the rest of its power chip, display controller, GPU and
   sound.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).

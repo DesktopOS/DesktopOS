@@ -9,9 +9,16 @@
 #pragma once
 #include <stdint.h>
 
-// The laptop's system management controller, of which there is what turns the machine off.
+// The laptop's system management controller: what turns the machine off, its battery, lid and
+// clock, and some of what it measures.
 namespace desktop::macmodel {
-void initializeSmc();
+// `seconds` is the time, since the epoch.
+void initializeSmc(uint64_t seconds);
+
+// What happens to the machine from outside: a key takes another value, and the SMC says so with the
+// upper half of a notice, if it has been told to.
+void changeKey(uint32_t name, uint32_t value);
+void notice(uint32_t what);
 
 // Whether a register is its mailbox's or in its memory. A mailbox's messages are read and written
 // 64 bits at a time, and everything else 32.

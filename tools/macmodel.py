@@ -10,6 +10,7 @@ import os
 import struct
 import subprocess
 import tempfile
+import time
 
 import gpt
 import mkfatimage
@@ -281,14 +282,25 @@ def mailbox(address: int, line: int, phandle: int, **properties: object) -> Node
     )
 
 
-# The values of the power chip that the SMC's node names: what it calls each, its node's name, the byte it is in, and
-# which of the byte's bits it is.
+# The values of the power chip that the SMC's node names: what it calls each, its node's name, the byte it starts at,
+# how many it has, and which of one byte's bits it is.
 CHIP_VALUE_NODES = [
-    ("shutdown_flag", "shutdown-flag@600f,3", 0x600F, (3, 1)),
-    ("boot_stage", "boot-stage@6001", 0x6001, None),
-    ("boot_error_count", "boot-error-count@6002,0", 0x6002, (0, 4)),
-    ("panic_count", "panic-count@6002,4", 0x6002, (4, 4)),
-    ("pm_setting", "pm-setting@1405", 0x1405, None),
+    ("shutdown_flag", "shutdown-flag@600f,3", 0x600F, 1, (3, 1)),
+    ("boot_stage", "boot-stage@6001", 0x6001, 1, None),
+    ("boot_error_count", "boot-error-count@6002,0", 0x6002, 1, (0, 4)),
+    ("panic_count", "panic-count@6002,4", 0x6002, 1, (4, 4)),
+    ("pm_setting", "pm-setting@1405", 0x1405, 1, None),
+    ("rtc_offset", "rtc-offset@1411", 0x1411, 6, None),
+]
+RESTARTER_VALUES = 5
+
+# What the SMC measures: what it calls each, and its key.
+SENSORS = [
+    ("power", "Total System Power", "PSTR"),
+    ("temperature", "Battery Hotspot", "TB0T"),
+    ("temperature", "WiFi/BT Module Temp", "TW0P"),
+    ("temperature", "NAND Flash Temperature", "TH0x"),
+    ("fan", "Fan 1", "F0Ac"),
 ]
 
 
@@ -297,8 +309,10 @@ def power_chip() -> Node:
     layout = Node(
         "nvmem-layout",
         *(
-            Node(name, reg=cells(address, 1), phandle=CHIP_VALUES + index, **({"bits": cells(*bits)} if bits else {}))
-            for index, (_, name, address, bits) in enumerate(CHIP_VALUE_NODES)
+            Node(
+                name, reg=cells(address, size), phandle=CHIP_VALUES + index, **({"bits": cells(*bits)} if bits else {})
+            )
+            for index, (_, name, address, size, bits) in enumerate(CHIP_VALUE_NODES)
         ),
         compatible="fixed-layout",
         more={"#address-cells": 1, "#size-cells": 1},
@@ -322,8 +336,26 @@ def controller() -> list[Node]:
             Node(
                 "reboot",
                 compatible="apple,smc-reboot",
-                nvmem_cells=cells(*(CHIP_VALUES + index for index in range(len(CHIP_VALUE_NODES)))),
-                more={"nvmem-cell-names": [name for name, _, _, _ in CHIP_VALUE_NODES]},
+                nvmem_cells=cells(*(CHIP_VALUES + index for index in range(RESTARTER_VALUES))),
+                more={"nvmem-cell-names": [name for name, *_ in CHIP_VALUE_NODES[:RESTARTER_VALUES]]},
+            ),
+            Node(
+                "rtc",
+                compatible="apple,smc-rtc",
+                nvmem_cells=CHIP_VALUES + RESTARTER_VALUES,
+                more={"nvmem-cell-names": "rtc_offset"},
+            ),
+            Node(
+                "hwmon",
+                *(
+                    Node(
+                        f"{kind}-{key}",
+                        label=label,
+                        more={"apple,key-id": key, **({"apple,fan-maximum": "F0Mx"} if kind == "fan" else {})},
+                    )
+                    for kind, label, key in SENSORS
+                ),
+                compatible="apple,smc-hwmon",
             ),
             compatible=["apple,t6000-smc", "apple,smc"],
             reg=wide(0x290400000, 0x4000, 0x291E00000, 0x100000),
@@ -516,12 +548,6 @@ def devicetree(
         *(storage() if ssd else []),
         # The rest is the board's.
         Node(
-            "clock@9010000",
-            compatible=["arm,pl031", "arm,primecell"],
-            reg=wide(0x9010000, 0x1000),
-            interrupts=interrupt(WIRED_LINES + 2),
-        ),
-        Node(
             "messages@8020000",
             compatible="arm,gic-v2m-frame",
             msi_controller=True,
@@ -682,7 +708,8 @@ def convert(command: list[str], directory: str, panel: bool) -> list[str]:
     disk_at = MEMORY_BASE + memory
     with open(os.path.join(directory, PARAMETERS), "wb") as output:
         described = (memory + disk_size, kernel_at, tree_at, MEMORY_BASE, len(PROCESSORS))
-        output.write(PARAMETERS_MAGIC + struct.pack("<9Q", *described, disk_at, disk_size, first_writable, writable))
+        disk_described = (disk_at, disk_size, first_writable, writable)
+        output.write(PARAMETERS_MAGIC + struct.pack("<10Q", *described, *disk_described, int(time.time())))
 
     # EL2 is the monitor's, and message interrupts go through the GICv2m frame, which the Mac's interrupt controller can
     # stand behind as the ITS cannot. The configuration space and window PCIe has below 4 GB stay where they are
@@ -750,6 +777,16 @@ def touch_report(fingers: list[tuple[int, int]], button: bool) -> bytes:
         struct.pack("<2x2h10xH12x", x - TOUCHPAD_WIDTH // 2, TOUCHPAD_HEIGHT // 2 - y, 500) for x, y in fingers
     )
     return report(2, bytes(header) + contacts)
+
+
+def key_change(name: str, value: int) -> bytes:
+    """One of the SMC's keys taking another value."""
+    return report(3, name.encode() + value.to_bytes(4, "big"))
+
+
+def notice(what: int) -> bytes:
+    """The SMC saying that something happened, by the upper half of its message."""
+    return report(4, what.to_bytes(4, "big"))
 
 
 def picture(pixels: bytes) -> bytes:

@@ -18,14 +18,18 @@ constexpr uint64_t kBus = 0x2920a1300;
 constexpr uint64_t kBusSize = 0x100;
 
 // The bytes there are, as a Mac may leave them: the stage its boot loader got to, one failed start
-// and two panics, and the bit that has the machine stay off, clear among others that are set.
+// and two panics, the bit that has the machine stay off, clear among others that are set, and the
+// six to add to the SMC's clock for the time, which are only read.
 constexpr uint32_t kStageAddress = 0x6001;
 constexpr uint32_t kCountsAddress = 0x6002;
 constexpr uint32_t kFlagsAddress = 0x600f;
+constexpr uint32_t kClockAddress = 0x1411;
+constexpr uint32_t kClockBytes = 6;
 constexpr uint8_t kStayOff = 1 << 3;
 uint8_t Stage = 0x2f;
 uint8_t Counts = 0x21;
 uint8_t Flags = 0xa5;
+uint8_t ClockOffset[kClockBytes];
 
 // What is left to read of the answer to a command, and a write whose byte is still to come.
 constexpr uint32_t kMost = 2;
@@ -39,6 +43,9 @@ constexpr uint32_t kWriteByte = 0x8f30;
 constexpr uint32_t kReadByte = 0x8f38;
 
 uint8_t *byteAt(uint32_t address) {
+  if ((address >= kClockAddress) && (address < kClockAddress + kClockBytes)) {
+    return &ClockOffset[address - kClockAddress];
+  }
   switch (address) {
   case kStageAddress:
     return &Stage;
@@ -75,6 +82,9 @@ void command(uint32_t word) {
 
   auto &byte = *byteAt(word >> 16);
   if ((word & 0xffff) == kWriteByte) {
+    if ((word >> 16) < kStageAddress) {
+      fail("the power chip told to change what it only gives, at", word >> 16);
+    }
     Writing = word;
   } else if ((word & 0xffff) == kReadByte) {
     answer((kReadByte & 0x7fff) | (1u << 16));
@@ -110,6 +120,13 @@ void writePowerChip(uint64_t address, uint32_t value) {
     fail("a write to an unknown register of the power chip's bus, at", address);
   }
   command(value);
+}
+
+void setClockOffset(uint64_t offset) {
+  for (auto &byte : ClockOffset) {
+    byte = static_cast<uint8_t>(offset);
+    offset >>= 8;
+  }
 }
 
 bool staysOff() {

@@ -61,6 +61,9 @@ A step file is a JSON list of steps, each an object with one action:
      "press": false, "seconds": 0.2}                     first at the first place, and slide them to the second in
                                                          this time; press holds the button down meanwhile. Places
                                                          are in millimeters on its 160x100 surface
+    {"lid": "shut"}                                      with --mac, shut the lid, or with "open" open it
+    {"charger": false}                                   with --mac, take the charger away, or with true connect it
+    {"power_button": true}                               with --mac, press the power button and let it go
     {"sleep": 2}                                         wait this many seconds
     {"link": false}                                      take the network's cable out, or with true put it back:
                                                          QEMU's set_link on the machine's network, net0
@@ -222,6 +225,9 @@ ACTIONS = {
     "screenshot": {"head"},
     "golden": {"ignore", "timeout", "head"},
     "touch": {"fingers", "press", "seconds"},
+    "lid": set(),
+    "charger": set(),
+    "power_button": set(),
     "sleep": set(),
     "link": set(),
 }
@@ -608,7 +614,7 @@ class Machine:
             self.qmp.execute(name, arguments)
 
     def send_report(self, line: bytes) -> None:
-        """Sends what the modeled keyboard or touchpad reports, which reaches it through the machine's serial port."""
+        """Sends what the modeled keyboard, touchpad or SMC reports, through the machine's serial port."""
         with self.qmp_lock:
             if self.process is None:
                 raise StepError("QEMU has exited")
@@ -795,6 +801,34 @@ class Machine:
         self.send_report(macmodel.touch_report([], False))
         time.sleep(0.05)
         return ""
+
+    def tell_smc(self, keys: dict[str, int], *notices: int) -> str:
+        if not self.mac:
+            raise StepError("only --mac gives the machine an SMC")
+        for name, value in keys.items():
+            self.send_report(macmodel.key_change(name, value))
+        for what in notices:
+            self.send_report(macmodel.notice(what))
+        return ""
+
+    def do_lid(self, value, step) -> str:
+        if value not in ("open", "shut"):
+            raise StepError('lid is "open" or "shut"')
+        shut = value == "shut"
+        return self.tell_smc({"MSLD": shut}, 0x72030000 | shut << 8)
+
+    def do_charger(self, value, step) -> str:
+        if not isinstance(value, bool):
+            raise StepError("charger is true or false")
+        keys = (
+            {"B0AC": 3000, "B0TE": 0xFFFF, "B0TF": 80}
+            if value
+            else {"B0AC": -950 & 0xFFFF, "B0TE": 325, "B0TF": 0xFFFF}
+        )
+        return self.tell_smc({"CHIS": value, **keys}, 0x71130000)
+
+    def do_power_button(self, value, step) -> str:
+        return self.tell_smc({}, 0x72010101, 0x72010100)
 
     def do_sleep(self, value, step) -> str:
         if not isinstance(value, (int, float)) or value < 0:
