@@ -238,9 +238,10 @@ Honeykrisp runs above Mesa's Asahi virtio layer (`src/asahi/lib/agx_device_virti
 It presents as RADV does, through [the display backend](#presenting) and into [windows](#windows), in
 linear images alone, the only layout the Mac's display takes.
 
-On a 16-inch MacBook Pro with an M1 Pro, on 2027-01-01, a production build ran `vkspeed 500` on "Apple M1
-Pro (G13S C0)", Vulkan 1.4.363: 5425 of its light frames and 173 of its heavy ones a second. The processor
-read and wrote the GPU's memory at 5 to 6 GB/s, as it copies any memory there that its caches do not hold.
+On a 16-inch MacBook Pro with an M1 Pro, on 2027-01-01, a production build ran `vkspeed 500` five times on
+"Apple M1 Pro (G13S C0)", Vulkan 1.4.363: 3600 to 6100 of its light frames and 173 to 176 of its heavy ones
+a second. The processor read and wrote the GPU's memory at 25 to 26 GB/s
+([guests.md](../../kernel/guests.md#aarch64) has what that depends on).
 
 ## radeonsi
 

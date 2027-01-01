@@ -34,6 +34,7 @@
 .extern exceptionVectors
 .extern hypStubVectors
 .extern HypervisorPresent
+.extern HostExtensionsFixed
 .extern _init
 
 // TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space in each half, 4 KB granules for both
@@ -77,8 +78,10 @@ _start:
     // Save the devicetree pointer before anything can overwrite x0.
     mov x19, x0
 
-    // Whether the kernel leaves hyp.S at EL2, for HypervisorPresent once .bss is in use.
+    // Whether the kernel leaves hyp.S at EL2, and whether it could not because the processor keeps
+    // VHE on, for HypervisorPresent and HostExtensionsFixed once .bss is in use.
     mov x23, xzr
+    mov x24, xzr
 
     // Which processor this is, before there is a stack: zero for the one the firmware started, one
     // for processors the kernel starts. It decides the one-time steps below (zeroing .bss, filling
@@ -111,7 +114,7 @@ elCheck:
 
     // Apple's processors keep HCR_EL2.E2H set whatever is written to it. The two registers that say
     // what EL1 may use then have another layout, and so do most of the ones hyp.S writes, which has
-    // only the usual one, so nothing is left at EL2 and there are no guests.
+    // only the usual one, so only its stub is left at EL2 and there are no guests.
     mrs x0, hcr_el2
     tbnz x0, #HCR_E2H_SHIFT, hostExtensions
 
@@ -124,6 +127,8 @@ elCheck:
     b el1Access
 
 hostExtensions:
+    mov x24, #1
+
     // With nothing at EL2 to take a trap, EL1 and EL0 are let use pointer authentication: its key
     // registers (APK) and its instructions (API). A processor without it ignores both bits.
     mov x0, #(1 << 31)
@@ -391,6 +396,8 @@ slid:
 
     adrp x0, HypervisorPresent
     strb w23, [x0, :lo12:HypervisorPresent]
+    adrp x0, HostExtensionsFixed
+    strb w24, [x0, :lo12:HostExtensionsFixed]
 
     // Static constructors, before any C++ that reads a dynamically initialized global.
     // KernelExecutable is one, and libunwind reaches it through dl_iterate_phdr, so a panic before

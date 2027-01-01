@@ -37,6 +37,10 @@ enum class HypCall : uint64_t {
   // Returns in x0 to x3 the registers EL1 cannot read: ICH_VTR_EL2, MDCR_EL2, HCR_EL2 and
   // CNTHCTL_EL2.
   kDescribe = 3,
+
+  // Turns on stage 2 translation for the kernel and its programs: x1 and x2 are VTCR_EL2 and
+  // VTTBR_EL2. Only the stub takes this, once on each processor where HostExtensionsFixed.
+  kIdentity = 4,
 };
 
 // Why the guest stopped: the vector EL2 took.
@@ -182,6 +186,10 @@ extern "C" char hypVectors[];
 // Whether the kernel left its stub at EL2: it was entered there, on a processor that can turn VHE
 // off. Written by start.S.
 extern "C" uint8_t HypervisorPresent;
+
+// Whether it was entered at EL2 on a processor that keeps VHE on, as Apple's do: only the stub is
+// there. Written by start.S.
+extern "C" uint8_t HostExtensionsFixed;
 
 // What a call returns in x0 to x3.
 struct HypResult {

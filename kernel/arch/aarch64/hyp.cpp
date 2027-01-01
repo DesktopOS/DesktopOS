@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <arch/hyp.h>
 #include <arch/pte.h>
+#include <bit>
 #include <kernel/boot.h>
 #include <kernel/commandline.h>
 #include <kernel/debug.h>
@@ -19,6 +20,7 @@
 namespace desktop::kernel {
 
 uint8_t HypervisorPresent;
+uint8_t HostExtensionsFixed;
 
 namespace {
 constexpr unsigned kMostProcessors = 256;
@@ -30,6 +32,11 @@ HypDescription Description;
 
 // The root of EL2's translation.
 physaddr_t Root;
+
+// The stage 2 tables that map every address to itself, and the VTCR_EL2 they are walked with. Zero
+// where there are none.
+physaddr_t Identity;
+uint64_t IdentityControl;
 
 // What a call returns when EL2 could not finish it.
 constexpr uint64_t kHypFailed = ~uint64_t{1};
@@ -141,6 +148,65 @@ void describe() {
   asm volatile("dsb ish" ::: "memory");
 }
 
+// Builds stage 2 tables that map every physical address to itself, read, write and execute, with
+// the type stage 1 gives it: in 32 MB blocks, under a level 1 table with an entry for each 64 GB.
+// Blocks of 16 KB pages, since an M1 Pro walks none of 4 KB ones past the first terabyte, where its
+// RAM starts. An address of 37 bits or more starts at level 1, and 42 bits take 1 MB of tables.
+void describeIdentity() {
+  constexpr unsigned kTableOrder = 2;
+  constexpr size_t kEntries = 2048;
+  constexpr unsigned kBlockShift = 25, kTableShift = 36;
+  constexpr uint64_t kBlock = kValid | (0xf << 2) | (3 << 6) | (3 << 8) | (1 << 10);
+
+  uint64_t part, memory;
+  asm volatile("mrs %0, midr_el1" : "=r"(part));
+  asm volatile("mrs %0, id_aa64mmfr0_el1" : "=r"(memory));
+  constexpr uint64_t kApple = 0x61;
+  auto range = field(memory, 0);
+  auto bits = addressBits(range);
+  if ((field(part, 24, 8) != kApple) || (field(memory, 32) != 2) || (bits <= kTableShift) ||
+      (bits > 42)) {
+    return;
+  }
+
+  auto tables = size_t{1} << (bits - kTableShift);
+  auto order = kTableOrder + static_cast<unsigned>(std::bit_width(tables - 1));
+  auto root = allocatePages(kTableOrder, true);
+  auto blocks = allocatePages(order, false);
+  countKernelPages(KernelUse::kTables, (size_t{1} << kTableOrder) + (size_t{1} << order));
+
+  auto *level1 = static_cast<uint64_t *>(physicalAddressToVirtual(root));
+  auto *level2 = static_cast<uint64_t *>(physicalAddressToVirtual(blocks));
+  for (size_t i = 0; i < tables; ++i) {
+    level1[i] = (blocks + i * kEntries * sizeof(uint64_t)) | kValid | kTableOrPage;
+  }
+  for (size_t i = 0; i < tables * kEntries; ++i) {
+    level2[i] = (uint64_t{i} << kBlockShift) | kBlock;
+  }
+  asm volatile("dsb ish" ::: "memory");
+
+  Identity = root;
+  IdentityControl = (64 - bits) | (2 << 6) | kTcrWalks | (2 << 14) | (range << 16) | kVtcrReserved;
+}
+
+// Turns stage 2 translation on for EL1 and EL0 if this is one of the fast cores of Apple's
+// processors, which prefetch nothing from memory for either without it (kernel/guests.md#aarch64).
+// The efficient ones do, and stage 2 would only slow them.
+void initializeIdentity(bool first) {
+  if (first) {
+    describeIdentity();
+    reportPrintf("Stage 2: %s",
+                 Identity ? "on for the fast cores, every address mapped to itself" : "off");
+  }
+  uint64_t affinity;
+  asm volatile("mrs %0, mpidr_el1" : "=r"(affinity));
+  constexpr uint64_t kFast = 1 << 16;
+  if (Identity && (affinity & kFast) &&
+      hypCall(HypCall::kIdentity, IdentityControl, Identity).x[0]) {
+    panic("EL2 refused stage 2 translation");
+  }
+}
+
 // Turns on EL2's translation and vectors on this processor, through the stub.
 void initialize(physaddr_t processor) {
   uint64_t memory;
@@ -192,6 +258,9 @@ void initializeHypervisor() {
   if (!HypervisorPresent) {
     if (!number) {
       reportPrintf("Guests: off, the kernel has nothing at EL2");
+    }
+    if (HostExtensionsFixed) {
+      initializeIdentity(!number);
     }
     return;
   }

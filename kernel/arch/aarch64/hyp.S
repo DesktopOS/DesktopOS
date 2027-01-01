@@ -37,6 +37,7 @@
 .set CALL_RUN, 1
 .set CALL_INVALIDATE, 2
 .set CALL_DESCRIBE, 3
+.set CALL_IDENTITY, 4
 
 .set EXIT_SYNCHRONOUS, 0
 .set EXIT_INTERRUPT, 1
@@ -223,8 +224,9 @@
 
 .text
 
-// What start.S installs: the one call it takes is the kernel's first, HypCall::kInitialize, which
-// replaces it with hypVectors. Runs with EL2's translation and caches off and no stack.
+// What start.S installs. It takes the kernel's first call: HypCall::kInitialize, which replaces it
+// with hypVectors, or HypCall::kIdentity where VHE cannot be turned off. Runs with EL2's translation
+// and caches off and no stack.
 .balign 2048
 .global hypStubVectors
 hypStubVectors:
@@ -240,6 +242,8 @@ hypStubVectors:
 .endr
 
 stubCall:
+    cmp x0, #CALL_IDENTITY
+    b.eq stubIdentity
     cbnz x0, stubRefused
     msr ttbr0_el2, x1
     msr tcr_el2, x2
@@ -262,6 +266,21 @@ stubCall:
     msr vbar_el2, x5
     msr tpidr_el2, x6
     mov sp, x7
+    isb
+    mov x0, xzr
+    eret
+
+stubIdentity:
+    msr vtcr_el2, x1
+    msr vttbr_el2, x2
+    mrs x3, hcr_el2
+    orr x3, x3, #1 // VM
+    msr hcr_el2, x3
+    isb
+
+    // Nothing cached without stage 2 may be used with it.
+    tlbi alle1
+    dsb nsh
     isb
     mov x0, xzr
     eret

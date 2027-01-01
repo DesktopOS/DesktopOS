@@ -410,8 +410,24 @@ and guests have the virtual one.
 
 Apple's processors outside a virtual machine have VHE and cannot turn it off: `HCR_EL2.E2H` reads
 back set whatever is written. hyp.S does not support that, so on such a processor
-[start.S](arch/aarch64/start.S) leaves nothing at EL2, and there are no guests. It lets EL1 and EL0 use
-pointer authentication first, since a trap would have nothing to take it.
+[start.S](arch/aarch64/start.S) leaves only its stub at EL2, and there are no guests. It lets EL1 and EL0
+use pointer authentication first, since a trap would have nothing to take it.
+
+The stub has one use there. The fast cores of an M1 Pro prefetch nothing from memory for EL1 or EL0
+unless stage 2 translation is on, and then read it at a fifth of the speed. The efficient cores
+prefetch either way. So the first processor builds stage 2 tables that map every address to itself, in
+32 MB blocks, and each fast core turns them on through the stub as it starts (`initializeIdentity` in
+[hyp.cpp](arch/aarch64/hyp.cpp)). The kernel's log says `Stage 2: on for the fast cores`. An address the
+TLB does not hold then takes longer to find. On a 16-inch MacBook Pro with an M1 Pro, a production build
+on 2027-01-01, one run of each:
+
+| | Stage 2 off | On for the fast cores |
+|---|---|---|
+| `memcpy` of 16 MB (`memspeed 40`) | 9.7 GB/s | 25.9 GB/s |
+| `memcmp` of 16 MB (`memspeed 40`) | 2.2 GB/s | 24.7 GB/s |
+| Reading the GPU's memory (`vkspeed 200`) | 5.2 GB/s | 25.5 GB/s |
+| A read at an unpredictable address in 512 MB (`memspeed latency 40`) | 140 ns | 167 ns |
+| Starting `toybox true` 200 times | 686 ms | 702 ms |
 
 ### Memory
 

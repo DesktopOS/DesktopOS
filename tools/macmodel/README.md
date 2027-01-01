@@ -161,7 +161,8 @@ may, so memory given back without telling it stays within the device's reach and
 
 ## What it leaves out
 
-- EL2, which the model has for itself, and so virtual machines.
+- EL2, which the model has for itself, and so virtual machines and the kernel's own stage 2 tables
+  ([guests.md](../../kernel/guests.md#aarch64)).
 - What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
   controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, GPU and
   sound.
