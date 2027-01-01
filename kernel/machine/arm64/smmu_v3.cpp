@@ -326,8 +326,9 @@ public:
   size_t deviceAddresses(PhysicalRange *ranges, size_t capacity) const override;
   iommu::Tables *attach(uint32_t requester) override;
 
-  physaddr_t registers() const override { return description_.registers.start; }
-  size_t registersSize() const override { return description_.registers.size; }
+  PhysicalRange registers(size_t) const override {
+    return {description_.registers.start, description_.registers.size};
+  }
 
   // Discards the unit's cached translations for an ASID, and waits for it to confirm.
   void invalidate(uint16_t asid) {

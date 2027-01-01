@@ -368,16 +368,16 @@ static void initializePowerControl() {
   }
 }
 
-// Starts the IOMMUs the devicetree puts in front of PCI, before the first user process and after
-// message interrupts, whose doorbell each translated device needs mapped or left out. See
-// kernel/iommu.md.
+// Starts the IOMMUs the devicetree puts in front of PCI and a Mac's USB controllers, before the
+// first user process and after message interrupts, whose doorbell each translated device needs
+// mapped or left out. See kernel/iommu.md.
 static void startIommus() {
   IommuDescription iommus;
   if (devicetreeIommus(Devicetree, iommus)) {
     smmuv3::start(iommus);
     dart::start(iommus);
   } else {
-    DbgPrintf("The devicetree describes no IOMMU in front of PCI");
+    DbgPrintf("The devicetree describes no IOMMU the kernel drives");
   }
 }
 

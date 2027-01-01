@@ -8,6 +8,7 @@
  **********************************************************/
 #pragma once
 #include <atomic>
+#include <base/system/device.h>
 #include <cstddef>
 #include <cstdint>
 #include <kernel/memory.h>
@@ -76,6 +77,12 @@ public:
   // Whether `requester`, in DeviceDescription's encoding, reaches memory through this unit.
   virtual bool covers(uint32_t requester) const = 0;
 
+  // The requester that stands for a device that is no PCI function, by the address of its first
+  // registers, or kNoRequester if this unit is not in front of it. It is none a function can have:
+  // its segment is kDeviceSegment.
+  static constexpr uint32_t kDeviceSegment = 0xffff;
+  virtual uint32_t requesterAt(physaddr_t) const { return kNoRequester; }
+
   // The requester the unit sees in place of `requester`, one it covers: itself, unless firmware
   // says the unit sees it as another, as for a function behind a bridge to a conventional bus.
   // Requesters seen as one share its translation.
@@ -96,10 +103,10 @@ public:
   // its tables, and discards what it cached. Called before any device resumes.
   virtual void resume() {}
 
-  // The unit's registers, which no process may map: whoever could write them could turn
+  // Each run of the unit's registers, which no process may map: whoever could write them could turn
   // translation off.
-  virtual physaddr_t registers() const = 0;
-  virtual size_t registersSize() const = 0;
+  virtual size_t registerRuns() const { return 1; }
+  virtual PhysicalRange registers(size_t run) const = 0;
 };
 
 // Gives the device addresses below `end` outside the `count` ranges of `taken`, as
@@ -172,6 +179,9 @@ private:
 // same is asked for; null if no unit covers the requester. Throws AccessDeniedException for a
 // requester its unit keeps (Unit::keeps), and OutOfMemoryException if it cannot be created.
 Translation *translation(uint32_t requester);
+
+// The same for a device that is no PCI function, by the address of its first registers.
+Translation *translationAt(physaddr_t registers);
 
 // The translation for the requester a unit sees, `requester`, if one exists, without creating it,
 // for a unit's driver reporting a fault. Callable at dispatch level.

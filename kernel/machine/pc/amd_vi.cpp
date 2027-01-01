@@ -541,9 +541,8 @@ public:
   // are as the kernel left them.
   void resume() override { program(); }
 
-  physaddr_t registers() const override { return block_.registers; }
-  size_t registersSize() const override {
-    return (block_.type == 0x10) ? kRegisterWindow : kCounterWindow;
+  PhysicalRange registers(size_t) const override {
+    return {block_.registers, (block_.type == 0x10) ? kRegisterWindow : kCounterWindow};
   }
 
   // Discards what the unit cached of a domain's tables, and waits for it to confirm.

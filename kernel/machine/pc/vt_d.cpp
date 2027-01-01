@@ -428,8 +428,7 @@ public:
   // The registers lost everything; the tables and queue in memory are as the kernel left them.
   void resume() override { program(); }
 
-  physaddr_t registers() const override { return registersAt_; }
-  size_t registersSize() const override { return registersSize_; }
+  PhysicalRange registers(size_t) const override { return {registersAt_, registersSize_}; }
 
   unsigned levels() const { return levels_; }
   bool largePages() const { return abilities_.largePages; }

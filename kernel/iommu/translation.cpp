@@ -16,7 +16,7 @@ namespace desktop::kernel::iommu {
 namespace {
 
 // More units than any machine here has.
-constexpr size_t kMaxUnits = 8;
+constexpr size_t kMaxUnits = 16;
 
 // The first megabyte is never a device address: on a PC it holds the firmware's legacy regions,
 // and leaving it out costs nothing anywhere.
@@ -90,15 +90,15 @@ void resume() {
 }
 
 bool containsUnitRegisters(physaddr_t address, size_t size) {
+  // A range that wraps reaches everything above its start.
+  auto last = (size && (address + size - 1 >= address)) ? address + size - 1 : ~physaddr_t{0};
   auto count = UnitCount.load(std::memory_order_acquire);
   for (size_t i = 0; i < count; ++i) {
-    auto start = Units[i]->registers();
-    auto end = start + Units[i]->registersSize();
-
-    // A range that wraps reaches everything above its start.
-    auto last = (size && (address + size - 1 >= address)) ? address + size - 1 : ~physaddr_t{0};
-    if ((address < end) && (last >= start)) {
-      return true;
+    for (size_t run = 0; run < Units[i]->registerRuns(); ++run) {
+      auto registers = Units[i]->registers(run);
+      if ((address < registers.start + registers.size) && (last >= registers.start)) {
+        return true;
+      }
     }
   }
 
@@ -188,6 +188,16 @@ Translation *translation(uint32_t requester) {
                                        }),
                       created.get());
   return created.release();
+}
+
+Translation *translationAt(physaddr_t registers) {
+  auto count = UnitCount.load(std::memory_order_acquire);
+  for (size_t i = 0; registers && (i < count); ++i) {
+    if (auto requester = Units[i]->requesterAt(registers); requester != kNoRequester) {
+      return translation(requester);
+    }
+  }
+  return nullptr;
 }
 
 Translation *existingTranslation(uint32_t requester) {

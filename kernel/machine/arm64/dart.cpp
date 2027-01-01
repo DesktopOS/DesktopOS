@@ -18,8 +18,9 @@
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
 
-// The DART (device address resolution table) of an M1 Pro. Each PCIe port has one of its own, which
-// sees 16 streams of 32-bit addresses. OpenBSD's apldart.c is the reference.
+// The DART (device address resolution table) of an M1 Pro, which sees 16 streams of 32-bit
+// addresses. Each PCIe port has one of its own, and each USB controller two. OpenBSD's apldart.c is
+// the reference.
 //
 // A stream has up to four tables, of which one translates far more than 32 bits. Its entries lead
 // to tables of pages, and a table of either kind is one page of 16 KB. Translating is turned on for
@@ -94,13 +95,98 @@ constexpr struct {
 
 void storeBarrier() { asm volatile("dsb sy" ::: "memory"); }
 
-class Unit;
+class Dart;
 
-// One stream's tables.
+// What is known of a stream's device, for the report of an error.
+class Streams {
+public:
+  virtual ~Streams() = default;
+
+  // The requester that is stream `stream` of `dart`, if any.
+  virtual bool requesterFor(const Dart &dart, uint32_t stream, uint32_t &requester) const = 0;
+};
+
+// One DART. It is without power until the driver of what is behind it has turned that on, and its
+// registers are not touched before the first stream is served.
+class Dart {
+public:
+  Dart(const boot::IommuUnitDescription &description, const Streams &streams)
+      : description_(description), streams_(streams) {}
+
+  // Maps the registers, and takes the interrupt.
+  bool start();
+
+  // Has the stream translate through the tables at `root`, if it does not yet. Called for one
+  // stream at a time.
+  void serve(uint32_t stream, physaddr_t root);
+
+  // Has the unit forget what it cached for the stream, if it serves it, and waits until it has.
+  void forget(uint32_t stream) {
+    if (served_.load(std::memory_order_acquire) & (1u << stream)) {
+      forgetAll(1u << stream);
+    }
+  }
+
+  PhysicalRange registers() const {
+    return {description_.registers.start, description_.registers.size};
+  }
+
+private:
+  uint32_t read(size_t offset) const {
+    return *reinterpret_cast<volatile const uint32_t *>(registers_ + offset);
+  }
+
+  void write(size_t offset, uint32_t value) {
+    *reinterpret_cast<volatile uint32_t *>(registers_ + offset) = value;
+  }
+
+  void turnOn();
+  void forgetAll(uint32_t streams);
+
+  static bool isr(void *context);
+  static void deferred(void *context);
+  void report();
+
+  const boot::IommuUnitDescription description_;
+  const Streams &streams_;
+  volatile uint8_t *registers_ = nullptr;
+
+  // Whether the unit has been taken from firmware, and the streams it serves, a bit for each.
+  // Changed only by serve.
+  std::atomic<bool> on_{false};
+  std::atomic<uint32_t> served_{0};
+
+  Spinlock commandLock_{"dart commands"};
+
+  // The last error and its address, for the report, and how many there were since the one before.
+  std::atomic<uint32_t> error_{0};
+  std::atomic<uint64_t> errorAddress_{0};
+  std::atomic<uint32_t> errors_{0};
+  uint64_t windowStart_ = 0;
+  unsigned linesInWindow_ = 0;
+  Dpc dpc_{deferred, this};
+};
+
+// One device's tables, and the streams that walk them.
 class Context final : public iommu::Tables {
 public:
-  Context(Unit &unit, uint32_t stream, physaddr_t root)
-      : unit_(unit), stream_(stream), root_(root) {}
+  struct Place {
+    Dart *dart = nullptr;
+    uint32_t stream = 0;
+  };
+
+  Context(const Place *places, size_t count)
+      : root_(allocatePages(kPageOrder, true)), placeCount_(count) {
+    countKernelPages(KernelUse::kDevices, int64_t{1} << kPageOrder);
+    std::copy_n(places, count, places_);
+  }
+
+  // Points each stream at the tables.
+  void serve() {
+    for (size_t i = 0; i < placeCount_; ++i) {
+      places_[i].dart->serve(places_[i].stream, root_);
+    }
+  }
 
   void map(uint64_t address, const physaddr_t *frames, size_t count) override;
   void unmap(uint64_t address, size_t count) override;
@@ -131,15 +217,22 @@ private:
            ((address >> kPageBits) & kIndex);
   }
 
-  Unit &unit_;
-  const uint32_t stream_;
+  void forget() {
+    for (size_t i = 0; i < placeCount_; ++i) {
+      places_[i].dart->forget(places_[i].stream);
+    }
+  }
+
   const physaddr_t root_;
+  Place places_[boot::IommuDevice::kMaxStreams];
+  const size_t placeCount_;
 };
 
-class Unit final : public iommu::Unit {
+// What is behind a PCIe port: a stream for each device, all at the port's one DART.
+class Port final : public iommu::Unit, private Streams {
 public:
-  Unit(const boot::IommuDescription &description, size_t index)
-      : description_(description.units[index]), requesterMask_(description.requesterMask) {
+  Port(const boot::IommuDescription &description, size_t index)
+      : dart_(description.units[index], *this), requesterMask_(description.requesterMask) {
     for (size_t i = 0; i < description.streamCount; ++i) {
       if ((description.streams[i].unit == index) && (streamCount_ < std::size(streams_))) {
         streams_[streamCount_++] = description.streams[i];
@@ -163,22 +256,9 @@ public:
   size_t pageSize() const override { return kUnitPage; }
   size_t deviceAddresses(PhysicalRange *ranges, size_t capacity) const override;
   iommu::Tables *attach(uint32_t requester) override;
-
-  physaddr_t registers() const override { return description_.registers.start; }
-  size_t registersSize() const override { return description_.registers.size; }
-
-  // Has the unit forget what it cached for `streams`, a bit for each, and waits until it has.
-  void forget(uint32_t streams);
+  PhysicalRange registers(size_t) const override { return dart_.registers(); }
 
 private:
-  uint32_t read(size_t offset) const {
-    return *reinterpret_cast<volatile const uint32_t *>(registers_ + offset);
-  }
-
-  void write(size_t offset, uint32_t value) {
-    *reinterpret_cast<volatile uint32_t *>(registers_ + offset) = value;
-  }
-
   // The stream a requester is, from the PCI host's map. A Mac has one host, in segment 0.
   bool streamFor(uint32_t requester, uint32_t &stream) const {
     if (requester >> 16) {
@@ -196,7 +276,7 @@ private:
     return false;
   }
 
-  bool requesterFor(uint32_t stream, uint32_t &requester) const {
+  bool requesterFor(const Dart &, uint32_t stream, uint32_t &requester) const override {
     for (size_t i = 0; i < streamCount_; ++i) {
       const auto &map = streams_[i];
       if ((stream >= map.streamBase) && (stream - map.streamBase < map.count)) {
@@ -207,33 +287,56 @@ private:
     return false;
   }
 
-  void turnOn();
-
-  static bool isr(void *context);
-  static void deferred(void *context);
-  void report();
-
-  const boot::IommuUnitDescription description_;
+  Dart dart_;
   const uint32_t requesterMask_;
   boot::IommuStreams streams_[boot::IommuDescription::kMaxStreams];
   size_t streamCount_ = 0;
   boot::MemoryRange windows_[boot::IommuDescription::kMaxWindows];
   size_t windowCount_ = 0;
+};
 
-  volatile uint8_t *registers_ = nullptr;
+// One of the chip's own devices, and the DARTs in front of it, whose streams are all its own. The
+// manager makes a Device for it before its driver has turned it on, so its DARTs are left alone
+// until there is memory for it to reach.
+class Platform final : public iommu::Unit, private Streams {
+public:
+  Platform(const boot::IommuDescription &description, size_t index)
+      : device_(description.devices[index]),
+        requester_((kDeviceSegment << 16) | static_cast<uint32_t>(index)) {
+    for (size_t i = 0; i < device_.streamCount; ++i) {
+      darts_[i] = new Dart(description.units[device_.streams[i].unit], *this);
+    }
+  }
 
-  // Changed only by attach, which the translations' lock serializes.
-  bool on_ = false;
+  bool start();
 
-  Spinlock commandLock_{"dart commands"};
+  bool covers(uint32_t requester) const override { return requester == requester_; }
+  uint32_t requesterAt(physaddr_t registers) const override {
+    return (registers == device_.registers) ? requester_ : kNoRequester;
+  }
 
-  // The last error and its address, for the report, and how many there were since the one before.
-  std::atomic<uint32_t> error_{0};
-  std::atomic<uint64_t> errorAddress_{0};
-  std::atomic<uint32_t> errors_{0};
-  uint64_t windowStart_ = 0;
-  unsigned linesInWindow_ = 0;
-  Dpc dpc_{deferred, this};
+  size_t pageSize() const override { return kUnitPage; }
+  size_t deviceAddresses(PhysicalRange *ranges, size_t capacity) const override {
+    return iommu::addressesOutside(nullptr, 0, kAddressEnd, ranges, capacity);
+  }
+  iommu::Tables *attach(uint32_t requester) override;
+  size_t registerRuns() const override { return device_.streamCount; }
+  PhysicalRange registers(size_t run) const override { return darts_[run]->registers(); }
+
+private:
+  bool requesterFor(const Dart &dart, uint32_t stream, uint32_t &requester) const override {
+    for (size_t i = 0; i < device_.streamCount; ++i) {
+      if ((darts_[i] == &dart) && (device_.streams[i].stream == stream)) {
+        requester = requester_;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const boot::IommuDevice device_;
+  const uint32_t requester_;
+  Dart *darts_[boot::IommuDevice::kMaxStreams] = {};
 };
 
 void Context::map(uint64_t address, const physaddr_t *frames, size_t count) {
@@ -242,7 +345,8 @@ void Context::map(uint64_t address, const physaddr_t *frames, size_t count) {
   }
 
   // The unit may have cached that there was nothing here.
-  unit_.forget(1u << stream_);
+  serve();
+  forget();
 }
 
 void Context::unmap(uint64_t address, size_t count) {
@@ -251,10 +355,10 @@ void Context::unmap(uint64_t address, size_t count) {
       *slot = 0;
     }
   }
-  unit_.forget(1u << stream_);
+  forget();
 }
 
-void Unit::forget(uint32_t streams) {
+void Dart::forgetAll(uint32_t streams) {
   Spinlock::Region lock(commandLock_);
   storeBarrier();
   write(kCommandStreams, streams);
@@ -270,7 +374,7 @@ void Unit::forget(uint32_t streams) {
   }
 }
 
-bool Unit::start() {
+bool Dart::start() {
   if ((description_.registers.start % kPageSize) ||
       (description_.registers.size < kRegisterWindow)) {
     printf("DART: unit at %llx has registers the kernel cannot use.\n",
@@ -284,18 +388,36 @@ bool Unit::start() {
   if (description_.eventInterrupt) {
     installInterruptHandler(static_cast<int>(description_.eventInterrupt), isr, this);
   }
+  return true;
+}
 
+bool Port::start() {
+  if (!dart_.start()) {
+    return false;
+  }
   for (size_t i = 0; i < streamCount_; ++i) {
     const auto &map = streams_[i];
     printf("DART: unit at %llx has requesters %04x-%04x as streams %x-%x.\n",
-           static_cast<unsigned long long>(description_.registers.start), map.requesterBase,
+           static_cast<unsigned long long>(dart_.registers().start), map.requesterBase,
            map.requesterBase + map.count - 1, map.streamBase, map.streamBase + map.count - 1);
   }
   return true;
 }
 
+bool Platform::start() {
+  for (size_t i = 0; i < device_.streamCount; ++i) {
+    if ((device_.streams[i].stream >= kStreams) || !darts_[i]->start()) {
+      return false;
+    }
+    printf("DART: unit at %llx has the device at %llx as stream %x.\n",
+           static_cast<unsigned long long>(darts_[i]->registers().start),
+           static_cast<unsigned long long>(device_.registers), device_.streams[i].stream);
+  }
+  return device_.streamCount;
+}
+
 // Every stream off and without tables, whatever firmware left.
-void Unit::turnOn() {
+void Dart::turnOn() {
   if (read(kConfiguration) & kLocked) {
     printf("DART: unit at %llx was locked by firmware.\n",
            static_cast<unsigned long long>(description_.registers.start));
@@ -308,18 +430,33 @@ void Unit::turnOn() {
   for (unsigned table = 0; table < kStreams * kTablesPerStream; ++table) {
     write(kTables + table * sizeof(uint32_t), 0);
   }
-  forget((1u << kStreams) - 1);
+  forgetAll((1u << kStreams) - 1);
 
   write(kError, read(kError));
+  on_.store(true, std::memory_order_release);
   if (description_.eventInterrupt) {
     configureInterrupt(static_cast<int>(description_.eventInterrupt), true, false, Irql::kDevice);
   }
-  on_ = true;
+}
+
+void Dart::serve(uint32_t stream, physaddr_t root) {
+  if (served_.load(std::memory_order_relaxed) & (1u << stream)) {
+    return;
+  }
+  if (!on_.load(std::memory_order_relaxed)) {
+    turnOn();
+  }
+  write(kTables + stream * kTablesPerStream * sizeof(uint32_t),
+        static_cast<uint32_t>(root >> kTableAddressShift) | kTableValid);
+  forgetAll(1u << stream);
+  write(kStreamsEnabled, read(kStreamsEnabled) | (1u << stream));
+  write(kControl + stream * sizeof(uint32_t), kTranslate);
+  served_.fetch_or(1u << stream, std::memory_order_release);
 }
 
 // Every address but those of the host's windows, where an access may reach another function, and
 // the page whose writes are message interrupts, which the port takes before they get here.
-size_t Unit::deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
+size_t Port::deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
   PhysicalRange taken[boot::IommuDescription::kMaxWindows + 1];
   size_t count = 0;
   for (size_t i = 0; i < windowCount_; ++i) {
@@ -331,30 +468,33 @@ size_t Unit::deviceAddresses(PhysicalRange *ranges, size_t capacity) const {
   return iommu::addressesOutside(taken, count, kAddressEnd, ranges, capacity);
 }
 
-iommu::Tables *Unit::attach(uint32_t requester) {
+iommu::Tables *Port::attach(uint32_t requester) {
   uint32_t stream = 0;
   if (!streamFor(requester, stream)) {
     throw OutOfMemoryException();
   }
-  if (!on_) {
-    turnOn();
-  }
-
-  auto root = allocatePages(kPageOrder, true);
-  countKernelPages(KernelUse::kDevices, int64_t{1} << kPageOrder);
-  auto context = new Context(*this, stream, root);
-
-  write(kTables + stream * kTablesPerStream * sizeof(uint32_t),
-        static_cast<uint32_t>(root >> kTableAddressShift) | kTableValid);
-  forget(1u << stream);
-  write(kStreamsEnabled, read(kStreamsEnabled) | (1u << stream));
-  write(kControl + stream * sizeof(uint32_t), kTranslate);
+  const Context::Place place{&dart_, stream};
+  auto context = new Context(&place, 1);
+  context->serve();
   return context;
 }
 
+iommu::Tables *Platform::attach(uint32_t) {
+  Context::Place places[boot::IommuDevice::kMaxStreams];
+  for (size_t i = 0; i < device_.streamCount; ++i) {
+    places[i] = {darts_[i], device_.streams[i].stream};
+  }
+  return new Context(places, device_.streamCount);
+}
+
 // The line stays up until the error has been written back.
-bool Unit::isr(void *context) {
-  auto &unit = *static_cast<Unit *>(context);
+bool Dart::isr(void *context) {
+  auto &unit = *static_cast<Dart *>(context);
+
+  // Another on the line may have power before this one does.
+  if (!unit.on_.load(std::memory_order_acquire)) {
+    return false;
+  }
   auto error = unit.read(kError);
   if (!(error & kErrorPending)) {
     return false;
@@ -369,9 +509,9 @@ bool Unit::isr(void *context) {
   return true;
 }
 
-void Unit::deferred(void *context) { static_cast<Unit *>(context)->report(); }
+void Dart::deferred(void *context) { static_cast<Dart *>(context)->report(); }
 
-void Unit::report() {
+void Dart::report() {
   auto count = errors_.exchange(0, std::memory_order_acquire);
   auto error = error_.load(std::memory_order_relaxed);
   auto address = errorAddress_.load(std::memory_order_relaxed);
@@ -380,7 +520,7 @@ void Unit::report() {
   }
 
   uint32_t requester = 0;
-  auto known = requesterFor(streamOf(error), requester);
+  auto known = streams_.requesterFor(*this, streamOf(error), requester);
   if (known) {
     if (auto translation = iommu::existingTranslation(requester)) {
       for (uint32_t i = 0; i < count; ++i) {
@@ -417,12 +557,20 @@ void start(const boot::IommuDescription &description) {
   }
 
   for (size_t i = 0; i < description.unitCount; ++i) {
-    if (description.units[i].kind != boot::IommuKind::kDart) {
+    auto streams = std::any_of(description.streams, description.streams + description.streamCount,
+                               [&](const auto &each) { return each.unit == i; });
+    if ((description.units[i].kind != boot::IommuKind::kDart) || !streams) {
       continue;
     }
-    auto unit = new Unit(description, i);
-    if (unit->start()) {
-      iommu::addUnit(*unit);
+    auto port = new Port(description, i);
+    if (port->start()) {
+      iommu::addUnit(*port);
+    }
+  }
+  for (size_t i = 0; i < description.deviceCount; ++i) {
+    auto device = new Platform(description, i);
+    if (device->start()) {
+      iommu::addUnit(*device);
     }
   }
 }

@@ -37,6 +37,10 @@ struct DeviceDescription {
   // How many entries of `ports` are used.
   uint32_t portCount;
   DevicePorts ports[kMaxDevicePorts];
+
+  // The physical address of the device's first registers, or zero for none. It names a device that
+  // is no PCI function to the IOMMU, where the kernel drives one in front of it.
+  uint64_t registers;
 };
 
 // A deviceAllocate option: the memory is one run of device addresses, reported as one address
@@ -44,8 +48,8 @@ struct DeviceDescription {
 // the low bits.
 inline constexpr uint32_t kDeviceContiguous = 1u << 8;
 
-// DeviceInfo flags: an IOMMU translates the device's requester, so the device reaches only memory
-// allocated for its requester's devices.
+// DeviceInfo flags: an IOMMU translates the device, so it reaches only memory allocated for its
+// requester's devices, or for those with its registers.
 inline constexpr uint32_t kDeviceTranslated = 1u << 0;
 
 // What objectInfo reports about a device beyond what every object has.
@@ -56,8 +60,8 @@ struct DeviceInfo {
   // kDeviceTranslated.
   uint32_t flags;
 
-  // Accesses the IOMMU refused the device's requester since the machine started, whichever of its
-  // devices' drivers caused them. Zero for a device no IOMMU translates.
+  // Accesses the IOMMU refused the device since the machine started, whichever of its drivers
+  // caused them. Zero for a device no IOMMU translates.
   uint64_t faults;
 };
 } // namespace desktop
@@ -74,7 +78,8 @@ namespace desktop::base {
 // comes from deviceAllocate, which reports device addresses rather than physical ones. Where an
 // IOMMU the kernel drives is in front of the requester, the requester has a translation of its
 // own, made the first time a device names it and shared by every device made for it, and the
-// device reaches only memory allocated through those devices. See kernel/iommu.md.
+// device reaches only memory allocated through those devices. So has a device that is no PCI
+// function, by its registers, where firmware says an IOMMU is in front of it. See kernel/iommu.md.
 //
 // kInvalid for more than kMaxDevicePorts runs, or a run that is empty or extends past the 16-bit
 // I/O space. Ports are accepted on every architecture; only granting them needs an I/O space.

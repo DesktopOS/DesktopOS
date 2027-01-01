@@ -8,6 +8,7 @@
  **********************************************************/
 #include "boot_int.h"
 #include <algorithm>
+#include <optional>
 
 namespace desktop::kernel::boot {
 namespace {
@@ -527,15 +528,80 @@ bool describeIommu(const DevicetreeNode &node, DevicetreeInterrupts &interrupts,
   });
   return true;
 }
+
+// The place in `description` of the unit a reference in the tree names, which is added if it is not
+// there yet. Nothing for one that is turned off, and with a line saying so for one the kernel has
+// no driver or no room for.
+std::optional<size_t> iommuUnit(const FdtHeader *fdt, uint32_t phandle,
+                                IommuDescription &description) {
+  auto end = description.units + description.unitCount;
+  auto unit = std::find_if(description.units, end, [&](const IommuUnitDescription &candidate) {
+    return candidate.phandle == phandle;
+  });
+  if (unit != end) {
+    return static_cast<size_t>(unit - description.units);
+  }
+
+  DevicetreeInterrupts interrupts(fdt);
+  IommuUnitDescription found;
+  auto enabled = true;
+  auto known = forEachNode(fdt, [&](const DevicetreeNode &node) {
+    if (node.phandle() != phandle) {
+      return false;
+    }
+    enabled = node.enabled();
+    return enabled && describeIommu(node, interrupts, found);
+  });
+  if (!enabled) {
+    // What is behind it is turned off too.
+    return std::nullopt;
+  }
+  if (!known) {
+    DbgPrintf("The kernel has no driver for the IOMMU %x; what is behind it is untranslated",
+              phandle);
+    return std::nullopt;
+  }
+  if (description.unitCount == IommuDescription::kMaxUnits) {
+    DbgPrintf("There are more than the %zu IOMMUs the kernel keeps; leaving out %x",
+              IommuDescription::kMaxUnits, phandle);
+    return std::nullopt;
+  }
+  description.units[description.unitCount] = found;
+  return description.unitCount++;
+}
+
+// A USB controller of a Mac's, which has one stream at each of two units. Left out unless the
+// kernel has both, since it may use either.
+void describeIommuDevice(const FdtHeader *fdt, const DevicetreeNode &node,
+                         IommuDescription &description) {
+  // A unit and one cell of stream.
+  constexpr uint32_t kEntryCells = 2;
+  auto list = node.property("iommus");
+  IommuDevice device;
+  uint64_t size = 0;
+  if (!list || (list.cells() > kEntryCells * IommuDevice::kMaxStreams) ||
+      (description.deviceCount == IommuDescription::kMaxDevices) ||
+      !node.registers(0, device.registers, size)) {
+    return;
+  }
+  for (uint32_t at = 0; at + kEntryCells <= list.cells(); at += kEntryCells) {
+    auto unit = iommuUnit(fdt, list.cell(at), description);
+    if (!unit) {
+      return;
+    }
+    device.streams[device.streamCount++] = {*unit, list.cell(at + 1)};
+  }
+  description.devices[description.deviceCount++] = device;
+}
 } // namespace
 
-// Only what is in front of PCIe. QEMU's virt board has no other unit, and the many others of a Mac
-// belong to devices whose drivers, if there are any, have no memory of their own to give away.
+// Only what is in front of PCIe and of a Mac's USB controllers. QEMU's virt board has no other
+// unit, and the many others of a Mac belong to devices whose drivers, if there are any, have no
+// memory of their own to give away.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   // iommu-map entries: requester base, unit phandle, one cell of stream base (both kinds'
   // #iommu-cells), count.
   constexpr uint32_t kMapCells = 4;
-  DevicetreeInterrupts interrupts(fdt);
   forEachNode(fdt, [&](const DevicetreeNode &host) {
     auto map = host.property("iommu-map");
     if (!map || !host.enabled()) {
@@ -549,58 +615,31 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
 
     description.requesterMask = host.cell("iommu-map-mask", 0xffffffffu);
     for (uint32_t at = 0; at + kMapCells <= map.cells(); at += kMapCells) {
-      IommuStreams streams;
-      streams.requesterBase = map.cell(at);
-      auto phandle = map.cell(at + 1);
-      streams.streamBase = map.cell(at + 2);
-      streams.count = map.cell(at + 3);
-
       if (description.streamCount == IommuDescription::kMaxStreams) {
         DbgPrintf("iommu-map has more than %zu entries; leaving the rest out",
                   IommuDescription::kMaxStreams);
         break;
       }
-
-      auto end = description.units + description.unitCount;
-      auto unit = std::find_if(description.units, end, [&](const IommuUnitDescription &candidate) {
-        return candidate.phandle == phandle;
-      });
-      if (unit == end) {
-        IommuUnitDescription found;
-        auto enabled = true;
-        auto known = forEachNode(fdt, [&](const DevicetreeNode &node) {
-          if (node.phandle() != phandle) {
-            return false;
-          }
-          enabled = node.enabled();
-          return enabled && describeIommu(node, interrupts, found);
-        });
-        if (!enabled) {
-          // What is behind it is turned off too.
-          continue;
-        }
-        if (!known) {
-          DbgPrintf("iommu-map names %x, which the kernel has no driver for; its requesters are "
-                    "untranslated",
-                    phandle);
-          continue;
-        }
-        if (description.unitCount == IommuDescription::kMaxUnits) {
-          DbgPrintf("iommu-map names more than the %zu units the kernel keeps; leaving out %x",
-                    IommuDescription::kMaxUnits, phandle);
-          continue;
-        }
-        description.units[description.unitCount++] = found;
+      if (auto unit = iommuUnit(fdt, map.cell(at + 1), description)) {
+        description.streams[description.streamCount++] = {
+            .requesterBase = map.cell(at),
+            .streamBase = map.cell(at + 2),
+            .count = map.cell(at + 3),
+            .unit = *unit,
+        };
       }
-
-      streams.unit = static_cast<size_t>(unit - description.units);
-      description.streams[description.streamCount++] = streams;
     }
 
     // One PCI host's map is all there is room for.
     return true;
   });
 
+  forEachNode(fdt, [&](const DevicetreeNode &node) {
+    if (node.compatible("apple,t8103-dwc3") && node.enabled()) {
+      describeIommuDevice(fdt, node, description);
+    }
+    return false;
+  });
   return description.unitCount;
 }
 

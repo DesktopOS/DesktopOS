@@ -1146,11 +1146,13 @@ public:
     co_return;
   }
 
-  // The kernel's record of a device, which carries its PCI requester and I/O ports to the driver.
+  // The kernel's record of a device, which carries its PCI requester, or where its registers are,
+  // and its I/O ports to the driver.
   // One per offer, since a declining driver closes what it was sent.
   desktop::base::Device createDevice(const Pending &device) {
     desktop::DeviceDescription description{};
     description.requester = device.messageRequester;
+    description.registers = device.registers.empty() ? 0 : device.registers[0].address;
 
     // The firmware describes few ports for any device, so a longer list is a mistake in the
     // description rather than something to support. The driver gets the first runs and is refused

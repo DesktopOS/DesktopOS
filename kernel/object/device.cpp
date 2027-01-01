@@ -92,9 +92,11 @@ DeviceRef Device::create(const DeviceDescription &description) {
     }
   }
 
-  // The requester's translation is made the first time a Device names it, and then shared.
-  auto translation =
-      (description.requester != kNoRequester) ? iommu::translation(description.requester) : nullptr;
+  // The translation is made the first time a Device names its requester or registers, and then
+  // shared.
+  auto translation = (description.requester != kNoRequester)
+                         ? iommu::translation(description.requester)
+                         : iommu::translationAt(description.registers);
   return (new Device(description.requester, translation, description.ports, description.portCount))
       ->makeShared<Device>();
 }

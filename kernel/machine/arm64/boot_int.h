@@ -130,7 +130,8 @@ struct MessageInterruptDescription {
 bool devicetreeMessageInterrupts(const FdtHeader *fdt, MessageInterruptDescription &description);
 
 // The IOMMUs in front of the PCI host, and the stream each PCI requester presents to one of them,
-// from the host's iommu-map. See kernel/iommu.md.
+// from the host's iommu-map; and those in front of a Mac's USB controllers, from each one's own
+// `iommus`. See kernel/iommu.md.
 enum class IommuKind { kSmmuV3, kDart };
 
 struct IommuUnitDescription {
@@ -160,9 +161,24 @@ struct IommuStreams {
   size_t unit = 0;
 };
 
+// A device that is no PCI function, by its first registers, and the streams it presents, each to a
+// unit of its own.
+struct IommuDevice {
+  static constexpr size_t kMaxStreams = 2;
+  struct Stream {
+    size_t unit = 0;
+    uint32_t stream = 0;
+  };
+
+  uint64_t registers = 0;
+  Stream streams[kMaxStreams];
+  size_t streamCount = 0;
+};
+
 struct IommuDescription {
-  static constexpr size_t kMaxUnits = 4;
+  static constexpr size_t kMaxUnits = 12;
   static constexpr size_t kMaxStreams = 8;
+  static constexpr size_t kMaxDevices = 4;
   static constexpr size_t kMaxWindows = 4;
 
   IommuUnitDescription units[kMaxUnits];
@@ -170,6 +186,8 @@ struct IommuDescription {
   IommuStreams streams[kMaxStreams];
   size_t streamCount = 0;
   uint32_t requesterMask = 0xffffffffu;
+  IommuDevice devices[kMaxDevices];
+  size_t deviceCount = 0;
 
   // The bus addresses the PCI host's windows take, where a function's access may reach another
   // function rather than a unit.
@@ -177,9 +195,8 @@ struct IommuDescription {
   size_t windowCount = 0;
 };
 
-// Fills `description`; false if no PCI host is behind a unit the kernel has a driver for. A unit
-// beyond kMaxUnits, or a map entry naming a node that is not one, is left out with a line saying
-// so.
+// Fills `description`; false if nothing is behind a unit the kernel has a driver for. A unit beyond
+// kMaxUnits, or a reference to a node that is not one, is left out with a line saying so.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description);
 
 // Adds to the builder the devices the kernel describes itself, the tree at `tree` among them. See

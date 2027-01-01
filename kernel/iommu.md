@@ -1,9 +1,9 @@
 # A translation per device
 
 The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi or Intel's VT-d on the PC,
-QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports, so each PCI device behind one
-reaches only memory allocated for it and, on the PC, raises only the message interrupts created for
-it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
+QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports and USB controllers, so each
+device behind one reaches only memory allocated for it and, on the PC, raises only the message
+interrupts created for it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
 [vt_d.cpp](machine/pc/vt_d.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp),
 [dart.cpp](machine/arm64/dart.cpp)). The Device
 Manager keeps an ended driver's memory until its device is reset, names the devices no IOMMU
@@ -48,11 +48,12 @@ device ([Interrupts](#interrupts)). Ranges firmware says a device must reach at 
 (IVMD entries in AMD's IVRS table, RMRR in Intel's DMAR) are not mapped; a unit in front of such a
 device is left as firmware left it ([The kernel's part](#the-kernels-part)).
 
-A platform device, one ACPI or the devicetree names rather than PCI, takes its requester from
-firmware: on AMD-Vi from an IVRS ACPI device entry, on VT-d from an ANDD structure, and behind an
-SMMU from its node's `iommus` property. `DeviceDescription` would need a way to carry it. The HP's
-IVRS names one, an SD host controller no driver serves ([The HP](#what-the-hps-firmware-describes));
-the XPS and the virt board have none.
+A platform device, one ACPI or the devicetree names rather than PCI, has no requester of its own.
+The Device Manager passes where its registers are (`DeviceDescription::registers`), and the unit that
+knows a device there answers with the requester the kernel gave it, in PCI segment `kDeviceSegment`,
+which no PCI host has (`Unit::requesterAt`). A Mac's USB controllers are the ones it does this for,
+from their nodes' `iommus` properties. The HP's IVRS names a platform device too, an SD host controller
+no driver serves ([The HP](#what-the-hps-firmware-describes)); the XPS and the virt board have none.
 
 ### Device addresses
 
@@ -247,8 +248,8 @@ Discovery prints what it finds at boot in every build:
   only a unit that is coherent (`dma-coherent`, and IDR0 says so), since it writes tables and queues
   through the direct map; one that is not is left as firmware left it, with a line saying why.
 - **A Mac.** The `apple,t6000-dart` nodes the PCIe node's `iommu-map` names, one in front of each
-  port. The DARTs of the chip's own devices are not taken: the drivers that have any use program
-  them through their registers.
+  port, and those the `iommus` of each USB controller names, two to a controller. The DARTs of the
+  chip's other devices are not taken.
 
 Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
 `translating at the hand-off`, and the same for `VT-d:` and `SMMUv3:`).
@@ -309,8 +310,11 @@ Structures:
   cover the unit's 32 bits, and a register that turns translating on. The functions of one device
   are one stream, so they share a translation, as the host's `iommu-map-mask` says. A unit has power
   only once the driver of the PCIe host has turned the host on, so the kernel touches its registers
-  first when a Device is made for a requester behind it, and turns every stream off then. The last
-  error is kept in registers, which a DPC on the unit's interrupt reports.
+  first when a Device is made for a requester behind it, and turns every stream off then. A USB
+  controller's has power once the driver of its port has turned that on, which is after a Device was
+  made for the port, so its registers are first touched when memory is allocated for the controller.
+  The controller's two DARTs walk the same tables. The last error is kept in registers, which a DPC on
+  the unit's interrupt reports.
 
 A last-level table maps 2 MB in a 4 KB page, so tables come to about 0.2% of what they map. They are
 not charged; the memory they map is charged as `deviceAllocate`'s already is.
