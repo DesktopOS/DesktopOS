@@ -96,6 +96,9 @@
 #include <fcntl.h>
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
+#include <wireless.capnp.h>
+#include <wirelessnetworks.capnp.h>
+#include <wirelessnetworks.rpc.h>
 #include <wirelesssim.capnp.h>
 #include <wirelesssim.rpc.h>
 #ifdef __x86_64__
@@ -17392,7 +17395,8 @@ static int restartFailedService() {
 // A driver that fails has its device offered again: the Device Manager withdraws the device and
 // opens the driver's name, which starts it again, and the device comes back under a new name. The
 // simulated radio's driver is ended through its control service, so this runs only where a test run
-// named that device. See drivers/README.md#when-a-driver-ends.
+// named that device. A join under way is made again with the radio that came back. See
+// drivers/README.md#when-a-driver-ends.
 static int rebindFailedDriver() {
   if (!desktop::base::commandLineOption("wirelesstest")) {
     return 0;
@@ -17442,6 +17446,33 @@ static int rebindFailedDriver() {
     return 1;
   }
 
+  // A network that is not there, which the wireless service is still joining as the driver ends. It
+  // asks the radio again once that is back, and so hears that the network was not found.
+  desktop::base::Channel wirelessChannel;
+  if (auto status = openService("wireless", wirelessChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"wireless\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+  desktop::base::rpc::Client wirelessTransport(std::move(wirelessChannel),
+                                               desktop::rpc::WirelessNetworks::kInterfaceId);
+  desktop::rpc::WirelessNetworks::Client wireless(wirelessTransport);
+  // On a thread, since a call made without an executor is sent as it is waited for.
+  auto status = desktop::SystemCallError::kUnexpected;
+  auto failure = ::Wireless::Failure::NONE;
+  std::thread joining([&] {
+    auto join = wireless.joinRequest();
+    constexpr std::string_view kNowhere = "Nowhere";
+    join.setSsid({reinterpret_cast<const uint8_t *>(kNowhere.data()), kNowhere.size()});
+    join.setSecurity(::Wireless::Security::OPEN);
+    auto joined = join.send().wait();
+    status = joined.status();
+    if (joined.ok()) {
+      failure = joined.results().getFailure();
+    }
+  });
+  usleep(200000);
+
   {
     desktop::base::rpc::Client transport(std::move(controlChannel),
                                          desktop::rpc::WirelessSim::kInterfaceId);
@@ -17468,6 +17499,14 @@ static int rebindFailedDriver() {
   if (after.empty() || (after == before)) {
     debugf("  the radio, %s before, was %s afterward.\n", before.c_str(),
            after.empty() ? "not bound" : after.c_str());
+    ++failures;
+  }
+
+  joining.join();
+  if ((status != desktop::SystemCallError::kSuccess) ||
+      (failure != ::Wireless::Failure::NOT_FOUND)) {
+    debugf("  the join its driver ended during answered %ld, failure %d.\n",
+           static_cast<long>(status), static_cast<int>(failure));
     ++failures;
   }
 

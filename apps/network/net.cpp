@@ -67,8 +67,9 @@ int usage(int status) {
   fprintf(out,
           "  wifi      show each radio, its network and frame counts, and the known networks\n");
   fprintf(out, "    scan    list the networks the first radio hears, probing for NAME if given\n");
-  fprintf(out, "    join    join a network and remember it. Without PASSPHRASE the network is\n");
-  fprintf(out, "            open; --hidden finds one that hides its name.\n");
+  fprintf(out, "    join    join a network and remember it. Without PASSPHRASE, join a known\n");
+  fprintf(out, "            network as remembered, or an open one; --hidden finds one that\n");
+  fprintf(out, "            hides its name\n");
   fprintf(out, "    leave   disconnect, and join nothing until the next join\n");
   fprintf(out, "    forget  forget a known network\n");
   fprintf(out, "    on, off turn Wi-Fi on or off; this persists across restarts\n");
@@ -331,7 +332,7 @@ std::string rateText(::Wireless::Rate::Reader rate) {
     text = "802.11ax";
     break;
   }
-  if (rate.getStandard() != ::Wireless::Standard::LEGACY) {
+  if (rate.getStreams()) {
     text += " MCS " + std::to_string(rate.getMcs()) + ", " + std::to_string(rate.getStreams()) +
             (rate.getStreams() == 1 ? " stream" : " streams");
   }
@@ -519,16 +520,33 @@ base::Async<int> wifi(base::Executor &executor, std::vector<std::string> argumen
     if (!valid) {
       co_return usage(1);
     }
-    auto answered = co_await request.send();
-    if (!answered.ok()) {
-      status = fail("join", answered.status());
-    } else if (answered.results().getFailure() != ::Wireless::Failure::NONE) {
+    auto joined = [&](::Wireless::Failure failure, uint16_t reason) {
+      if (failure == ::Wireless::Failure::NONE) {
+        printf("Joined %s.\n", arguments[1].c_str());
+        return 0;
+      }
       fprintf(stderr, "net: %s was not joined: %s.\n", arguments[1].c_str(),
-              failureText(answered.results().getFailure(), answered.results().getReason()).c_str());
-      status = 1;
-    } else {
-      printf("Joined %s.\n", arguments[1].c_str());
+              failureText(failure, reason).c_str());
+      return 1;
+    };
+    // By name alone, a known network is joined with what is remembered of it, and any other as an
+    // open one.
+    if (arguments.size() == 2) {
+      auto known = wireless.joinKnownRequest();
+      known.setSsid(dataOf(arguments[1]));
+      auto answered = co_await known.send();
+      if (answered.ok()) {
+        transport.stop();
+        co_return joined(answered.results().getFailure(), answered.results().getReason());
+      }
+      if (answered.status() != SystemCallError::kNotFound) {
+        transport.stop();
+        co_return fail("join", answered.status());
+      }
     }
+    auto answered = co_await request.send();
+    status = answered.ok() ? joined(answered.results().getFailure(), answered.results().getReason())
+                           : fail("join", answered.status());
   } else if (command == "leave" && arguments.size() == 1) {
     auto answered = co_await wireless.leaveRequest().send();
     if (!answered.ok()) {

@@ -12,6 +12,7 @@
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
 #include <algorithm>
+#include <array>
 #include <bar/publisher.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -66,6 +67,8 @@ constexpr uint64_t kTroubleGrace = 10 * kSecond;
 
 // How long Wireless.join waits for the radio to join or give up.
 constexpr uint64_t kJoinLimit = 30 * kSecond;
+// How long a join waits for a radio withdrawn during it to come back (Manager::join).
+constexpr uint64_t kReturnLimit = 15 * kSecond;
 
 // What a policy waiting on nothing but events sleeps for.
 constexpr uint64_t kAsleep = 3600 * kSecond;
@@ -488,6 +491,7 @@ public:
   // Stops using the radio, which was withdrawn. The object stays until `idle`.
   void end();
   bool idle() const { return ended_ && !running_; }
+  bool ended() const { return ended_; }
 
   const std::string &name() const { return name_; }
   bool radio() const { return ready_; }
@@ -506,7 +510,10 @@ public:
     SystemCallError status = SystemCallError::kSuccess;
     ::Wireless::Failure failure = ::Wireless::Failure::NONE;
     uint16_t reason = 0;
+    // The radio was withdrawn before the join was over.
+    bool withdrawn = false;
   };
+  // Manager::join is what callers use.
   base::Async<Joined> joinNow(KnownNetwork network);
   base::Async<SystemCallError> leaveNow(bool pause);
 
@@ -757,6 +764,42 @@ public:
       }
     }
     return nullptr;
+  }
+
+  // Joins a network with a radio, for a caller. A radio whose driver starts again meanwhile, as one
+  // does when its card's firmware stops, comes back as another with the same address, and the join
+  // is asked of it once more.
+  base::Async<Station::Joined> join(Station &station, KnownNetwork network) {
+    std::array<uint8_t, 6> address;
+    std::copy_n(station.address(), address.size(), address.begin());
+    auto joined = co_await station.joinNow(network);
+    if (!joined.withdrawn) {
+      co_return joined;
+    }
+
+    struct Deadline {
+      bool expired = false;
+      base::Timer timer = base::Timer::create();
+    };
+    auto deadline = std::make_shared<Deadline>();
+    deadline->timer.setAfter(std::chrono::microseconds(kReturnLimit));
+    executor_.spawn([](Manager &manager, std::shared_ptr<Deadline> deadline) -> base::Task {
+      (void)co_await base::Awaitable(manager.executor_, deadline->timer.handle());
+      deadline->expired = true;
+      manager.changes_.notify();
+    }(*this, deadline));
+    while (!deadline->expired) {
+      for (auto *returned : radios()) {
+        if (std::equal(address.begin(), address.end(), returned->address()) && !returned->ended()) {
+          deadline->timer.setAfter(std::chrono::microseconds(0));
+          base::logInfo("The radio joining %s is back as %s.", printable(network.ssid).c_str(),
+                        returned->name().c_str());
+          co_return co_await returned->joinNow(std::move(network));
+        }
+      }
+      co_await changes_;
+    }
+    co_return joined;
   }
 
   // Follows the ethernet class, giving each device a Station, which finds out whether it is a
@@ -1268,6 +1311,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   if (!co_await join(network)) {
     commanding_ = false;
     joined.status = SystemCallError::kUnexpected;
+    joined.withdrawn = ended_;
     wake();
     co_return joined;
   }
@@ -1278,6 +1322,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   if (!fresh.ok()) {
     commanding_ = false;
     joined.status = fresh.status();
+    joined.withdrawn = ended_;
     co_return joined;
   }
   auto current = RadioStatus::of(fresh.results());
@@ -1318,6 +1363,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
       joined.failure =
           failure == ::Wireless::Failure::NONE ? ::Wireless::Failure::NO_ANSWER : failure;
       joined.reason = current.reason;
+      joined.withdrawn = ended_;
       break;
     }
     co_await statusChanged_;
@@ -1686,7 +1732,7 @@ private:
     } else if (!station) {
       failure = refusalText(SystemCallError::kNotFound);
     } else {
-      auto joined = co_await station->joinNow(std::move(joining));
+      auto joined = co_await manager_.join(*station, std::move(joining));
       failure = joined.status != SystemCallError::kSuccess
                     ? refusalText(joined.status)
                     : failureText(joined.failure, joined.reason);
@@ -1706,7 +1752,7 @@ private:
     if (!station || found == known.end()) {
       failure = refusalText(SystemCallError::kNotFound);
     } else {
-      auto joined = co_await station->joinNow(*found);
+      auto joined = co_await manager_.join(*station, *found);
       failure = joined.status != SystemCallError::kSuccess
                     ? refusalText(joined.status)
                     : failureText(joined.failure, joined.reason);
@@ -1911,7 +1957,7 @@ public:
       co_return;
     }
 
-    auto joined = co_await station->joinNow(std::move(network));
+    auto joined = co_await manager_.join(*station, std::move(network));
     if (joined.status != SystemCallError::kSuccess) {
       context.fail(joined.status);
       co_return;
@@ -1931,7 +1977,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    auto joined = co_await station->joinNow(*found);
+    auto joined = co_await manager_.join(*station, *found);
     if (joined.status != SystemCallError::kSuccess) {
       context.fail(joined.status);
       co_return;
