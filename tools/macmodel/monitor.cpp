@@ -154,6 +154,14 @@ extern "C" void *memcpy(void *to, const void *from, size_t size) {
   return to;
 }
 
+// What it calls to clear one.
+extern "C" void *memset(void *to, int value, size_t size) {
+  for (auto *at = static_cast<volatile uint8_t *>(to); size--;) {
+    *at++ = static_cast<uint8_t>(value);
+  }
+  return to;
+}
+
 void checkMailWidth(uint64_t address, uint64_t mailbox, bool wide) {
   if (wide != ((address >= mailbox + 0x800) && (address < mailbox + 0x840))) {
     fail("a register read or written in another size than its own, at", address);

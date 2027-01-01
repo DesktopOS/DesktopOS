@@ -108,6 +108,22 @@ constexpr uint8_t kClassBridge = 0x06;
 constexpr uint8_t kCapabilityExpress = 0x10;
 constexpr size_t kExpressControls[] = {0x08, 0x10, 0x28, 0x30};
 constexpr size_t kExpressFlags = 0x02;
+
+// A function level reset (PCI Express Base 6.0, 6.6.2): whether the function has one, bit 28 of its
+// device capabilities, and what starts it, bit 15 of device control. The function is first kept
+// from making requests, and those it has made, which bit 5 of device status shows, are answered. It
+// is asked nothing for 100 ms after, and then until it answers. Bit 15 always reads zero, but some
+// functions stay in their reset until device control is written without it, as the Bluetooth half
+// of Broadcom's BCM4387 does. The times are in microseconds.
+constexpr size_t kExpressDeviceCapabilities = 0x04;
+constexpr size_t kExpressDeviceControl = 0x08;
+constexpr size_t kExpressDeviceStatus = 0x0a;
+constexpr uint32_t kFunctionResets = 1u << 28;
+constexpr uint16_t kResetFunction = 1 << 15;
+constexpr uint16_t kTransactionsPending = 1 << 5;
+constexpr uint64_t kFunctionResetTime = 100'000;
+constexpr uint64_t kFunctionResetLook = 10'000;
+constexpr unsigned kFunctionResetLooks = 100;
 constexpr uint16_t kExpressVersion = 0xf;
 constexpr unsigned kExpressTypeShift = 4;
 constexpr uint16_t kExpressTypeMask = 0xf;
@@ -151,6 +167,7 @@ constexpr uint16_t kExpressTypeRootPort = 4;
 constexpr uint16_t kNoVendor = 0xffff;
 constexpr uint16_t kCommandMemory = 1 << 1;
 constexpr uint16_t kCommandBusMaster = 1 << 2;
+constexpr uint16_t kCommandNoPin = 1 << 10;
 constexpr uint8_t kHeaderTypeMask = 0x7f;
 constexpr uint8_t kHeaderTypeBridge = 1;
 constexpr uint8_t kHeaderMultiFunction = 0x80;
@@ -316,6 +333,7 @@ public:
   desktop::base::rpc::Handled sleep(SleepContext context) override;
   desktop::base::rpc::Handled wake(WakeContext context) override;
   desktop::base::rpc::Handled node(NodeContext context) override;
+  desktop::base::rpc::Handled reset(ResetContext context) override;
 
   uint64_t id = 0;
 
@@ -486,6 +504,55 @@ public:
     sleeper.timer.setAfter(std::chrono::nanoseconds(0));
     co_await sleeper.awake;
     co_return true;
+  }
+
+  // PciFunction.reset: see drivers/pci.capnp.
+  desktop::base::Async<desktop::SystemCallError> resetFunction(uint64_t deviceId) {
+    auto found = children_.find(deviceId);
+    if ((found == children_.end()) || found->second.idle || found->second.down ||
+        sleepers_.contains(deviceId)) {
+      co_return desktop::SystemCallError::kNotReady;
+    }
+
+    auto &child = found->second;
+    auto space = child.located.space;
+    auto express = capability(space, kCapabilityExpress);
+    if (!express ||
+        !(Configuration::read32(space, express + kExpressDeviceCapabilities) & kFunctionResets)) {
+      co_return desktop::SystemCallError::kNoCall;
+    }
+
+    SavedState state;
+    save(space, state);
+    Configuration::write16(space, kCommand, kCommandNoPin);
+    auto pending = [&] {
+      return Configuration::read16(space, express + kExpressDeviceStatus) & kTransactionsPending;
+    };
+    for (unsigned looks = 0; pending() && (looks < kFunctionResetLooks); ++looks) {
+      co_await pause(kFunctionResetLook);
+    }
+    if (pending()) {
+      desktop::base::logWarning("%s is reset with requests it has no answer to.",
+                                child.name.c_str());
+    }
+
+    auto control = Configuration::read16(space, express + kExpressDeviceControl);
+    Configuration::write16(space, express + kExpressDeviceControl, control | kResetFunction);
+    co_await pause(kFunctionResetTime);
+    auto answers = [&] {
+      return Configuration::read16(space, kVendorId) == child.located.function.vendor;
+    };
+    for (unsigned looks = 0; !answers() && (looks < kFunctionResetLooks); ++looks) {
+      co_await pause(kFunctionResetLook);
+    }
+    if (!answers()) {
+      desktop::base::logError("%s did not come back from a reset.", child.name.c_str());
+      co_return desktop::SystemCallError::kUnexpected;
+    }
+    Configuration::write16(space, express + kExpressDeviceControl, control & ~kResetFunction);
+    (void)restore(space, state);
+    desktop::base::logDebug("%s is reset.", child.name.c_str());
+    co_return desktop::SystemCallError::kSuccess;
   }
 
   // Records every bridge's and function's configuration before a suspend. The manager suspends a
@@ -1903,6 +1970,15 @@ desktop::base::rpc::Handled FunctionChannel::node(NodeContext context) {
     co_return;
   }
   context.handles.node = std::move(found);
+  context.reply();
+}
+
+desktop::base::rpc::Handled FunctionChannel::reset(ResetContext context) {
+  auto result = co_await bus_.resetFunction(id);
+  if (result != desktop::SystemCallError::kSuccess) {
+    context.fail(result);
+    co_return;
+  }
   context.reply();
 }
 

@@ -241,6 +241,19 @@ again after one that left its function asleep calls `wake` before touching it.
 [Rtl8168](ethernet.md#sleeping-without-a-link) is the one driver that sleeps. QEMU's
 devices cannot signal a PME from D3hot, so the suite does not reach the sleep.
 
+### Resetting a function
+
+A driver whose device starts only from a reset calls `PciFunction.reset`, which does PCI
+Express's function level reset: of that function alone, whatever else is on its card. PciBus
+saves what it saves for a suspend ([Restoring PCI functions](#restoring-pci-functions)), keeps the
+function from making requests, waits up to a second for those it has made, starts the reset, and
+asks the function nothing for 100 ms. Once it answers, its device control register is written
+again, without which some functions stay in reset, and its header and PCI Express controls are
+put back. Its message interrupts stay off until the driver programs them again. A function
+without such a reset is refused with `kNoCall`. [The Bluetooth half of a Mac's wireless
+card](bluetooth.md#the-broadcom-transport) is started this way, and the suite resets the
+[Mac model](../tools/macmodel/README.md#the-pcie-device)'s device.
+
 ## Suspend and resume
 
 Suspending to RAM removes power from every device; suspending to idle, the way machines

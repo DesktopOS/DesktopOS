@@ -78,8 +78,8 @@ a completion acknowledged before the filter was told, a shutdown with the queues
 command but those a disk needs. It covers a write anywhere but in the partitions between Apple's.
 
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
-something sooner than PCI Express allows, configuration space read where no link is up, and an access
-the port does not pass on. It covers a transfer by a device that may make none or that its port has no
+something sooner than PCI Express allows, one reset while it may make requests, configuration space
+read where no link is up, and an access the port does not pass on. It covers a transfer by a device that may make none or that its port has no
 stream for, one that reaches anything but memory, and a message to another address than the port's.
 
 ## The keyboard and touchpad
@@ -106,7 +106,8 @@ battery, the sensors and the time, on the model and on a Mac alike.
 It has the registers of QEMU's iommu-testdev, which
 [drivers/iommutest](../../drivers/iommutest/iommutest.cpp) drives for the suite's `IOMMU` tests
 ([the IOMMU's documentation](../../kernel/iommu.md#testing)), and sends a message interrupt after each
-transfer. Its IOMMU goes on using a translation it has made until it is told to forget it, as a real one
+transfer. It has a function level reset, which the driver does when it takes the device. Its IOMMU
+goes on using a translation it has made until it is told to forget it, as a real one
 may, so memory given back without telling it stays within the device's reach and fails a test.
 
 ## What it leaves out

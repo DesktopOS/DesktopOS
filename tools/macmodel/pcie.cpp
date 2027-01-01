@@ -123,6 +123,7 @@ constexpr Header endpoint() {
   header.writable[kMessageCapability / 4 + 2] = ~0u;
   header.writable[kMessageCapability / 4 + 3] = 0xffff;
   header.words[kExpress / 4] = 0x00020010;
+  header.words[(kExpress + 4) / 4] = 1u << 28;
   header.writable[(kExpress + 8) / 4] = 0xffff;
   header.writable[(kExpress + 16) / 4] = 0xffff;
   return header;
@@ -434,6 +435,8 @@ struct Device {
   uint32_t address[2] = {};
   uint32_t length = 0;
   uint32_t result = kIdle;
+  uint64_t resetAt = 0;
+  bool held = false;
 };
 constinit Device Tester;
 
@@ -552,6 +555,9 @@ uint32_t windowAt(uint64_t address, uint64_t &offset) {
     fail("an access to a PCI device its port does not pass on, at", address);
   }
 
+  if (Tester.held) {
+    fail("a PCI device's registers reached while it is still in reset, at", address);
+  }
   if (Tester.header.words[kCommandWord] & kDecodesMemory) {
     constexpr struct {
       uint32_t at;
@@ -568,8 +574,29 @@ uint32_t windowAt(uint64_t address, uint64_t &offset) {
   fail("an access to a PCI device that does not answer, at", address);
 }
 
+// A function level reset, which device control asks for: the device is as it was when it got its
+// power. As a Mac's wireless card does, it then stays in reset until device control is written
+// again.
+void writeEndpoint(uint32_t offset, uint32_t value) {
+  constexpr uint32_t kReset = 1u << 15;
+  if ((offset == kExpress + 8) && (value & kReset)) {
+    if (Tester.header.words[kCommandWord] & kMayTransfer) {
+      fail("a PCI device reset while it may make requests,", requester());
+    }
+    Tester = {};
+    Tester.resetAt = nanoseconds();
+    Tester.held = true;
+    return;
+  }
+  if (offset == kExpress + 8) {
+    Tester.held = false;
+  }
+  Tester.header.write(offset, value);
+}
+
 // The function an address in configuration space is for, or null if it has none. What is behind a
-// port is asked nothing before the link has been up for a tenth of a second.
+// port is asked nothing before the link has been up for a tenth of a second, nor for as long after
+// it was reset.
 Header *functionAt(uint64_t offset) {
   auto bus = static_cast<uint32_t>(offset >> 20);
   auto device = static_cast<uint32_t>(offset >> 15) & 0x1f;
@@ -584,6 +611,9 @@ Header *functionAt(uint64_t offset) {
     }
     if (nanoseconds() - port.linkedAt < 100 * kMilliseconds) {
       fail("a PCI device asked something too soon after its link was up, on bus", bus);
+    }
+    if (Tester.resetAt && (nanoseconds() - Tester.resetAt < 100 * kMilliseconds)) {
+      fail("a PCI device asked something too soon after its reset, on bus", bus);
     }
     return ((bus == ((buses >> 8) & 0xff)) && !device && !function) ? &Tester.header : nullptr;
   }
@@ -655,7 +685,12 @@ void writePcie(uint64_t address, unsigned size, uint32_t value) {
     if (header) {
       auto shift = (offset & 3) * 8;
       auto mask = ((size < 4) ? (1u << (size * 8)) - 1 : ~0u) << shift;
-      header->write(offset & ~3u, (header->read(offset & ~3u) & ~mask) | ((value << shift) & mask));
+      auto whole = (header->read(offset & ~3u) & ~mask) | ((value << shift) & mask);
+      if (header == &Tester.header) {
+        writeEndpoint(offset & ~3u, whole);
+      } else {
+        header->write(offset & ~3u, whole);
+      }
     }
     return;
   }

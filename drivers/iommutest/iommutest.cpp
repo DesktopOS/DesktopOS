@@ -89,11 +89,12 @@ public:
     registers_ = registers;
   }
 
-  // A device's message interrupt, and whether the devicetree has the device, which one that has
-  // message interrupts is to be in.
-  void attachInterrupt(base::Interrupt interrupt, bool described) {
+  // A device's message interrupt, and what one that has message interrupts is to have as well:
+  // whether the devicetree has the device, and whether the bus could reset it.
+  void attachInterrupt(base::Interrupt interrupt, bool described, bool resets) {
     interrupt_ = std::move(interrupt);
     described_ = described;
+    resets_ = resets;
   }
 
   // Whether an ended driver left the device armed with a write pending, as abandon does.
@@ -276,6 +277,9 @@ private:
     if (interrupt_.valid() && !described_) {
       failures.emplace_back("the devicetree's node for the device was not found");
     }
+    if (interrupt_.valid() && !resets_) {
+      failures.emplace_back("the bus did not reset the device and bring its windows back");
+    }
 
     // A run of addresses: aligned as a block of its size, and its last page is its own.
     constexpr size_t kRun = 16 * kPageSize;
@@ -339,6 +343,7 @@ private:
   volatile uint8_t *registers_ = nullptr;
   base::Interrupt interrupt_;
   bool described_ = false;
+  bool resets_ = false;
   base::Pageset abandoned_;
 };
 
@@ -432,7 +437,19 @@ public:
         if (!pci_.programOneVector(nullptr, address, data, reason)) {
           base::logError("%s has no message interrupt: %s.", name.c_str(), reason);
         }
-        tester_.attachInterrupt(std::move(interrupt), co_await described(std::move(bus)));
+        auto there = false;
+        auto resets = false;
+        if (bus.valid()) {
+          base::rpc::Client functions(executor_, std::move(bus), rpc::PciFunction::kInterfaceId);
+          rpc::PciFunction::Client self(functions);
+          functions.start();
+          there = co_await described(self);
+          // One taken as an ended driver left it is not reset, and is not asked to be.
+          resets = !reset || co_await resetAll(self, registers, {address, data});
+          functions.stop();
+          (void)pci_.programOneVector(nullptr, address, data, reason);
+        }
+        tester_.attachInterrupt(std::move(interrupt), there, resets);
       } catch (const std::exception &thrown) {
         base::logError("%s has no message interrupt: %s.", name.c_str(), thrown.what());
       }
@@ -456,15 +473,8 @@ public:
 
 private:
   // Whether the devicetree has a node for the device, and it is the device's own.
-  base::Async<bool> described(base::Channel channel) {
-    if (!channel.valid()) {
-      co_return false;
-    }
-    base::rpc::Client bus(executor_, std::move(channel), rpc::PciFunction::kInterfaceId);
-    rpc::PciFunction::Client self(bus);
-    bus.start();
+  base::Async<bool> described(rpc::PciFunction::Client &self) {
     auto opened = co_await self.nodeRequest().send();
-    bus.stop();
     if (!opened.ok()) {
       co_return false;
     }
@@ -482,6 +492,23 @@ private:
     }
     auto value = found.results().getValue();
     co_return std::string(value.begin(), value.end()).c_str() == std::string(kCompatible);
+  }
+
+  // Whether the bus resets the device: a write it was armed for is forgotten and its message
+  // interrupt is off, and its windows are where they were.
+  base::Async<bool> resetAll(rpc::PciFunction::Client &self, volatile uint8_t *registers,
+                             pci::Message message) {
+    *reinterpret_cast<volatile uint32_t *>(registers + kDoorbell) = kArm;
+    auto before = pci_.health(nullptr, message);
+    auto armed = before.enabled && Tester::pending(registers);
+    auto done = co_await self.resetRequest().send();
+    if (!done.ok()) {
+      base::logError("The bus did not reset the device: %ld.", static_cast<long>(done.status()));
+      co_return false;
+    }
+    auto after = pci_.health(nullptr, message);
+    co_return armed && !after.enabled && after.access && Tester::recognized(registers) &&
+        !Tester::pending(registers);
   }
 
   // Lifecycle calls the manager makes of every bound device; the test device keeps no state across
