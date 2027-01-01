@@ -6,8 +6,8 @@
  *   Tests of a Mac's USB-C port
  *   Desktop Drivers
  **********************************************************/
+#include "../applephy/phy.h"
 #include "core.h"
-#include "phy.h"
 
 #include <cstdio>
 #include <map>
@@ -15,7 +15,8 @@
 #include <utility>
 
 namespace {
-using namespace desktop::apple_usb;
+using namespace desktop::apple_phy;
+using desktop::apple_usb::Core;
 
 int failures = 0;
 
@@ -216,24 +217,6 @@ void testFailures() {
     check(!core.start(), "a controller in reset is not one this knows");
   }
 }
-
-void testTunings() {
-  const uint8_t two[] = {0, 0, 1, 0, 0,    0,    0,    0xf0, 0, 0, 0, 0x50,
-                         0, 2, 0, 8, 0xff, 0xff, 0xff, 0xff, 1, 2, 3, 4};
-  auto found = parseTunings(two, 0x40000);
-  check(found && (found->size() == 2), "two tunings are read");
-  if (found && (found->size() == 2)) {
-    check(((*found)[0].at == 0x100) && ((*found)[0].mask == 0xf0) && ((*found)[0].value == 0x50),
-          "the first is right");
-    check(((*found)[1].at == 0x20008) && ((*found)[1].value == 0x01020304), "and the second");
-  }
-  check(!parseTunings(two, 0x20008), "one outside the window is refused");
-  check(!parseTunings(std::span(two, 20), 0x40000), "and so is part of one");
-  const uint8_t odd[] = {0, 0, 1, 2, 0, 0, 0, 0xf0, 0, 0, 0, 0x50};
-  check(!parseTunings(odd, 0x40000), "and one between registers");
-  auto none = parseTunings({}, 0x40000);
-  check(none && none->empty(), "there may be none");
-}
 } // namespace
 
 int main() {
@@ -242,7 +225,6 @@ int main() {
   testUsb3(true);
   testUsb2();
   testFailures();
-  testTunings();
   if (!failures) {
     std::printf("All checks passed.\n");
   }

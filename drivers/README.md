@@ -1502,10 +1502,11 @@ AppleI2c ──I2cDevice──> AppleTypeC ──UsbcPort──> AppleUsb ──
 - **Xhci** has the controller as `xhci:switched` ([above](#device-removal-and-usb)). AppleUsb turns the
   controller off only once Xhci has said that it no longer uses it.
 
-The PHY's start follows Linux's `atc.c` ([phy.h](appleusb/phy.h)), with the calibration of each machine,
-which its firmware has and the boot loader puts in the devicetree. [core.h](appleusb/core.h) is what the
-controller needs to be a host. Both are tested on the build machine (`meson test "Apple USB-C port"`), as
-is what the chip says (`meson test "Apple USB-C port chip"`).
+The PHY's start follows Linux's `atc.c` ([phy.h](applephy/phy.h)), with the calibration of each machine,
+which its firmware has and the boot loader puts in the devicetree. The [HDMI port](#a-macs-hdmi-port) has
+one too, which AppleDcp uses by the same code. [core.h](appleusb/core.h) is what the controller needs to be
+a host. They are tested on the build machine (`meson test "Apple PHY" "Apple USB-C port"`), as is what the
+chip says (`meson test "Apple USB-C port chip"`).
 
 An idle controller times its link by a standby clock, whose rate the driver has to give it: with what a
 reset leaves there, an empty port looks for a USB 3 device every 1.5 s instead of every 12 to 18 ms, and a

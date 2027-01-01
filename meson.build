@@ -2948,18 +2948,18 @@ license_notices = {
       '@INPUT@',
     ],
   ),
-  # What drivers/appleusb takes from Linux's phy/apple/atc.c: how the PHY of a Mac's USB-C port is
-  # started. Both files carry Asahi Linux's notice.
-  'appleusb': custom_target(
-    'appleusb-notices',
-    output: 'appleusb-notices.txt',
-    input: files('drivers/appleusb/phy.cpp', 'drivers/appleusb/phy.h'),
+  # What drivers/applephy takes from Linux's phy/apple/atc.c: how the PHY of a Mac's USB-C or HDMI
+  # port is started. Both files carry Asahi Linux's notice.
+  'applephy': custom_target(
+    'applephy-notices',
+    output: 'applephy-notices.txt',
+    input: files('drivers/applephy/phy.cpp', 'drivers/applephy/phy.h'),
     command: [
       license_notices_tool,
       '--title',
-      'Apple USB-C PHY',
+      'Apple PHY',
       '--root',
-      src_root / 'drivers/appleusb',
+      src_root / 'drivers/applephy',
       '--output',
       '@OUTPUT@',
       '@INPUT@',

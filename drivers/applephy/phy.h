@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   The PHY of a Mac's USB-C port
+ *   The PHY of a Mac's USB-C or HDMI port
  *   Desktop Drivers
  **********************************************************/
 /*
@@ -40,10 +40,11 @@
 #include <span>
 #include <vector>
 
-// What turns the lanes of a USB-C port into the signals of the USB controller behind it. It also
-// holds that controller's reset. Kept apart from the driver so it can be tested on the build
-// machine, which stands in for the registers.
-namespace desktop::apple_usb {
+// What turns the lanes of a USB-C port into the signals of the USB controller behind it, whose
+// reset it holds too, or those of a display coprocessor. A MacBook Pro's HDMI port has one as well.
+// Kept apart from the drivers so it can be tested on the build machine, which stands in for the
+// registers.
+namespace desktop::apple_phy {
 // The PHY's register windows, in the order its devicetree node has them, and the controller's.
 enum class Window : uint8_t { kCore, kDisplayPort, kFabric, kUsb2, kPipe, kController };
 constexpr size_t kPhyWindows = 5;
@@ -90,8 +91,11 @@ struct Calibration {
   std::array<Tunings, 2> displayLane;
 };
 
-// What the port's four fast lanes carry. USB 2 has wires of its own, which work in either mode.
-enum class Lanes : uint8_t { kNone, kUsb3 };
+// What the port's four fast lanes carry. USB 2 has wires of its own, which work in every mode.
+enum class Lanes : uint8_t { kNone, kUsb3, kDisplay };
+
+// How fast each lane carries DisplayPort: 1.62, 2.7, 5.4 or 8.1 Gbit/s.
+enum class DisplayRate : uint8_t { kRbr, kHbr, kHbr2, kHbr3 };
 
 class Phy {
 public:
@@ -119,6 +123,9 @@ public:
   // Whether the PHY answered its self-test as it was connected. One that did not may still work.
   bool tested() const { return tested_; }
 
+  // Has the lanes carry DisplayPort at `rate`, started as kDisplay. False if the PHY did not do so.
+  bool setRate(DisplayRate rate);
+
   // Turns the PHY off, and holds the controller in reset.
   void stop();
 
@@ -130,6 +137,9 @@ private:
   bool powerOn();
   void configureLanes(Lanes lanes, bool flipped);
   void setLane(unsigned lane, bool display);
+  void sideChannelOn();
+  bool commandPll(uint32_t command);
+  void driveLane(unsigned lane, DisplayRate rate);
   void selectPipe(uint32_t data, uint32_t clock);
   bool lockPipe();
   void unlockPipe();
@@ -139,6 +149,7 @@ private:
   Registers &registers_;
   Calibration calibration_;
   Lanes lanes_ = Lanes::kNone;
+  std::optional<DisplayRate> rate_;
   bool tested_ = true;
 };
-} // namespace desktop::apple_usb
+} // namespace desktop::apple_phy

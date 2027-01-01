@@ -7,7 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "phy.h"
+#include "../applephy/phy.h"
 
 #include <cstdint>
 
@@ -15,6 +15,9 @@
 // is an xHCI controller, whose registers are the first 32 KB of the same window and are Xhci's.
 // This is the rest of it: what makes it a host.
 namespace desktop::apple_usb {
+using apple_phy::Registers;
+using apple_phy::Window;
+
 class Core {
 public:
   explicit Core(Registers &registers) : registers_(registers) {}

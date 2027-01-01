@@ -6,10 +6,10 @@
  *   Driver of a Mac's USB-C ports
  *   Desktop Drivers
  **********************************************************/
+#include "../applephy/mapped.h"
 #include "../firmware/firmware.h"
 #include "../registers/registers.h"
 #include "core.h"
-#include "phy.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -46,6 +46,9 @@
 // an xHCI controller, which Xhci drives as it does any other. See
 // drivers/README.md#a-macs-usb-c-ports.
 namespace desktop::apple_usb {
+using apple_phy::Lanes;
+using apple_phy::Phy;
+
 namespace {
 // Xhci's registers: what the controller has before those of core.h.
 constexpr uint64_t kHostSize = 0x8000;
@@ -56,54 +59,27 @@ constexpr uint64_t kAppleSize = 0x44;
 
 // How long the chip that runs the port is given to get its driver, in microseconds.
 constexpr uint64_t kPortPatience = 30 * 1000 * 1000;
-
-// The property naming the PHY, whose every window is the device's too.
-constexpr const char *kPhyProperty = "phys";
 } // namespace
 
-// The registers of one port, as the devicetree gives them.
-class MappedRegisters : public Registers {
+// The registers of one port: its PHY's, and its controller's, which has two windows.
+class PortRegisters : public apple_phy::MappedRegisters {
 public:
-  base::Async<bool> map(rpc::DeviceManager::Client &manager, uint32_t phy) {
-    for (uint32_t i = 0; i < kPhyWindows; ++i) {
-      windows_[i] = co_await drivers::window(manager, phy + i);
-      if (windows_[i].size() < kPhyWindowSizes[i]) {
-        co_return false;
-      }
-    }
+  base::Async<bool> map(rpc::DeviceManager::Client &manager) {
     core_ = co_await drivers::window(manager, 0);
     apple_ = co_await drivers::window(manager, 1);
     co_return (core_.size() >= kCoreSize) && (apple_.size() >= kAppleSize);
   }
 
-  // How much of one of the PHY's windows there is.
-  uint64_t size(Window window) const {
-    return windows_[static_cast<size_t>(window) % kPhyWindows].size();
-  }
-
-  uint32_t read(Window window, uint32_t at) override { return *pointer(window, at); }
-  void write(Window window, uint32_t at, uint32_t value) override { *pointer(window, at) = value; }
-
-  void pause(uint32_t microseconds) override {
-    uint64_t now = 0;
-    (void)base::clockGet(Clock::kMonotonic, &now);
-    for (auto end = now + uint64_t{microseconds} * 1000; now < end;) {
-      (void)base::clockGet(Clock::kMonotonic, &now);
+protected:
+  volatile uint32_t *pointer(Window window, uint32_t at) const override {
+    if (window != Window::kController) {
+      return MappedRegisters::pointer(window, at);
     }
+    return (at < core_.size()) ? at32(core_, at)
+                               : at32(apple_, at - static_cast<uint32_t>(core_.size()));
   }
 
 private:
-  volatile uint32_t *pointer(Window window, uint32_t at) const {
-    auto base = windows_[static_cast<size_t>(window) % kPhyWindows].base();
-    if (window == Window::kController) {
-      auto apple = at >= core_.size();
-      base = apple ? apple_.base() : core_.base();
-      at -= apple ? static_cast<uint32_t>(core_.size()) : 0;
-    }
-    return reinterpret_cast<volatile uint32_t *>(base + at);
-  }
-
-  drivers::Registers windows_[kPhyWindows];
   drivers::Registers core_;
   drivers::Registers apple_;
 };
@@ -242,55 +218,16 @@ public:
 private:
   // Maps the registers, and reads what the PHY is calibrated to.
   base::Async<bool> describe() {
-    auto request = node_.companionRequest();
-    request.setProperty(kPhyProperty);
-    auto answer = co_await request.send();
-    if (!answer.ok() || (answer.results().getRegions() != kPhyWindows) ||
-        !co_await registers_.map(manager_, answer.results().getRegion())) {
-      base::logError("%s does not have the registers its PHY needs.", name_.c_str());
+    auto calibration = co_await registers_.describe(executor_, node_, manager_, name_.c_str());
+    if (!calibration) {
       co_return false;
     }
-
-    base::rpc::Client transport(executor_, answer.handles.node.take(),
-                                rpc::DevicetreeNode::kInterfaceId);
-    rpc::DevicetreeNode::Client node(transport);
-    transport.start();
-    Calibration calibration;
-    const struct {
-      const char *property;
-      Tunings &tunings;
-      Window window;
-    } wanted[] = {
-        {"apple,tunable-axi2af", calibration.fabric, Window::kFabric},
-        {"apple,tunable-common-a", calibration.common[0], Window::kCore},
-        {"apple,tunable-common-b", calibration.common[1], Window::kCore},
-        {"apple,tunable-lane0-usb", calibration.usbLane[0], Window::kCore},
-        {"apple,tunable-lane1-usb", calibration.usbLane[1], Window::kCore},
-        {"apple,tunable-lane0-dp", calibration.displayLane[0], Window::kCore},
-        {"apple,tunable-lane1-dp", calibration.displayLane[1], Window::kCore},
-    };
-    auto complete = true;
-    for (const auto &each : wanted) {
-      auto property = node.propertyRequest();
-      property.setName(each.property);
-      auto value = co_await property.send();
-      std::optional<Tunings> tunings;
-      if (value.ok() && value.results().getPresent()) {
-        auto bytes = value.results().getValue();
-        tunings = parseTunings({bytes.begin(), bytes.size()}, registers_.size(each.window));
-      }
-      if (!tunings) {
-        base::logError("%s: the boot loader left no %s.", name_.c_str(), each.property);
-        complete = false;
-        break;
-      }
-      each.tunings = std::move(*tunings);
+    if (!co_await registers_.map(manager_)) {
+      base::logError("%s does not have its controller's registers.", name_.c_str());
+      co_return false;
     }
-    transport.stop();
-    if (complete) {
-      phy_ = std::make_unique<Phy>(registers_, std::move(calibration));
-    }
-    co_return complete;
+    phy_ = std::make_unique<Phy>(registers_, std::move(*calibration));
+    co_return true;
   }
 
   base::Async<bool> change(std::optional<Wanted> wanted) {
@@ -353,7 +290,7 @@ private:
   rpc::DeviceManager::Client manager_;
   std::unique_ptr<rpc::UsbHostSwitch::Server> server_;
 
-  MappedRegisters registers_;
+  PortRegisters registers_;
   std::unique_ptr<Phy> phy_;
   Core core_{registers_};
 

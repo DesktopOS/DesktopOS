@@ -185,9 +185,10 @@ if arch == 'aarch64'
     ),
     'AppleTypeC': files('appletypec/appletypec.cpp', 'firmware/firmware.cpp'),
     'AppleUsb': files(
+      'applephy/mapped.cpp',
+      'applephy/phy.cpp',
       'appleusb/appleusb.cpp',
       'appleusb/core.cpp',
-      'appleusb/phy.cpp',
       'firmware/firmware.cpp',
       'registers/registers.cpp',
     ),
@@ -636,11 +637,20 @@ test('Apple USB-C port chip', apple_typec_test)
 # The order in which a Mac's USB-C port is brought up and turned off.
 apple_usb_test = executable(
   'apple-usb-test',
-  files('appleusb/port_test.cpp', 'appleusb/core.cpp', 'appleusb/phy.cpp'),
+  files('appleusb/port_test.cpp', 'appleusb/core.cpp', 'applephy/phy.cpp'),
   native: true,
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple USB-C port', apple_usb_test)
+
+# The lanes of a Mac's PHY as a display's.
+apple_phy_test = executable(
+  'apple-phy-test',
+  files('applephy/phy_test.cpp', 'applephy/phy.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple PHY', apple_phy_test)
 
 # How a Mac's display coprocessor is called, what it says of its display and how bright the panel is.
 apple_dcp_test = executable(
