@@ -83,9 +83,11 @@ int useStarvingThreads() {
   constexpr auto kWindow = std::chrono::seconds(1);
   constexpr int kWindows = 5;
 
-  // 3 ms in every 20 is 150 ms of the window. The slices end when the scheduler gets to them, so
-  // twice that.
-  constexpr uint64_t kMost = 300000;
+  // 3 ms in every 20 is 150 ms of the window, and the slices end when the scheduler gets to them.
+  // Where two processors switch at once, one can also find nothing but a lowered thread queued
+  // before the other has put its spinner back, which ten processors QEMU emulates do often enough
+  // to double the time. Slices the kernel does not end take most of a processor.
+  constexpr uint64_t kMost = 500000;
 
   std::atomic<bool> stop{false};
   std::atomic<uint64_t> turns[kLowered] = {};
