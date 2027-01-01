@@ -1,7 +1,8 @@
 {
   "program": "AppleDcp",
   "services": ["driver.apple-dcp"],
-  "devices": ["dt:apple,t6000-dcp"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,t6000-dcp", "dt:apple,t6000-dcpext"],
   "class": "display",
   "dma": 0,
   "priority": "above-normal"

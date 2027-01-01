@@ -2965,12 +2965,19 @@ license_notices = {
       '@INPUT@',
     ],
   ),
-  # What drivers/appledcp takes from Linux's gpu/drm/apple: what a Mac's display coprocessor is called
-  # with. Both files carry Asahi Linux's notice.
+  # What drivers/appledcp takes from Linux's gpu/drm/apple and its display crossbar: what a Mac's
+  # display coprocessors are called with. Each file carries Asahi Linux's notice.
   'appledcp': custom_target(
     'appledcp-notices',
     output: 'appledcp-notices.txt',
-    input: files('drivers/appledcp/engine.cpp', 'drivers/appledcp/messages.h'),
+    input: files(
+      'drivers/appledcp/engine.cpp',
+      'drivers/appledcp/messages.h',
+      'drivers/appledcp/port.cpp',
+      'drivers/appledcp/port.h',
+      'drivers/appledcp/services.cpp',
+      'drivers/appledcp/services.h',
+    ),
     command: [
       license_notices_tool,
       '--title',

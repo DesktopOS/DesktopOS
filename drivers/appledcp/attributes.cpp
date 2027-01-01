@@ -147,7 +147,6 @@ std::optional<Attribute> parseAttributes(std::span<const uint8_t> bytes) {
 
 std::vector<Mode> parseModes(const Attribute &timings) {
   std::vector<Mode> modes;
-  const Mode *preferred = nullptr;
   Mode first;
   for (const auto &timing : timings.listed) {
     auto across = timing.find("HorizontalAttributes");
@@ -172,11 +171,10 @@ std::vector<Mode> parseModes(const Attribute &timings) {
               .refreshMillihertz = static_cast<uint32_t>((rate * 1000 + (1 << 15)) >> 16),
               .timing = static_cast<uint32_t>(identifier),
               .color = *color,
-              .score = timing.numberOf("Score", 0)};
-    auto wanted = timing.numberOf("IsPreferred", 0) != 0;
-    if (!preferred || wanted) {
+              .score = timing.numberOf("Score", 0),
+              .preferred = timing.numberOf("IsPreferred", 0) != 0};
+    if (modes.empty() || mode.preferred) {
       first = mode;
-      preferred = &first;
     }
     modes.push_back(mode);
   }

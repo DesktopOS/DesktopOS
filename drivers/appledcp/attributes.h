@@ -46,6 +46,9 @@ struct Mode {
   uint32_t color = 0;
   int64_t score = 0;
 
+  // The one the coprocessor prefers, which for a display that is plugged in is the display's.
+  bool preferred = false;
+
   bool operator==(const Mode &) const = default;
 };
 

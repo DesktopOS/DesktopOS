@@ -151,6 +151,14 @@ if arch == 'aarch64'
       'appledcp/attributes.cpp',
       'appledcp/calls.cpp',
       'appledcp/engine.cpp',
+      'appledcp/hdmi.cpp',
+      'appledcp/port.cpp',
+      'appledcp/screen.cpp',
+      'appledcp/services.cpp',
+      'applephy/mapped.cpp',
+      'applephy/phy.cpp',
+      'firmware/firmware.cpp',
+      'firmware/pins.cpp',
       'registers/registers.cpp',
       'rtkit/coprocessor.cpp',
       'rtkit/protocol.cpp',
@@ -194,7 +202,16 @@ if arch == 'aarch64'
     ),
   }
   program_schemas += {
-    'AppleDcp': ['device', 'devicetree', 'gpio', 'display', 'service_registry', 'logger'],
+    'AppleDcp': [
+      'device',
+      'devicetree',
+      'gpio',
+      'display',
+      'acpi',
+      'power',
+      'service_registry',
+      'logger',
+    ],
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
     'AppleI2c': ['device', 'devicetree', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
@@ -660,6 +677,20 @@ apple_dcp_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple display coprocessor', apple_dcp_test)
+
+# How it and its driver use each other's services, and what they say of a Mac's HDMI port.
+apple_hdmi_test = executable(
+  'apple-hdmi-test',
+  files(
+    'appledcp/port_test.cpp',
+    'appledcp/attributes.cpp',
+    'appledcp/port.cpp',
+    'appledcp/services.cpp',
+  ),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple HDMI port', apple_hdmi_test)
 
 # Which blocks of a Mac's SSD its driver lets be written.
 write_guard_test = executable(

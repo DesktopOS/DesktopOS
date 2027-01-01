@@ -1523,8 +1523,9 @@ The controller is behind [IOMMUs](../kernel/iommu.md) of its own.
 [AppleDcp](appledcp/appledcp.cpp) handles `dt:apple,t6000-dcp`, the [coprocessor](rtkit/README.md) that
 runs the panel of a MacBook Pro with an M1 Pro: its power, its modes, its light and what is on it. The
 boot loader leaves it running with the screen lit, and the driver takes it over from there. It
-presents the class `display`, with one output that has a backlight, in the fastest mode of the panel's
-own size, which is 3456×2234 at 120 Hz on the 16-inch model.
+presents the class `display`, whose first output has a backlight and the fastest mode of the panel's own
+size, which is 3456×2234 at 120 Hz on the 16-inch model. The second output is the
+[HDMI port](#a-macs-hdmi-port).
 
 - **Calls.** The coprocessor and the driver call functions of each other's through a megabyte of memory
   they share ([calls.h](appledcp/calls.h)). Which functions there are and what they take
@@ -1548,11 +1549,43 @@ own size, which is 3456×2234 at 120 Hz on the 16-inch model.
   locked and translate already when the kernel starts.
 
 A coprocessor that crashes or does not answer within 2 s is lost until the machine restarts. The driver
-then ends, [which restarts it](#when-a-driver-ends). Another coprocessor runs the HDMI port, and nothing
-drives it.
+then ends, [which restarts it](#when-a-driver-ends).
 
 What does not need the coprocessor is tested on the build machine (`meson test "Apple display
 coprocessor"`), and the rest on [the Mac model](../tools/macmodel/README.md) with `--hardware`.
+
+## A Mac's HDMI port
+
+Another coprocessor of the same kind runs the HDMI port of a MacBook Pro with an M1 Pro
+(`dt:apple,t6000-dcpext`), and [AppleDcp](appledcp/appledcp.cpp) drives it too, as output 1 of the same
+display. The Device Manager binds both devices to the one driver, which says that the second is a *part*
+of the first (`DriverProvider.bind`'s `part`), so that the class has one device:
+
+```text
+frame ─> coprocessor ─> crossbar ─> PHY ─DisplayPort─> converter ─HDMI─> monitor
+         (hdmi.cpp)     (port.cpp)  (applephy)         (a chip on the board)
+```
+
+- **Power.** The port and the converter have switches the [SMC](#a-macs-smc) turns on. They, the
+  coprocessor and the PHY are on for as long as the driver runs, whether or not anything is plugged in.
+- **Plugging in.** The converter raises a pin once something is connected. The driver then connects the
+  coprocessor to the PHY and asks it for a display. The coprocessor settles the lanes and their rate with
+  the converter by itself, and has the driver set the PHY to them ([port.h](appledcp/port.h)). Then it
+  says what modes there are, and gives the EDID. That a display is gone also comes from the coprocessor.
+- **Services.** Those requests do not go through the calls the picture does, but through services that the
+  coprocessor announces by name on other endpoints, each with two rings in memory it shares with the
+  driver ([services.h](appledcp/services.h)).
+- **Modes** are those the coprocessor says the display and the link can do, up to 5120×2160, with the one
+  the display prefers first. Pictures are sRGB with 8 bits a channel. There is no variable refresh rate, no
+  HDR and no sound.
+- **Pictures, memory and blanking** are as the [built-in display's](#a-macs-built-in-display), which
+  [screen.h](appledcp/screen.h) has for both.
+
+If this coprocessor cannot be started, crashes or does not answer, its output is not there or has nothing
+connected until the machine restarts. The built-in display goes on.
+
+What does not need the hardware is tested on the build machine (`meson test "Apple HDMI port"`), and the
+rest on [the Mac model](../tools/macmodel/README.md) with `--hardware --outputs 2`.
 
 ## A Mac's SMC
 

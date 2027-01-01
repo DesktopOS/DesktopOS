@@ -182,11 +182,15 @@ void Engine::fail(std::string why) {
   }
 }
 
-base::Async<bool> Engine::start() {
+base::Async<bool> Engine::wake() {
   if (!co_await coprocessor_.start()) {
     failure_ = coprocessor_.failure();
     co_return false;
   }
+  co_return true;
+}
+
+base::Async<bool> Engine::start() {
   auto opened = coprocessor_.open(kEndpoint, [this](uint64_t message) {
     if (failure_.empty() && !calls_.take(message)) {
       fail("it sent " + calls_.failure());
@@ -213,26 +217,53 @@ base::Async<bool> Engine::start() {
   co_return true;
 }
 
-// A panel that was off says what it can show once it is on, until when no mode can be chosen.
+// A panel that was off says what it can show once it is on, until when no mode can be chosen. What
+// is plugged in has said so before, and the link to it is set up with its mode.
 base::Async<bool> Engine::turnOn(const Mode &mode) {
-  if (!co_await call("A410", bytesOf(uint32_t{0}), 4, kPatience) ||
-      !co_await command(
-          "A472", bytesOf(SetPower{.on = 1, .reserved0 = 0, .outputNull = 0, .reserved1 = {}}),
-          sizeof(PowerSet), kModePatience, "turn its display on") ||
-      !co_await until([this] { return connected_; }, kPatience, "find its display")) {
-    co_return false;
+  constexpr uint32_t kBuiltIn = 0;
+  constexpr uint32_t kPluggedIn = 2;
+  turning_ = true;
+  auto on =
+      (co_await call("A410", bytesOf(description_.external ? kPluggedIn : kBuiltIn), 4, kPatience))
+          .has_value();
+  if (on && description_.external) {
+    on = (co_await call("A441",
+                        bytesOf(SetParameter{.parameter = kOwnPace, .values = {}, .count = 3}), 4,
+                        kPatience))
+             .has_value();
   }
+  on = on &&
+       co_await command(
+           "A472", bytesOf(SetPower{.on = 1, .reserved0 = 0, .outputNull = 0, .reserved1 = {}}),
+           sizeof(PowerSet), kModePatience, "turn its display on") &&
+       (description_.external ||
+        co_await until([this] { return connected_; }, kPatience, "find its display")) &&
+       co_await choose(mode);
+  if (on && description_.external) {
+    on = co_await within([this] { return connected_; }, kPatience);
+  }
+  turning_ = false;
+  if (!connected_ && description_.external) {
+    modes_.clear();
+    changed_.notify();
+  }
+  co_return on;
+}
+
+base::Async<bool> Engine::choose(const Mode &mode) {
   auto wanted = std::find_if(modes_.begin(), modes_.end(), [&](const Mode &each) {
     return (each.width == mode.width) && (each.height == mode.height) &&
            (each.refreshMillihertz == mode.refreshMillihertz);
   });
   if (wanted == modes_.end()) {
-    fail("its display no longer has its mode");
+    if (!description_.external) {
+      fail("its display no longer has its mode");
+    }
     co_return false;
   }
   co_return co_await command("A412",
                              bytesOf(SetMode{.color = wanted->color, .timing = wanted->timing}), 4,
-                             kModePatience, "light its display");
+                             kModePatience, "light its display", description_.external);
 }
 
 // The light goes out first, or the coprocessor would take the next light it is given as the one it
@@ -241,7 +272,7 @@ base::Async<bool> Engine::turnOff() {
   auto swap = std::make_unique<SubmitSwap>();
   swap->swap.enabled = kBackground | 7;
   swap->swap.background = kOpaqueBlack;
-  swap->swap.lightChanges = 1;
+  swap->swap.lightChanges = description_.external ? 0 : 1;
   if (!co_await submit(*swap)) {
     co_return false;
   }
@@ -262,9 +293,11 @@ base::Async<bool> Engine::show(const std::optional<Picture> &picture,
 
   // Any time other than none has a panel that can show 120 pictures a second do so.
   constexpr uint64_t kSoon = 120;
-  swap->swap.time1 = kSoon;
-  swap->swap.time2 = kSoon;
-  swap->swap.time3 = kSoon;
+  if (!description_.external) {
+    swap->swap.time1 = kSoon;
+    swap->swap.time2 = kSoon;
+    swap->swap.time3 = kSoon;
+  }
   if (picture) {
     // The boot loader's picture is a surface too, which the first picture takes the place of.
     swap->swap.enabled = cleared_ ? 1 : (kBackground | 7);
@@ -309,13 +342,23 @@ base::Async<bool> Engine::show(const std::optional<Picture> &picture,
     swap->swap.lightOn = kLightOn;
     wantsLight_ = false;
   }
+  auto gone = [this] { return description_.external && !connected_; };
   if (!co_await submit(*swap)) {
-    co_return false;
+    co_return gone() && failure_.empty();
   }
   auto identifier = swap->swap.identifier;
-  co_return co_await until(
-      [this, identifier] { return static_cast<int32_t>(shown_ - identifier) >= 0; }, kPatience,
-      "show a picture");
+  auto done = [this, identifier, gone] {
+    return (static_cast<int32_t>(shown_ - identifier) >= 0) || gone();
+  };
+  if (!description_.external) {
+    co_return co_await until(done, kPatience, "show a picture");
+  }
+
+  // The link to a display that is plugged in can be lost before anyone says so.
+  if (!co_await within(done, kPatience) && failure_.empty()) {
+    base::logWarning("%s did not show a picture.", description_.name.c_str());
+  }
+  co_return failure_.empty();
 }
 
 base::Async<bool> Engine::submit(SubmitSwap &swap) {
@@ -373,7 +416,7 @@ Engine::call(const char *name, std::vector<uint8_t> input, size_t outputSize, ui
 }
 
 base::Async<bool> Engine::command(const char *name, std::vector<uint8_t> input, size_t outputSize,
-                                  uint64_t patience, const char *what) {
+                                  uint64_t patience, const char *what, bool needed) {
   auto output = co_await call(name, std::move(input), outputSize, patience);
   if (!output) {
     co_return false;
@@ -384,7 +427,7 @@ base::Async<bool> Engine::command(const char *name, std::vector<uint8_t> input, 
   if (status.value_or(0)) {
     base::logWarning("%s could not %s: %#x.", description_.name.c_str(), what, *status);
   }
-  co_return true;
+  co_return !needed || !status.value_or(0);
 }
 
 // A failure to answer in time is for good: what it was asked may still happen, and nothing that
@@ -392,13 +435,17 @@ base::Async<bool> Engine::command(const char *name, std::vector<uint8_t> input, 
 base::Async<bool> Engine::until(std::function<bool()> reached, uint64_t patience,
                                 const char *what) {
   std::string wanted = what;
+  auto did = co_await within(std::move(reached), patience);
+  if (!did && failure_.empty()) {
+    fail("it did not " + wanted);
+  }
+  co_return did;
+}
+
+base::Async<bool> Engine::within(std::function<bool()> reached, uint64_t patience) {
   auto deadline = now() + patience;
   ++waiting_;
-  while (!reached() && failure_.empty()) {
-    if (now() >= deadline) {
-      fail("it did not " + wanted);
-      break;
-    }
+  while (!reached() && failure_.empty() && (now() < deadline)) {
     if (!beating_) {
       beating_ = true;
       executor_.spawn(beat());
@@ -407,6 +454,13 @@ base::Async<bool> Engine::until(std::function<bool()> reached, uint64_t patience
   }
   --waiting_;
   co_return reached() && failure_.empty();
+}
+
+base::Async<bool> Engine::become(std::function<bool()> reached) {
+  while (!reached() && failure_.empty()) {
+    co_await changed_;
+  }
+  co_return failure_.empty();
 }
 
 // Has whoever waits look at the time now and then, for as long as anyone does.
@@ -496,7 +550,6 @@ bool Engine::handle(unsigned number, std::span<const uint8_t> input, std::span<u
   case 109:
   case 110:
   case 111:
-  case 112:
   case 113:
   case 413: // set properties
   case 415:
@@ -507,6 +560,13 @@ bool Engine::handle(unsigned number, std::span<const uint8_t> input, std::span<u
   case 567:
   case 582: // create the surface it starts with
     yes();
+    return true;
+
+  // And the one of a panel's light.
+  case 112:
+    if (!description_.external) {
+      yes();
+    }
     return true;
 
   case 2:   // it will turn off
@@ -552,6 +612,9 @@ bool Engine::handle(unsigned number, std::span<const uint8_t> input, std::span<u
   case 576:
     if (auto said = read<uint32_t>(input)) {
       connected_ = *said != 0;
+      if (!connected_ && description_.external && !turning_) {
+        modes_.clear();
+      }
       changed_.notify();
     }
     return true;
@@ -565,6 +628,9 @@ bool Engine::handle(unsigned number, std::span<const uint8_t> input, std::span<u
     return false;
   case 207:
     yes();
+    if (description_.external) {
+      return true;
+    }
     answerAfter("A132");
     return false;
   case 120:

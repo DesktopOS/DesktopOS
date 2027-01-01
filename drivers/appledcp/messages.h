@@ -225,6 +225,15 @@ struct PowerSet {
   uint32_t failure;
 };
 
+// A441, a setting by number, of which only the display's own pace is known: on or off.
+constexpr uint32_t kOwnPace = 14;
+struct SetParameter {
+  uint32_t parameter;
+  uint32_t values[8];
+  uint32_t count;
+};
+static_assert(sizeof(SetParameter) == 40);
+
 // A426.
 struct GetColorRemap {
   uint32_t mode;
