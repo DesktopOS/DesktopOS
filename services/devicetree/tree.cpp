@@ -100,9 +100,10 @@ bool taken(const DevicetreeNode &node) {
 }
 
 // The parts that go to the device they serve rather than being devices themselves: the mailbox of
-// one of Apple's coprocessors, and the filter that says which memory the SSD's may reach. A device
-// has at most one of each.
+// one of Apple's coprocessors, the filter that says which memory the SSD's may reach, and the PHY
+// of a USB-C port, which goes to the port's USB controller. A device has at most one of each.
 struct CompanionKind {
+  // The property naming it, in its first cell.
   const char *property;
   const char *compatible;
 
@@ -112,6 +113,7 @@ struct CompanionKind {
 constexpr CompanionKind kCompanions[] = {
     {"mboxes", "apple,asc-mailbox-v4", "recv-not-empty"},
     {"apple,sart", "apple,t6000-sart", nullptr},
+    {"phys", "apple,t8103-atcphy", nullptr},
 };
 
 bool isCompanion(const DevicetreeNode &node) {
@@ -199,11 +201,15 @@ Description Tree::describe(const DevicetreeNode &node) const {
   });
 
   forEachCompanion(fdt_, node, [&](const CompanionKind &kind, const DevicetreeNode &companion) {
-    if (!companion.registers(0, address, size)) {
+    Companion each{kind.property, pathOf(companion), static_cast<uint32_t>(device.registers.size()),
+                   0, std::nullopt};
+    while (companion.registers(each.registerCount, address, size)) {
+      device.registers.push_back({address, size, address});
+      ++each.registerCount;
+    }
+    if (!each.registerCount) {
       return;
     }
-    Companion each{kind.property, static_cast<uint32_t>(device.registers.size()), std::nullopt};
-    device.registers.push_back({address, size, address});
 
     auto wanted = kind.interrupt ? placeOf(companion.property("interrupt-names"), kind.interrupt)
                                  : std::nullopt;
@@ -405,6 +411,30 @@ std::optional<Pin> Tree::pinInterrupt(const std::string &path) const {
         found = Pin{pathOf(controller), static_cast<uint16_t>(list.cell(at)), list.cell(at + 1)};
       }
     });
+  });
+  return found;
+}
+
+std::optional<std::string> Tree::connected(const std::string &path, uint32_t port) const {
+  std::optional<std::string> found;
+  forEachNode(fdt_, [&](const DevicetreeNode &node) {
+    auto place = node.parent();
+    auto ports = place ? place->parent() : nullptr;
+    auto far = node.cell("remote-endpoint", 0);
+    if (!far || !ports || !ports->parent() || (place->cell("reg", ~0u) != port) ||
+        !ports->parent()->isAt(path.c_str(), path.size())) {
+      return false;
+    }
+    withPhandle(fdt_, far, [&](const DevicetreeNode &end) {
+      auto device = end.parent();
+      while (device && !(device->property("compatible") && device->property("reg"))) {
+        device = device->parent();
+      }
+      if (device) {
+        found = pathOf(*device);
+      }
+    });
+    return true;
   });
   return found;
 }

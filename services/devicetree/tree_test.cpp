@@ -51,7 +51,11 @@ enum : uint32_t {
   kStayOff,
   kClockOffset,
   kSetting,
-  kPowerPins
+  kPowerPins,
+  kUsbPower,
+  kPhy,
+  kControllerEnd,
+  kConnectorEnd
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
@@ -89,6 +93,7 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   domain(tree, "fabric", kFabric, 0x148, {});
   domain(tree, "loop", kLoop, 0x300, {kLoop});
   domain(tree, "disk", kDisk, 0x3b8, {});
+  domain(tree, "usb", kUsbPower, 0x3c0, {});
   tree.end();
 
   for (auto [name, phandle] :
@@ -166,6 +171,29 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   std::string names("shutdown_flag\0boot_stage\0boot_error_count\0panic_count\0pm_setting\0", 65);
   tree.text("nvmem-cell-names", names + std::string("rtc_offset\0clock", 16)).end().end();
 
+  tree.begin("i2c@39b040000").text("compatible", "apple,i2c");
+  tree.cells("reg", {3, 0x9b040000, 0, 0x4000});
+  tree.cells("#address-cells", {1}).cells("#size-cells", {0});
+  tree.begin("usb-pd@38").text("compatible", "apple,cd321x").cells("reg", {0x38});
+  tree.begin("connector").text("compatible", "usb-c-connector");
+  tree.begin("ports").cells("#address-cells", {1}).cells("#size-cells", {0});
+  tree.begin("port@0").cells("reg", {0}).begin("endpoint").cells("phandle", {kConnectorEnd});
+  tree.cells("remote-endpoint", {kControllerEnd}).end().end();
+  tree.begin("port@1").cells("reg", {1}).end().end().end().end().end();
+  tree.begin("usb@702280000");
+  tree.text("compatible", std::string("apple,t6000-dwc3\0apple,t8103-dwc3", 34));
+  tree.cells("reg", {7, 0x02280000, 0, 0xcd00, 7, 0x0228cd00, 0, 0x3200});
+  tree.cells("interrupts", {0, 0, 1190, 4}).cells("power-domains", {kUsbPower});
+  tree.cells("phys", {kPhy, 4, kPhy, 3}).begin("ports");
+  tree.cells("#address-cells", {1}).cells("#size-cells", {0});
+  tree.begin("port@0").cells("reg", {0}).begin("endpoint").cells("phandle", {kControllerEnd});
+  tree.cells("remote-endpoint", {kConnectorEnd}).end().end();
+  tree.begin("port@1").cells("reg", {1}).end().end().end();
+  tree.begin("phy@703000000");
+  tree.text("compatible", std::string("apple,t6000-atcphy\0apple,t8103-atcphy", 38));
+  tree.cells("reg", {7, 0x03000000, 0, 0x4c000, 7, 0x02a90000, 0, 0x4000});
+  tree.cells("phandle", {kPhy}).cells("#phy-cells", {1}).end();
+
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
   tree.begin("dangling@3").text("compatible", "test,dangling").cells("reg", {0, 0x3000, 0, 4});
@@ -224,7 +252,7 @@ void devices(const Tree &tree) {
   check("nor what the kernel or the service has",
         !has("/chosen/framebuffer@0") && !has("/soc/dart@1") && !has("/soc/power@28e580000"));
   check("nor what only serves another device",
-        !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000"));
+        !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000") && !has("/soc/phy@703000000"));
   check("the flash chip's controller is no device", !has("/soc/spi@39b104000"));
   check("nor the power chips' bus or the Secure Enclave",
         !has("/soc/spmi@2920a1300") && !has("/soc/sep@25e400000"));
@@ -258,7 +286,11 @@ void companions(const Tree &tree) {
 
   auto mailbox = tree.companion(disk, "mboxes");
   check("where its mailbox is among them",
-        mailbox && (mailbox->registers == 2) && (mailbox->interrupt == 1));
+        mailbox && (mailbox->registers == 2) && (mailbox->registerCount == 1) &&
+            (mailbox->interrupt == 1) && (mailbox->path == "/soc/mbox@38f408000"));
+  auto phy = tree.companion("/soc/usb@702280000", "phys");
+  check("one with more than one window",
+        phy && (phy->registers == 2) && (phy->registerCount == 2) && !phy->interrupt);
   auto filter = tree.companion(disk, "apple,sart");
   check("and its filter, which has no interrupt",
         filter && (filter->registers == 3) && !filter->interrupt);
@@ -310,6 +342,11 @@ void wiring(const Tree &tree) {
             (functions[1].pin == 0x35) && (functions[1].flags == 1));
   check("a clock", tree.clock("/soc/spi@39b10c000", 0) == 24000000);
   check("one there is not", !tree.clock("/soc/spi@39b10c000", 1));
+
+  check("what a device is connected to",
+        tree.connected("/soc/usb@702280000", 0) == "/soc/i2c@39b040000/usb-pd@38");
+  check("a port connected to nothing", !tree.connected("/soc/usb@702280000", 1));
+  check("a device with no ports", !tree.connected("/soc/spi@39b10c000", 0));
 
   auto children = tree.children("/soc/spi@39b10c000");
   check("the devices on a bus, but one that is off",

@@ -63,10 +63,17 @@ interface DevicetreeNode {
 
   # A part of the machine that serves this device alone and has a node of its own, by the property
   # that names it: the mailbox of its coprocessor (`mboxes`), or the filter that says which memory
-  # the coprocessor may reach (`apple,sart`). Its registers are window `region` of this device's
-  # and its interrupt, if it has one a driver needs, is number `interrupt`, both to ask the device
-  # manager for (DeviceManager.region and interrupt). kNotFound if there is none.
-  companion @8 (property :Text) -> (region :UInt32, hasInterrupt :Bool, interrupt :UInt32);
+  # the coprocessor may reach (`apple,sart`), or the PHY of a USB controller (`phys`). Its registers
+  # are `regions` windows of this device's from `region` on, and its interrupt, if it has one a driver
+  # needs, is number `interrupt`, all to ask the device manager for (DeviceManager.region and
+  # interrupt). `node` is its own node. kNotFound if there is none.
+  companion @8 (property :Text) -> (region :UInt32, hasInterrupt :Bool, interrupt :UInt32,
+                                    regions :UInt32, node :UInt32 $Rpc.handle(channel));
+
+  # The name of the device port `port` of this one is connected to by the tree's graph (`ports`), as
+  # its published device has it: for a Mac's USB controller, the chip that runs the USB-C port it is
+  # behind. kNotFound if it is connected to none.
+  connected @12 (port :UInt32) -> (device :Text);
 
   # Resets the device, which has to be powered: everything in its registers is lost, and a
   # coprocessor in it stops. kNotFound for a node that names nothing to reset it with.

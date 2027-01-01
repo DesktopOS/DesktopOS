@@ -26,12 +26,14 @@ struct Window {
 };
 
 // A part of the machine that serves one device alone and is described by a node of its own, such as
-// the mailbox a coprocessor is spoken to through: where its registers and its interrupt are among
-// that device's.
+// the mailbox a coprocessor is spoken to through: where its registers, which follow one another,
+// and its interrupt are among that device's.
 struct Companion {
-  // The device's property that names it.
+  // The device's property that names it, and its own path.
   std::string property;
+  std::string path;
   uint32_t registers = 0;
+  uint32_t registerCount = 0;
   std::optional<uint32_t> interrupt;
 };
 
@@ -117,6 +119,10 @@ public:
   // The value in the power chip that the node calls `name` (`nvmem-cell-names`). Which of them may
   // be used is up to powerchip.h.
   std::optional<ChipValue> chipValue(const std::string &path, const char *name) const;
+
+  // The device at the other end of what port `port` of a node's graph is connected to (`ports`):
+  // the nearest node around that end that has an address and identifiers.
+  std::optional<std::string> connected(const std::string &path, uint32_t port) const;
 
   std::optional<uint32_t> clock(const std::string &path, uint32_t index) const;
   std::vector<Child> children(const std::string &path) const;

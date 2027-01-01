@@ -54,19 +54,22 @@ the Secure Enclave (`apple,sep`). The service itself uses the power chip's bus, 
 Each device's `transport` is a [DevicetreeNode](devicetree.capnp), which answers for that node
 alone. A driver reads the properties of its own node, and names a pin or a clock by where the node
 refers to it. It gets the frequency, or the path of the pin's controller, whose driver it then opens
-by that path among the `gpio` class's devices ([gpio.h](../../drivers/gpio.h)). A bus's driver
-passes a child's node on to that child's driver.
+by that path among the `gpio` class's devices ([gpio.h](../../drivers/gpio.h)). `connected` names
+the device at the other end of one of the node's `ports`, which is how a USB controller finds the
+chip that runs its USB-C port. A bus's driver passes a child's node on to that child's driver.
 
 ### Companions
 
 Some parts of an Apple processor have a node of their own and serve one device alone. The service
 publishes no device for them. It adds their registers, and the interrupt a driver needs, to the
-device that names them, and `companion` says which window and which interrupt they became:
+device that names them. `companion` says which windows and which interrupt they became, and gives the
+part's own node for its properties:
 
 | Property | Compatible | What it is |
 | --- | --- | --- |
 | `mboxes` | `apple,asc-mailbox-v4` | the mailbox of the device's coprocessor, with its `recv-not-empty` interrupt |
 | `apple,sart` | `apple,t6000-sart` | the filter that says which memory the SSD's coprocessor may reach |
+| `phys` | `apple,t8103-atcphy` | the PHY of the USB-C port a USB controller is behind |
 
 ### Power domains
 
