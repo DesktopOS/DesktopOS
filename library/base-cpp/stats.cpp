@@ -468,6 +468,8 @@ SensorKind sensorKindOf(::SensorKind kind) {
     return SensorKind::kCount;
   case ::SensorKind::STATE:
     return SensorKind::kState;
+  case ::SensorKind::POWER:
+    return SensorKind::kPower;
   }
 
   return SensorKind::kCount;

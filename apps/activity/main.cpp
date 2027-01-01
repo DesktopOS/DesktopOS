@@ -116,6 +116,11 @@ std::string measured(stats::SensorKind kind, int64_t value) {
     return stats::text::formatDuration(static_cast<uint64_t>(value) * 1'000'000);
   case stats::SensorKind::kCount:
     return std::to_string(value);
+  case stats::SensorKind::kPower: {
+    char watts[32];
+    std::snprintf(watts, sizeof(watts), "%.1f W", static_cast<double>(value) / 1000);
+    return watts;
+  }
   case stats::SensorKind::kState:
     break;
   }
@@ -124,7 +129,8 @@ std::string measured(stats::SensorKind kind, int64_t value) {
 
 // Whether a sensor's value goes up and down, so that its least, its most and a graph say something.
 bool varies(stats::SensorKind kind) {
-  return kind == stats::SensorKind::kTemperature || kind == stats::SensorKind::kFan;
+  return kind == stats::SensorKind::kTemperature || kind == stats::SensorKind::kFan ||
+         kind == stats::SensorKind::kPower;
 }
 
 // How long a battery has left, or until it is full: "2 h 34 min", "45 min".
@@ -1257,8 +1263,8 @@ private:
 
   // The graph of the last sensor selected that has one, or of the first that does, so that it stays
   // while other rows are selected or its own is hidden; under the sensor's name and what it reads.
-  // Its top is 100 degrees, or more for a sensor hotter than that, and for a fan its top speed, or
-  // the next thousand above its fastest.
+  // Its top is 100 degrees, or more for a sensor hotter than that, for a fan its top speed, or the
+  // next thousand above its fastest, and for power the next ten watts above the most.
   void sensorGraph(std::vector<ui::Element> &parts) const {
     const SensorDeviceUse *device = nullptr;
     const SensorUse *sensor = nullptr;
@@ -1279,13 +1285,17 @@ private:
     auto title = device->device + ", " + sensor->reading.name;
     auto now = measured(kind, sensor->reading.value);
     auto most = sensor->history.highest();
-    auto heat = kind == stats::SensorKind::kTemperature;
-    auto top = heat ? std::max(100.0f, std::ceil(most / 50.0f) * 50.0f)
-                    : std::max({1000.0f, static_cast<float>(sensor->reading.high.value_or(0)),
-                                std::ceil(most / 1000.0f) * 1000.0f});
+    auto top = std::max({1000.0f, static_cast<float>(sensor->reading.high.value_or(0)),
+                         std::ceil(most / 1000.0f) * 1000.0f});
+    if (kind == stats::SensorKind::kTemperature) {
+      top = std::max(100.0f, std::ceil(most / 50.0f) * 50.0f);
+    } else if (kind == stats::SensorKind::kPower) {
+      top = std::max(10.0f, std::ceil(most / 10.0f) * 10.0f);
+    }
+    auto thousandths = kind != stats::SensorKind::kFan;
     parts.push_back(headed("summary", title, now));
     parts.push_back(history("graph", title, sensor->history, 100, top, now));
-    parts.push_back(scale(measured(kind, static_cast<int64_t>(top) * (heat ? 1000 : 1))));
+    parts.push_back(scale(measured(kind, static_cast<int64_t>(top) * (thousandths ? 1000 : 1))));
   }
 
   ui::Element sensorsPage() {

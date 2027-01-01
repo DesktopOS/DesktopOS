@@ -195,6 +195,7 @@ enum class SensorKind {
   kDuration,
   kCount,
   kState,
+  kPower,
 };
 
 struct SensorReading {

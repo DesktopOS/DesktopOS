@@ -386,6 +386,8 @@ const char *unitName(SensorKind kind) {
     return "count";
   case SensorKind::kState:
     return "state";
+  case SensorKind::kPower:
+    return "milliwatts";
   }
 
   return "unknown";

@@ -18,6 +18,7 @@ The class is presented beside a device's own
 | Device | Service | Reports |
 |---|---|---|
 | System board | Acpi | The temperatures and fan speeds the firmware measures ([acpi.md](../services/acpi/acpi.md#temperatures-and-fans)) |
+| System board of a Mac | AppleSmc | The temperatures, fan speeds and power its devicetree names ([A Mac's SMC](README.md#a-macs-smc)) |
 | NVMe drive | Nvme | Its temperatures, how long it has been too hot or slowed by heat, its hours powered on, power cycles and unsafe shutdowns ([NVMe](README.md#nvme)) |
 | AMD GPU | AmdGpu | The chip's temperature, which is the processor's too ([Watching the GPU](amdgpu/README.md#watching-the-gpu)) |
 | Intel GPU | IntelGpu | What limits the graphics and media engines' speed ([Watching the GPU](intelgpu/README.md#watching-the-gpu)) |
@@ -25,8 +26,8 @@ The class is presented beside a device's own
 
 A driver serves the class with `sensors::Provider` ([sensors/sensors.h](sensors/sensors.h)),
 which takes the connections and asks the driver for its readings on each call. The
-virtual machines here have no sensors but the QEMU NVMe controller's, so the rest need
-real hardware.
+virtual machines here have no sensors but the QEMU NVMe controller's and those of
+[the Mac model](../tools/macmodel/README.md), so the rest need real hardware.
 
 ## Reading costs something
 

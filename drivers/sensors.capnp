@@ -45,4 +45,7 @@ enum SensorKind {
 
   # Words: what limits a processor's speed.
   state @4;
+
+  # Thousandths of a watt.
+  power @5;
 }

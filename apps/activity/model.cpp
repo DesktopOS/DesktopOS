@@ -281,8 +281,9 @@ void Model::sensorsFrom(const Sample &next) {
           }
         }
       }
-      sensor.history.add(static_cast<float>(reading.value) /
-                         (reading.kind == stats::SensorKind::kTemperature ? 1000.0f : 1.0f));
+      auto thousandths = (reading.kind == stats::SensorKind::kTemperature) ||
+                         (reading.kind == stats::SensorKind::kPower);
+      sensor.history.add(static_cast<float>(reading.value) / (thousandths ? 1000.0f : 1.0f));
       use.sensors.push_back(std::move(sensor));
     }
     made.push_back(std::move(use));
