@@ -46,6 +46,7 @@ def copy_source(
     ports: pathlib.Path,
     radv: bool,
     anv: bool,
+    honeykrisp: bool,
     libva_version_header: pathlib.Path | None,
 ) -> None:
     shutil.rmtree(destination, ignore_errors=True)
@@ -292,11 +293,17 @@ def copy_source(
     patch_window_wsi(destination, ports)
     patch_libdrm(root, destination)
     link_venus_protocol(root, destination)
+    if radv or honeykrisp:
+        patch_vdrm(destination, ports)
+    if anv or honeykrisp:
+        patch_image_modifiers(destination)
     if radv:
         patch_radv(root, destination, ports)
         patch_radeonsi(root, destination, ports, libva_version_header)
     if anv:
         patch_anv(destination, ports)
+    if honeykrisp:
+        patch_honeykrisp(destination, ports)
 
 
 def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
@@ -511,18 +518,8 @@ def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
     )
 
 
-def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path) -> None:
-    # RADV learns what its syncobjs can do by trying one through a DRM provider over its file
-    # descriptor. There is none here, so every attempt failed and no sync type could back a fence.
-    # The device's own provider, vdrm_desktop.c's through amdgpu_virtio, is the one its syncobjs use.
-    replace_once(
-        destination / "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c",
-        "   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
-        "   info->syncobj_sync_type =\n"
-        "      is_virtio ? vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev))\n"
-        "                : vk_drm_syncobj_get_type(fd);",
-    )
-
+def patch_vdrm(destination: pathlib.Path, ports: pathlib.Path) -> None:
+    """vdrm, which Mesa's native contexts submit through, over libgpu. See ports/mesa/README.md#radv."""
     # vdrm's transport is libgpu in place of a virtio-gpu device node or a vtest pipe.
     vdrm = destination / "src/virtio/vdrm"
     shutil.copyfile(ports / "vdrm_desktop.c", vdrm / "vdrm_desktop.c")
@@ -548,6 +545,36 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "struct util_sync_provider *vdrm_vpipe_get_sync(struct vdrm_device *vdrm);",
         "struct util_sync_provider *vdrm_desktop_get_sync(struct vdrm_device *vdrm);",
     )
+    # A blob's mapping is libgpu's, in its own region of the address space, so it is undone
+    # through vdrm rather than munmap.
+    replace_once(
+        vdrm / "vdrm.h",
+        "static inline int\nvdrm_bo_export_dmabuf(",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n\nstatic inline int\nvdrm_bo_export_dmabuf(",
+    )
+    # An imported blob's size comes from its driver: the descriptor standing for it is a channel,
+    # which has no end to seek to.
+    replace_once(
+        vdrm / "vdrm.h",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n"
+        "int64_t vdrm_bo_size(struct vdrm_device *vdev, uint32_t handle);",
+    )
+
+
+def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path) -> None:
+    # RADV learns what its syncobjs can do by trying one through a DRM provider over its file
+    # descriptor. There is none here, so every attempt failed and no sync type could back a fence.
+    # The device's own provider, vdrm_desktop.c's through amdgpu_virtio, is the one its syncobjs use.
+    replace_once(
+        destination / "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c",
+        "   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
+        "   info->syncobj_sync_type =\n"
+        "      is_virtio ? vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev))\n"
+        "                : vk_drm_syncobj_get_type(fd);",
+    )
+
+    vdrm = destination / "src/virtio/vdrm"
     replace_once(
         destination / "src/amd/common/virtio/amdgpu_virtio_device.c",
         "   *p = vdrm_vpipe_get_sync(dev->vdev);",
@@ -564,13 +591,6 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "   for (dev = dev_list; dev; dev = dev->next)\n      if (fd_compare(dev->fd, fd) == 0 &&\n"
         "          !p_atomic_read(&to_amdvgpu_shmem(dev->vdev->shmem)->async_error))\n         break;",
     )
-    # A blob's mapping is libgpu's, in its own region of the address space, so it is undone
-    # through vdrm rather than munmap.
-    replace_once(
-        vdrm / "vdrm.h",
-        "static inline int\nvdrm_bo_export_dmabuf(",
-        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n\nstatic inline int\nvdrm_bo_export_dmabuf(",
-    )
     bo = destination / "src/amd/common/virtio/amdgpu_virtio_bo.c"
     replace_once(
         bo,
@@ -581,14 +601,6 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         bo,
         "      r = os_munmap(bo->host_blob->cpu_addr, bo->host_blob->alloc_size);",
         "      r = vdrm_bo_unmap(dev->vdev, bo->host_blob->handle);",
-    )
-    # An imported blob's size comes from its driver: the descriptor standing for it is a channel,
-    # which has no end to seek to.
-    replace_once(
-        vdrm / "vdrm.h",
-        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);",
-        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n"
-        "int64_t vdrm_bo_size(struct vdrm_device *vdev, uint32_t handle);",
     )
     replace_once(
         bo,
@@ -802,6 +814,19 @@ def patch_radeonsi(
         "      drv->vscreen = vl_drm_screen_create(-1, false);\n      break;\n#endif\n"
         "   case VA_DISPLAY_ANDROID:\n      FREE(drv);\n      return VA_STATUS_ERROR_UNIMPLEMENTED;",
     )
+
+
+def patch_image_modifiers(destination: pathlib.Path) -> None:
+    """The Vulkan runtime keeps an image's DRM format modifier on Linux and the BSDs alone, and ANV and
+    Honeykrisp read it everywhere."""
+    runtime = destination / "src/vulkan/runtime"
+    for path, count in ((runtime / "vk_image.h", 1), (runtime / "vk_image.c", 3)):
+        text = path.read_text()
+        guard = "#if DETECT_OS_LINUX || DETECT_OS_BSD\n"
+        if text.count(guard) != count:
+            raise SystemExit(f"{path}: expected {count} of {guard!r}")
+        path.unlink()
+        path.write_text(text.replace(guard, "#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_MANAGARM\n"))
 
 
 def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
@@ -1028,17 +1053,6 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
         "                                               !device->info.is_virtio,",
     )
 
-    # The Vulkan runtime keeps an image's DRM format modifier on Linux and the BSDs alone, and ANV
-    # reads it everywhere.
-    runtime = destination / "src/vulkan/runtime"
-    for path, count in ((runtime / "vk_image.h", 1), (runtime / "vk_image.c", 3)):
-        text = path.read_text()
-        guard = "#if DETECT_OS_LINUX || DETECT_OS_BSD\n"
-        if text.count(guard) != count:
-            raise SystemExit(f"{path}: expected {count} of {guard!r}")
-        path.unlink()
-        path.write_text(text.replace(guard, "#if DETECT_OS_LINUX || DETECT_OS_BSD || DETECT_OS_MANAGARM\n"))
-
     # ANV finds its device through libgpu rather than DRM nodes; see anv_desktop.c.
     shutil.copyfile(ports / "anv_desktop.c", vulkan / "anv_desktop.c")
     replace_once(
@@ -1150,6 +1164,289 @@ def patch_anv(destination: pathlib.Path, ports: pathlib.Path) -> None:
     )
 
 
+def patch_honeykrisp(destination: pathlib.Path, ports: pathlib.Path) -> None:
+    """Honeykrisp over the Apple GPU driver's native context, through Mesa's Asahi virtio layer and vdrm.
+    See ports/mesa/README.md#honeykrisp."""
+    library = destination / "src/asahi/lib"
+    device = library / "agx_device.c"
+    # The GPU is always the service's: there is no node to ask for a driver's name.
+    replace_once(
+        device,
+        "      drmVersionPtr version = drmGetVersion(dev->fd);\n"
+        "      if (!version) {\n"
+        '         fprintf(stderr, "cannot get version: %s", strerror(errno));\n'
+        "         return NULL;\n"
+        "      }\n\n"
+        '      if (!strcmp(version->name, "asahi")) {\n'
+        "         dev->is_virtio = false;\n"
+        "         dev->ops = agx_device_drm_ops;\n"
+        '      } else if (!strcmp(version->name, "virtio_gpu")) {\n'
+        "         dev->is_virtio = true;\n"
+        "         if (!agx_virtio_open_device(dev)) {\n"
+        "            fprintf(\n"
+        "               stderr,\n"
+        '               "Error opening virtio-gpu device for Asahi native context\\n");\n'
+        "            return false;\n"
+        "         }\n"
+        "      } else {\n"
+        "         return false;\n"
+        "      }\n\n"
+        "      drmFreeVersion(version);\n",
+        "      dev->is_virtio = true;\n      if (!agx_virtio_open_device(dev))\n         return false;\n",
+    )
+    # A machine without this GPU is not an error.
+    replace_once(
+        library / "agx_device_virtio.c",
+        '   if (!vdrm) {\n      fprintf(stderr, "could not connect vdrm\\n");\n      return false;\n   }',
+        "   if (!vdrm)\n      return false;",
+    )
+    # The dump of a command stream, which is for debugging, takes __u64 for Linux's unsigned long long.
+    replace_once(
+        library / "meson.build",
+        "libasahi_decode = static_library(\n"
+        "  'asahi_decode',\n"
+        "  [libasahi_decode_files, agx_pack],\n"
+        "  dependencies : [dep_valgrind, idep_mesautil],\n"
+        "  c_args : [no_override_init_args, '-Wno-c2x-extensions'],",
+        "libasahi_decode = static_library(\n"
+        "  'asahi_decode',\n"
+        "  [libasahi_decode_files, agx_pack],\n"
+        "  dependencies : [dep_valgrind, idep_mesautil],\n"
+        "  c_args : [no_override_init_args, '-Wno-c2x-extensions', '-Wno-format'],",
+    )
+    # Buffers, their mappings and the descriptors standing for them are libgpu's, reached through vdrm.
+    replace_once(
+        device,
+        "   if (bo->_map)\n      munmap(bo->_map, bo->size);",
+        "   if (bo->_map)\n      vdrm_bo_unmap(dev->vdrm, handle);",
+    )
+    replace_once(
+        device,
+        "   struct drm_gem_close args = {.handle = handle};\n   drmIoctl(dev->fd, DRM_IOCTL_GEM_CLOSE, &args);",
+        "   vdrm_bo_close(dev->vdrm, handle);",
+    )
+    replace_once(
+        device,
+        "   ret = drmPrimeFDToHandle(dev->fd, fd, &gem_handle);\n   if (ret) {",
+        "   gem_handle = vdrm_dmabuf_to_handle(dev->vdrm, fd);\n   if (!gem_handle) {",
+    )
+    replace_once(
+        device,
+        "      bo->size = lseek(fd, 0, SEEK_END);",
+        "      bo->size = vdrm_bo_size(dev->vdrm, gem_handle);",
+    )
+    replace_once(
+        device,
+        "   int ret = drmPrimeHandleToFD(dev->fd, bo->handle, DRM_CLOEXEC | DRM_RDWR,\n"
+        "                                &bo->prime_fd);\n"
+        "   assert(ret == 0);",
+        "   bo->prime_fd = vdrm_bo_export_dmabuf(dev->vdrm, bo->handle);",
+    )
+    # Upstream leaves the connection open.
+    replace_once(
+        device,
+        "   glsl_type_singleton_decref();\n\n   close(dev->fd);",
+        "   glsl_type_singleton_decref();\n\n   vdrm_device_close(dev->vdrm);\n   close(dev->fd);",
+    )
+
+    # Honeykrisp finds its device through libgpu rather than DRM nodes; see hk_desktop.c.
+    vulkan = destination / "src/asahi/vulkan"
+    shutil.copyfile(ports / "hk_desktop.c", vulkan / "hk_desktop.c")
+    replace_once(vulkan / "meson.build", "  'hk_descriptor_set.h',", "  'hk_desktop.c',\n  'hk_descriptor_set.h',")
+    instance = vulkan / "hk_instance.c"
+    replace_once(
+        instance,
+        "   instance->vk.physical_devices.try_create_for_drm =\n      hk_create_drm_physical_device;",
+        "   instance->vk.physical_devices.enumerate = hk_desktop_enumerate;",
+    )
+    replace_once(
+        instance,
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface = true,\n#endif\n",
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface = true,\n#endif\n"
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   .DESKTOP_window_surface = true,\n#endif\n",
+    )
+    replace_once(
+        vulkan / "hk_physical_device.h",
+        "VkResult hk_create_drm_physical_device(struct vk_instance *vk_instance,",
+        "VkResult hk_desktop_enumerate(struct vk_instance *vk_instance);\n"
+        "int hk_desktop_open_node(void);\n\n"
+        "VkResult hk_create_drm_physical_device(struct vk_instance *vk_instance,",
+    )
+    physical = vulkan / "hk_physical_device.c"
+    replace_once(
+        physical,
+        "   int fd = open(path, O_RDWR | O_CLOEXEC);",
+        "   int fd = hk_desktop_open_node();",
+    )
+    replace_once(
+        physical,
+        "   drmVersionPtr version = drmGetVersion(fd);\n"
+        "   if (!version) {\n"
+        "      result =\n"
+        "         vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER,\n"
+        '                   "failed to query kernel driver version for device %s", path);\n'
+        "      goto fail_fd;\n"
+        "   }\n\n"
+        '   bool is_asahi = (strcmp(version->name, "asahi") == 0);\n'
+        '   is_asahi |= strcmp(version->name, "virtio_gpu") == 0;\n'
+        "   drmFreeVersion(version);\n\n"
+        "   if (!is_asahi) {\n"
+        "      /* Fail silently */\n"
+        "      result = VK_ERROR_INCOMPATIBLE_DRIVER;\n"
+        "      goto fail_fd;\n"
+        "   }\n\n"
+        "   struct stat st;\n"
+        "   if (stat(drm_device->nodes[DRM_NODE_RENDER], &st)) {\n"
+        "      result = vk_errorf(instance, VK_ERROR_INITIALIZATION_FAILED,\n"
+        '                         "fstat() failed on %s: %m",\n'
+        "                         drm_device->nodes[DRM_NODE_RENDER]);\n"
+        "      goto fail_fd;\n"
+        "   }\n"
+        "   const dev_t render_dev = st.st_rdev;\n",
+        "   const dev_t render_dev = 0;\n",
+    )
+    # There is no node to name, and a mapping cannot be placed where the application asks.
+    replace_once(physical, "      .EXT_physical_device_drm = true,\n", "")
+    replace_once(physical, "      .EXT_map_memory_placed = true,\n", "")
+    replace_once(
+        physical,
+        "      .memoryMapPlaced = true,\n      .memoryMapRangePlaced = false,\n      .memoryUnmapReserve = true,",
+        "      .memoryMapPlaced = false,\n      .memoryMapRangePlaced = false,\n      .memoryUnmapReserve = false,",
+    )
+    replace_once(
+        vulkan / "hk_device_memory.c",
+        "         munmap(mem->bo->_map, mem->bo->size);",
+        "         vdrm_bo_unmap(hk_device_from_handle(device)->dev.vdrm, mem->bo->handle);",
+    )
+    replace_once(
+        vulkan / "hk_device_memory.c",
+        '#include "hk_device_memory.h"\n',
+        '#include "hk_device_memory.h"\n\n#include "vdrm.h"\n',
+    )
+
+    # A build with assertions disassembles every shader into /dev/null, which a program whose file view
+    # holds no /dev, as Chromium's GPU process, cannot open.
+    replace_once(
+        destination / "src/asahi/compiler/agx_compile.c",
+        "   bool selftest = !dump_shaders;",
+        "   bool selftest = false;",
+    )
+
+    # An image's memory is mapped for copies the processor makes. Imported memory cannot be.
+    replace_once(
+        vulkan / "hk_image.c",
+        "      plane->map = agx_bo_map(mem->bo) + *offset_B;",
+        "      plane->map = mem->vk.import_handle_type ? NULL : agx_bo_map(mem->bo) + *offset_B;",
+    )
+
+    # Syncobjs are vdrm_desktop.c's, kept in the process, so what Honeykrisp asks DRM of them goes to
+    # its provider.
+    replace_once(
+        physical,
+        "   pdev->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
+        "   struct util_sync_provider *sync = vdrm_desktop_get_sync(pdev->dev.vdrm);\n"
+        "   pdev->syncobj_sync_type = vk_drm_syncobj_get_type_from_provider(sync);\n"
+        "   sync->finalize(sync);",
+    )
+    replace_once(
+        physical,
+        '#include "vk_drm_syncobj.h"\n',
+        '#include "vdrm.h"\n#include "vk_drm_syncobj.h"\n',
+    )
+    logical = vulkan / "hk_device.c"
+    replace_once(
+        logical,
+        "   drmDevicePtr drm_device = NULL;\n"
+        "   int ret = drmGetDeviceFromDevId(pdev->render_dev, 0, &drm_device);\n"
+        "   if (ret != 0) {\n"
+        "      result = vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,\n"
+        '                         "Failed to get DRM device: %m");\n'
+        "      goto fail_init;\n"
+        "   }\n\n"
+        "   const char *path = drm_device->nodes[DRM_NODE_RENDER];\n"
+        "   dev->dev.fd = open(path, O_RDWR | O_CLOEXEC);\n"
+        "   if (dev->dev.fd < 0) {\n"
+        "      drmFreeDevice(&drm_device);\n"
+        "      result = vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,\n"
+        '                         "failed to open device %s", path);\n'
+        "      goto fail_init;\n"
+        "   }",
+        "   dev->dev.fd = hk_desktop_open_node();\n"
+        "   if (dev->dev.fd < 0) {\n"
+        "      result = vk_errorf(dev, VK_ERROR_INITIALIZATION_FAILED,\n"
+        '                         "Failed to make a descriptor: %m");\n'
+        "      goto fail_init;\n"
+        "   }",
+    )
+    replace_once(
+        logical,
+        "   bool succ = agx_open_device(NULL, &dev->dev);\n   drmFreeDevice(&drm_device);\n",
+        "   bool succ = agx_open_device(NULL, &dev->dev);\n",
+    )
+    replace_once(
+        logical,
+        "   vk_device_set_drm_fd(&dev->vk, dev->dev.fd);",
+        "   dev->vk.sync = vdrm_desktop_get_sync(dev->dev.vdrm);",
+    )
+    # What the driver could not do that had no answer, and work it could not finish, count in the memory
+    # the two share, which upstream does not read.
+    replace_once(
+        logical,
+        "   return vk_check_printf_status(&dev->vk, &dev->dev.printf);",
+        "   const struct asahi_shmem *shared = (const struct asahi_shmem *)dev->dev.vdrm->shmem;\n"
+        "   if (p_atomic_read(&shared->async_error))\n"
+        '      return vk_device_set_lost(&dev->vk, "The GPU could not finish its work");\n'
+        "   return vk_check_printf_status(&dev->vk, &dev->dev.printf);",
+    )
+    replace_once(
+        logical,
+        '#include "hk_device.h"\n',
+        '#include "hk_device.h"\n\n#include "asahi_proto.h"\n#include "vdrm.h"\n',
+    )
+    queue = vulkan / "hk_queue.c"
+    replace_once(
+        queue,
+        "   int fd = dev->dev.fd;\n",
+        "   struct util_sync_provider *sync = dev->vk.sync;\n",
+    )
+    replace_once(
+        queue,
+        "      drmSyncobjTransfer(fd, queue->drm.syncobj, ++queue->drm.timeline_value,\n"
+        "                         syncobj->syncobj, wait->wait_value, 0);",
+        "      sync->transfer(sync, queue->drm.syncobj, ++queue->drm.timeline_value,\n"
+        "                     syncobj->syncobj, wait->wait_value, 0);",
+    )
+    replace_once(
+        queue,
+        "      drmSyncobjTransfer(fd, syncobj->syncobj, signal->signal_value,\n"
+        "                         queue->drm.syncobj, queue->drm.timeline_value, 0);",
+        "      sync->transfer(sync, syncobj->syncobj, signal->signal_value,\n"
+        "                     queue->drm.syncobj, queue->drm.timeline_value, 0);",
+    )
+    replace_once(
+        queue,
+        "      int err = drmSyncobjTimelineWait(\n         dev->dev.fd, &queue->drm.syncobj,",
+        "      int err = dev->vk.sync->timeline_wait(\n         dev->vk.sync, &queue->drm.syncobj,",
+    )
+    replace_once(
+        queue,
+        "   if (drmSyncobjCreate(dev->dev.fd, 0, &queue->drm.syncobj)) {",
+        "   if (dev->vk.sync->create(dev->vk.sync, 0, &queue->drm.syncobj)) {",
+    )
+    replace_once(
+        queue,
+        "   if (drmSyncobjTimelineSignal(dev->dev.fd, &queue->drm.syncobj,\n"
+        "                                &initial_value, 1)) {",
+        "   if (dev->vk.sync->timeline_signal(dev->vk.sync, &queue->drm.syncobj,\n"
+        "                                     &initial_value, 1)) {",
+    )
+    replace_once(
+        queue,
+        "   drmSyncobjDestroy(dev->dev.fd, queue->drm.syncobj);",
+        "   dev->vk.sync->destroy(dev->vk.sync, queue->drm.syncobj);",
+    )
+
+
 class HostPackages(NamedTuple):
     """Where the build machine's package manager put what Mesa's build runs and what its own tools link, and the
     commands that install the latter."""
@@ -1196,11 +1493,11 @@ def host_packages() -> HostPackages:
 
 
 def build_host_tools(
-    root: pathlib.Path, work: pathlib.Path, environment: dict[str, str], packages: HostPackages
+    root: pathlib.Path, work: pathlib.Path, environment: dict[str, str], packages: HostPackages, asahi: bool
 ) -> pathlib.Path:
-    """Builds mesa_clc and vtn_bindgen2, which compile ANV's internal OpenCL shaders, for the build machine
-    against its LLVM and SPIRV-LLVM-Translator, from the unpatched submodule. Returns a native file naming them for
-    the cross build."""
+    """Builds mesa_clc and vtn_bindgen2, which compile the drivers' internal OpenCL shaders, for the build machine
+    against its LLVM and SPIRV-LLVM-Translator, from the unpatched submodule, and with `asahi` the compiler that
+    makes Honeykrisp's into the GPU's code. Returns a native file naming them for the cross build."""
     llvm_config = packages.llvm_config
     for path, install_command in (
         (llvm_config, packages.install_llvm),
@@ -1236,6 +1533,7 @@ def build_host_tools(
                 "-Dmesa-clc=enabled",
                 # Which is what builds mesa_clc and vtn_bindgen2 without a driver needing them.
                 "-Dinstall-mesa-clc=true",
+                *(["-Dtools=asahi"] if asahi else []),
                 "-Dbuild-tests=false",
                 "-Dzstd=disabled",
                 "-Dexpat=disabled",
@@ -1248,6 +1546,8 @@ def build_host_tools(
             env=host_environment,
         )
     tools = {"mesa_clc": "src/compiler/clc/mesa_clc", "vtn_bindgen2": "src/compiler/spirv/vtn_bindgen2"}
+    if asahi:
+        tools["asahi_clc"] = "src/asahi/clc/asahi_clc"
     subprocess.run(["ninja", "-C", str(build), *tools.values()], check=True, env=host_environment)
     tools_file = work / "host-tools.ini"
     tools_file.write_text("[binaries]\n" + "".join(f"{name} = '{build / path}'\n" for name, path in tools.items()))
@@ -1443,9 +1743,13 @@ def main() -> int:
     parser.add_argument("--anv-manifest", type=pathlib.Path)
     # The Intel virtio layer on its own, for Intel's media driver, built with ANV.
     parser.add_argument("--intel-virtio-output", type=pathlib.Path)
+    # Honeykrisp, built when these are given.
+    parser.add_argument("--honeykrisp-output", type=pathlib.Path)
+    parser.add_argument("--honeykrisp-manifest", type=pathlib.Path)
     args = parser.parse_args()
     radv = args.radv_output is not None
     anv = args.anv_output is not None
+    honeykrisp = args.honeykrisp_output is not None
     if radv and (args.va_output is None or args.libva_version_header is None):
         parser.error("RADV is built with radeonsi's VA driver, which needs --va-output and --libva-version-header")
     if anv and not radv:
@@ -1455,12 +1759,12 @@ def main() -> int:
 
     source = args.work / "source"
     build = args.work / "build"
-    copy_source(args.root, source, args.ports, radv, anv, args.libva_version_header)
+    copy_source(args.root, source, args.ports, radv, anv, honeykrisp, args.libva_version_header)
     cross = args.work / "desktop-cross.ini"
     args.work.mkdir(parents=True, exist_ok=True)
     write_cross_file(cross, args.root, args.root_build, args.work, args.arch)
 
-    drivers = ["virtio"] + (["amd"] if radv else []) + (["intel"] if anv else [])
+    drivers = ["virtio", *(["amd"] if radv else []), *(["intel"] if anv else []), *(["asahi"] if honeykrisp else [])]
     options = [
         # Where the system keeps what the drivers read at run time, such as libdrm's amdgpu.ids
         # (meson.build installs it), rather than the prefix of the Meson that runs the build.
@@ -1508,13 +1812,17 @@ def main() -> int:
     packages = host_packages()
     environment["PATH"] = os.pathsep.join([str(args.root / ".venv/bin"), *packages.programs, "/usr/bin", "/bin"])
     native = []
+    if anv or honeykrisp:
+        # Their internal shaders are OpenCL C, compiled at build time by tools built for this machine.
+        native = ["--native-file", str(build_host_tools(args.root, args.work, environment, packages, honeykrisp))]
+        options.append("-Dmesa-clc=system")
+    if honeykrisp:
+        options.append("-Dprecomp-compiler=system")
+        targets.append("src/asahi/vulkan/libvulkan_asahi.so")
     if anv:
-        # ANV's internal shaders are OpenCL C, compiled at build time by tools built for this machine.
         # Ray tracing and the compiler for Gfx8 and older are left out.
-        native = ["--native-file", str(build_host_tools(args.root, args.work, environment, packages))]
         options += [
             "-Dintel-virtio-experimental=true",
-            "-Dmesa-clc=system",
             "-Dintel-rt=disabled",
             "-Dintel-elk=false",
         ]
@@ -1550,6 +1858,9 @@ def main() -> int:
         install(build / "src/intel/vulkan/libvulkan_intel.so", args.anv_output, args.objcopy)
         write_manifest(args.anv_manifest, "libvulkan_intel.so", api_version)
         install(build / "src/intel/dev/libintel_virtio.so", args.intel_virtio_output, args.objcopy)
+    if honeykrisp:
+        install(build / "src/asahi/vulkan/libvulkan_asahi.so", args.honeykrisp_output, args.objcopy)
+        write_manifest(args.honeykrisp_manifest, "libvulkan_asahi.so", api_version)
     write_notices(build, source, targets, args.notices, args.libdrm_notices)
     return 0
 

@@ -2334,6 +2334,12 @@ test_system_libraries = {
   'libbundlefixture.so': sdk_fixtures[1],
 }
 
+if arch == 'aarch64'
+  system_libraries += {
+    'libvulkan_asahi.so': mesa_icds[3],
+    'vulkan/icd.d/asahi_icd.json': mesa_icds[4],
+  }
+endif
 if mesa_radv
   system_libraries += {
     'libvulkan_radeon.so': mesa_icds[3],

@@ -5,6 +5,7 @@ mesa_ports = files(
   '../../ports/mesa/radv_desktop.c',
   '../../ports/mesa/xe_virtio_desktop.c',
   '../../ports/mesa/anv_desktop.c',
+  '../../ports/mesa/hk_desktop.c',
   '../../ports/mesa/futex_desktop.cpp',
   '../../ports/mesa/wsi_display_desktop.c',
   '../../ports/mesa/wsi_window_desktop.c',
@@ -32,7 +33,7 @@ mesa_port_depends = files(
 # system's libva, whose version header ports/libva generates.
 mesa_radv = arch == 'x86_64'
 mesa_outputs = ['libvulkan_virtio.so', 'virtio_icd.json', 'libvulkan_virtio.so.dbg']
-mesa_radv_arguments = []
+mesa_driver_arguments = []
 if mesa_radv
   if not find_program('glslangValidator', dirs: extra_bin_dirs, required: false).found()
     error(
@@ -45,7 +46,7 @@ if mesa_radv
   mesa_outputs += ['radeonsi_drv_video.so', 'radeonsi_drv_video.so.dbg']
   mesa_outputs += ['libvulkan_intel.so', 'intel_icd.json', 'libvulkan_intel.so.dbg']
   mesa_outputs += ['libintel_virtio.so', 'libintel_virtio.so.dbg']
-  mesa_radv_arguments = [
+  mesa_driver_arguments = [
     '--radv-output',
     '@OUTPUT3@',
     '--radv-manifest',
@@ -61,6 +62,13 @@ if mesa_radv
     '--intel-virtio-output',
     '@OUTPUT11@',
   ]
+endif
+
+# Honeykrisp is built for the Mac's architecture, whose GPU the applegpu driver serves. Its internal
+# shaders are OpenCL C too.
+if arch == 'aarch64'
+  mesa_outputs += ['libvulkan_asahi.so', 'asahi_icd.json', 'libvulkan_asahi.so.dbg']
+  mesa_driver_arguments += ['--honeykrisp-output', '@OUTPUT3@', '--honeykrisp-manifest', '@OUTPUT4@']
 endif
 
 # The license notices of the sources the ICDs are linked from, which the system volume carries
@@ -106,5 +114,5 @@ mesa_icds = custom_target(
     '@OUTPUT0@',
     '--manifest',
     '@OUTPUT1@',
-  ] + mesa_radv_arguments + mesa_notices_arguments,
+  ] + mesa_driver_arguments + mesa_notices_arguments,
 )

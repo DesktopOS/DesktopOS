@@ -57,8 +57,9 @@ struct wsi_window {
   struct wsi_interface base;
 
   /* The protocol the driver's GPU speaks, which shares memory with the compositor as a window's
-   * buffers need: amdgpu's native protocol for RADV and the xe native context for ANV. Zero for
-   * Venus, whose memory the compositor cannot sample, so it has no window surfaces. */
+   * buffers need: amdgpu's native protocol for RADV, the xe native context for ANV and Asahi's
+   * for Honeykrisp. Zero for Venus, whose memory the compositor cannot sample, so it has no window
+   * surfaces. */
   uint32_t protocol;
 
   /* The GPU, opened on first use to learn the layouts it can scan out. Guarded by lock. */
@@ -894,6 +895,8 @@ VkResult wsi_window_init_wsi(struct wsi_device *wsi_device, const VkAllocationCa
     wsi->protocol = DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE;
   else if (properties.vendorID == 0x8086)
     wsi->protocol = DESKTOP_GPU_PROTOCOL_XE_NATIVE;
+  else if (properties.vendorID == VK_VENDOR_ID_MESA)
+    wsi->protocol = DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE;
 
   simple_mtx_init(&wsi->lock, mtx_plain);
   wsi->base.get_support = wsi_window_surface_get_support;

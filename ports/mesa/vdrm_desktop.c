@@ -30,6 +30,9 @@
 /* The response memory, blob ID 0, as vdrm's virtgpu backend sizes it. */
 #define DESKTOP_SHMEM_SIZE 0x4000
 
+/* The context type Mesa's Asahi virtio layer connects with, which no header of Mesa's names. */
+#define DESKTOP_ASAHI_CONTEXT_TYPE 4
+
 /* The longest a wait blocks on GPU progress before rechecking. A syncobj can also be signaled by
  * the CPU, which changes nothing the driver's progress page reports, so a wait for such a value
  * finds it at the next recheck. */
@@ -959,6 +962,10 @@ static bool desktop_protocol(uint32_t context_type, uint32_t *protocol, const ch
   case VIRTGPU_DRM_CONTEXT_AMDGPU:
     *protocol = DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE;
     *name = "mesa-amdgpu";
+    return true;
+  case DESKTOP_ASAHI_CONTEXT_TYPE:
+    *protocol = DESKTOP_GPU_PROTOCOL_ASAHI_NATIVE;
+    *name = "mesa-asahi";
     return true;
   case DESKTOP_XE_CONTEXT_TYPE:
     *protocol = DESKTOP_GPU_PROTOCOL_XE_NATIVE;

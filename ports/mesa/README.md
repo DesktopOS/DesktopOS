@@ -6,7 +6,7 @@ headers are generated from, to `v1.1.3`, the release Mesa's wrap names. Their li
 [external/mesa/docs/license.rst](../../external/mesa/docs/license.rst) and at the top of
 each libdrm and Venus protocol source file.
 
-The port builds four drivers against the DesktopOS C runtime, all over the
+The port builds these drivers against the DesktopOS C runtime, all over the
 [native GPU service](../../drivers/gpu.md) through `libgpu.so`:
 
 - **Venus** (`libvulkan_virtio.so`), on both architectures, for the virtio-gpu device
@@ -18,6 +18,8 @@ The port builds four drivers against the DesktopOS C runtime, all over the
 - **ANV** (`libvulkan_intel.so`), on x86-64 only, for the Xe3 GPU the
   [Intel GPU driver](../../drivers/intelgpu/README.md) serves, with the Intel virtio layer it
   reaches the GPU through also built on its own (`libintel_virtio.so`) for Intel's media driver.
+- **Honeykrisp** (`libvulkan_asahi.so`), on aarch64 only, for the GPU of an Apple silicon Mac, which
+  the [Apple GPU driver](../../drivers/applegpu/README.md) serves.
 
 [mesa-port.py](../../tools/mesa-port.py) makes a build-local hard-linked source tree,
 replaces the transport backends and patches the few places the C library differs, then
@@ -41,7 +43,8 @@ Meson says so if it is missing. Building ANV needs a SPIRV-LLVM-Translator, the 
 against with that LLVM's libclc, and SPIRV-Tools, from Homebrew or Ubuntu's packages
 ([README.md](../../README.md#build-it)): the script builds Mesa's `mesa_clc` and `vtn_bindgen2` with
 them for the build machine, from the unpatched submodule, to compile ANV's internal OpenCL shaders,
-and says so if any is missing.
+and says so if any is missing. Building Honeykrisp needs the same, for its own such shaders, which
+Mesa's `asahi_clc`, built with the other two, turns into the GPU's code.
 
 ## Venus
 
@@ -211,6 +214,34 @@ offers compression ([Presenting from the
 GPU](../../drivers/intelgpu/README.md#presenting-from-the-gpu)). Presenting works on the XPS 13
 with compression offered (2026-12-02).
 
+## Honeykrisp
+
+Honeykrisp runs above Mesa's Asahi virtio layer (`src/asahi/lib/agx_device_virtio.c`) and the same
+`vdrm` transport as RADV, speaking Mesa's own native context for Apple's GPUs as it is
+([gpu.md](../../drivers/gpu.md#the-apple-native-context)). What the port changes:
+
+- [hk_desktop.c](hk_desktop.c) replaces the DRM enumeration, as RADV's and ANV's do, with one device
+  whose node names no file. What Honeykrisp opens for the node is an eventfd. The layer connects
+  through `libgpu`, and a machine without an Apple GPU reports no device.
+- Buffers, their mappings and the descriptors standing for them go through `vdrm` where upstream asks
+  DRM of a file descriptor. So do syncobjs, which [vdrm_desktop.c](vdrm_desktop.c) keeps in the process.
+- A submission is not waited for on its own timeline. The service runs a timeline's in order, and
+  Honeykrisp has the first command of each wait for everything before it.
+- The driver counts work that could not finish in the memory it shares with the context, which upstream
+  does not read. The port does when Vulkan asks for a device's status, and reports the device lost.
+- An image on imported memory is not mapped, which the GPU's driver refuses, so the copies between it and
+  the processor's memory that Vulkan offers are not for it.
+- A build with assertions does not disassemble each shader into `/dev/null` to test the disassembler,
+  since a sandboxed program has no such file.
+- There is no `VK_EXT_physical_device_drm` and no `VK_EXT_map_memory_placed`.
+
+It presents as RADV does, through [the display backend](#presenting) and into [windows](#windows), in
+linear images alone, the only layout the Mac's display takes.
+
+On a 16-inch MacBook Pro with an M1 Pro, on 2027-01-01, a production build ran `vkspeed 500` on "Apple M1
+Pro (G13S C0)", Vulkan 1.4.363: 5425 of its light frames and 173 of its heavy ones a second. The processor
+read and wrote the GPU's memory at 5 to 6 GB/s, as it copies any memory there that its caches do not hold.
+
 ## radeonsi
 
 radeonsi is built in the same configuration as RADV, for its Gallium VA frontend alone: no
@@ -303,9 +334,9 @@ surface. The extension is declared in [vulkan_desktop.h](../../user-include/vulk
 rather than the Khronos registry, with private numbers: [mesa-port.py](../../tools/mesa-port.py)
 adds it to the registry Mesa generates its entry points and extension tables from, defines
 `VK_USE_PLATFORM_DESKTOP` with the header forced into everything built with it, gives the WSI
-an interface for the platform, and has RADV and ANV advertise it. A surface opens the GPU over the
-protocol its driver speaks, the amdgpu native protocol for RADV and the xe native context for ANV,
-to learn the layouts it can scan out. Venus does not advertise it, since VirtioGpu does not attach
+an interface for the platform, and has RADV, ANV and Honeykrisp advertise it. A surface opens the GPU
+over the protocol its driver speaks, the amdgpu native protocol for RADV, the xe native context for ANV
+and Asahi's for Honeykrisp, to learn the layouts it can scan out. Venus does not advertise it, since VirtioGpu does not attach
 memory to the compositor's context. The loader needs it too; see
 [the loader port](../vulkan-loader/README.md).
 
@@ -379,7 +410,7 @@ library supplies beside mlibc's headers.
 The test suite loads the library each driver manifest names, on every boot, so a driver
 that cannot be loaded fails even where there is no device for it. [vkinfo](../../apps/vulkan/vkinfo.cpp)
 then creates an instance and a device and waits for one fenced empty submission. With
-`graphics=vulkan`, or where the amdgpu or Intel GPU driver serves a GPU, it must complete, and
+`graphics=vulkan`, or where the amdgpu, Intel or Apple GPU driver serves a GPU, it must complete, and
 otherwise it must report no device.
 
 `useVaapi` loads the VA drivers on x86-64 for the same reason, then runs
