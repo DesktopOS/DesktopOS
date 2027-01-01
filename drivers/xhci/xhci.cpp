@@ -70,8 +70,6 @@ void relax() {
 #endif
 }
 
-uint8_t read8(const volatile uint8_t *base, size_t offset) { return base[offset]; }
-
 uint32_t read32(const volatile uint8_t *base, size_t offset) {
   return *reinterpret_cast<const volatile uint32_t *>(base + offset);
 }
@@ -427,11 +425,14 @@ public:
 
   base::rpc::Handled detach(DetachContext context) override {
     held_.clear();
+    co_await letGo();
     context.reply();
     co_return;
   }
 
 private:
+  base::Async<bool> letGo();
+
   Controller &controller_;
   std::vector<base::Channel> held_;
 };
@@ -452,6 +453,13 @@ public:
   // The class drivers were suspended first. True if a device was armed to wake the machine.
   base::Async<bool> suspend(const std::vector<uint64_t> &wakers, const std::vector<uint64_t> &quiet,
                             bool idle) {
+    machineSuspended_ = true;
+    while (switching_) {
+      co_await settled_;
+    }
+    if (off_) {
+      co_return false;
+    }
     suspended_ = true;
     while (inFlight_) {
       co_await settled_;
@@ -724,6 +732,11 @@ public:
   // state. A device that is gone, or not the one that was there, is removed, as on unplugging,
   // with whatever was behind it.
   base::Async<bool> resume() {
+    machineSuspended_ = false;
+    if (off_) {
+      resumed_.notify();
+      co_return true;
+    }
     const char *reason = nullptr;
     auto restarted = restart(reason);
     if (!restarted) {
@@ -775,10 +788,7 @@ public:
     // that failed before is tried once more, the controller and it having been reset since.
     std::fill(failedRootPorts_.begin(), failedRootPorts_.end(), false);
     portChangePending_ = true;
-    if (initialScanComplete_ && !rootChangeRunning_) {
-      rootChangeRunning_ = true;
-      executor_.spawn(serviceRootChanges());
-    }
+    lookAtRootPorts();
     co_return restarted;
   }
 
@@ -804,11 +814,10 @@ public:
     managerTransport_->start();
 
     auto onPci = false;
+    auto switched = false;
     for (auto identifier : description.getIdentifiers()) {
-      if (std::string_view(identifier.cStr()).starts_with("pci:")) {
-        onPci = true;
-        break;
-      }
+      onPci = onPci || std::string_view(identifier.cStr()).starts_with("pci:");
+      switched = switched || (std::string_view(identifier.cStr()) == "xhci:switched");
     }
 
     const char *reason = nullptr;
@@ -835,7 +844,13 @@ public:
       }
 
       mapDma(description);
-      if (!start(reason)) {
+      if (switched) {
+        switchTransport_ = std::make_unique<base::rpc::Client>(
+            executor_, context.paramHandles.transport.take(), rpc::UsbHostSwitch::kInterfaceId);
+        switch_ = std::make_unique<rpc::UsbHostSwitch::Client>(*switchTransport_);
+        switchTransport_->start();
+        off_ = true;
+      } else if (!start(reason)) {
         base::logError("Could not start %s: %s.", name_.c_str(), reason);
         context.fail(SystemCallError::kNotFound);
         co_return;
@@ -851,18 +866,155 @@ public:
         executor_, std::move(pair.first), busCallers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
-    // start() reset the controller before giving it anything.
-    context.results().setReset(true);
-
-    base::logInfo("Took %s: xHCI %x, %u ports (%s), %u slots, %s addressing%s.", name_.c_str(),
-                  version_, ports_, portProtocols().c_str(), slots_, wide_ ? "64-bit" : "32-bit",
-                  contextSize_ == 64 ? ", 64-byte contexts" : "");
+    // start() reset the controller before giving it anything. One that is off may be what an ended
+    // driver left running.
+    context.results().setReset(!off_);
+    if (!off_) {
+      reportStarted();
+    }
     context.reply();
     executor_.spawn(pump());
     executor_.spawn(watchDeadlines());
     executor_.spawn(watchIdle());
-    executor_.spawn(initialScan());
+    if (switch_) {
+      executor_.spawn(followSwitch());
+    } else {
+      executor_.spawn(initialScan());
+    }
     co_return;
+  }
+
+  void reportStarted() const {
+    base::logInfo("Took %s: xHCI %x, %u ports (%s), %u slots, %s addressing%s.", name_.c_str(),
+                  version_, ports_, portProtocols().c_str(), slots_, wide_ ? "64-bit" : "32-bit",
+                  contextSize_ == 64 ? ", 64-byte contexts" : "");
+  }
+
+  // Runs a controller that is there only while something is plugged in, as its switch says
+  // (usb.capnp's UsbHostSwitch), until it is taken away. Nothing touches the registers of one that
+  // is off, which may have no power. The system does not wait for what is plugged into it.
+  base::Task followSwitch() {
+    if (!(co_await manager_->enumeratedRequest().send()).ok()) {
+      base::logError("%s could not say that it was enumerated.", name_.c_str());
+    }
+    initialScanComplete_ = true;
+
+    auto running = false;
+    while (!gone_) {
+      auto request = switch_->nextRequest();
+      request.setRunning(running);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        if (!gone_) {
+          base::logWarning("%s is turned on and off no longer: %ld.", name_.c_str(),
+                           static_cast<long>(answer.status()));
+        }
+        co_return;
+      }
+      running = answer.results().getRun();
+      if (running) {
+        (void)co_await turnOn();
+      } else {
+        (void)co_await turnOff();
+      }
+    }
+  }
+
+  // Starts a switched controller, over the same memory each time, and looks for what is on it.
+  // False if it did not start, which leaves it off until it is turned on again.
+  base::Async<bool> turnOn() {
+    while (machineSuspended_) {
+      co_await resumed_;
+    }
+    if (!off_ || gone_) {
+      co_return false;
+    }
+    off_ = false;
+    for (auto &row : activeTransfers_) {
+      std::fill(std::begin(row), std::end(row), nullptr);
+    }
+    const char *reason = nullptr;
+    if (!(started_ ? restart(reason) : start(reason))) {
+      off_ = true;
+      base::logError("Could not start %s: %s.", name_.c_str(), reason);
+      co_return false;
+    }
+    if (!started_) {
+      started_ = true;
+      reportStarted();
+    }
+    std::fill(failedRootPorts_.begin(), failedRootPorts_.end(), false);
+    resumed_.notify();
+    portChangePending_ = true;
+    lookAtRootPorts();
+    co_return true;
+  }
+
+  // Removes every device on a switched controller, as if each was unplugged, and halts it.
+  base::Async<bool> turnOff() {
+    while (machineSuspended_ && !gone_) {
+      co_await resumed_;
+    }
+    if (off_ || switching_) {
+      co_return false;
+    }
+    switching_ = true;
+
+    // Every port is empty from here, which also ends whatever is being enumerated.
+    unplugged_ = true;
+    portChangePending_ = true;
+    lookAtRootPorts();
+    while (rootChangeRunning_) {
+      co_await settled_;
+    }
+
+    // What is still under way finishes or fails, and a selective suspend or resume with it.
+    suspended_ = true;
+    while (inFlight_) {
+      co_await settled_;
+    }
+    {
+      auto held = co_await powerLock_.lock();
+      write32(operational_, kOperationalCommand,
+              read32(operational_, kOperationalCommand) & ~(kCommandRun | kCommandInterruptEnable));
+      if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
+        base::logWarning("%s did not halt to be turned off.", name_.c_str());
+      }
+      off_ = true;
+    }
+    suspended_ = false;
+    unplugged_ = false;
+    switching_ = false;
+    resumed_.notify();
+    settled_.notify();
+    co_return true;
+  }
+
+  // Lets go of a switched controller that is being taken away, so that its interrupt line can be
+  // another driver's. Any other kind stays as it is.
+  base::Async<bool> letGo() {
+    if (!switch_) {
+      co_return false;
+    }
+    gone_ = true;
+    resumed_.notify();
+    while (switching_) {
+      co_await settled_;
+    }
+    (void)co_await turnOff();
+    switchTransport_->stop();
+    interrupt_.reset();
+    access_.reset();
+    dma_.reset();
+    co_return true;
+  }
+
+  // Has serviceRootChanges run if a root port may have changed and it is not running already.
+  void lookAtRootPorts() {
+    if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {
+      rootChangeRunning_ = true;
+      executor_.spawn(serviceRootChanges());
+    }
   }
 
   // `restoring` is a transfer power management makes itself, for resume or a selective suspend:
@@ -1618,7 +1770,7 @@ private:
       return false;
     }
 
-    operational_ = controller_ + read8(controller_, 0);
+    operational_ = controller_ + (read32(controller_, 0) & 0xff);
     auto parameters1 = read32(controller_, 4);
     auto parameters2 = read32(controller_, 8);
     ports_ = parameters1 >> 24;
@@ -1743,6 +1895,9 @@ private:
   }
 
   void ringDoorbell(unsigned slot, unsigned target) {
+    if (off_) {
+      return;
+    }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     write32(doorbells_, slot * 4, target);
   }
@@ -1793,6 +1948,9 @@ private:
     Settling settling(*this);
 
     auto held = co_await commandLock_.lock();
+    if (off_) {
+      co_return CommandResult{};
+    }
     commandCompletion_ = {};
     commandCompletion_.active = true;
     commandCompletion_.expected = commandRing_.enqueue(trb);
@@ -2080,6 +2238,14 @@ private:
   base::Task pump() {
     for (;;) {
       auto status = co_await base::Awaitable(executor_, interrupt_);
+
+      // One from a controller that is off waits, its line masked, for it to be on.
+      while (off_ && !gone_) {
+        co_await resumed_;
+      }
+      if (off_) {
+        co_return;
+      }
       if (status != SystemCallError::kSuccess) {
         base::logError("%s interrupt wait failed: %u.", name_.c_str(),
                        static_cast<unsigned>(status));
@@ -2130,10 +2296,7 @@ private:
         }
       }
 
-      if (initialScanComplete_ && portChangePending_ && !rootChangeRunning_) {
-        rootChangeRunning_ = true;
-        executor_.spawn(serviceRootChanges());
-      }
+      lookAtRootPorts();
     }
   }
 
@@ -2240,10 +2403,16 @@ private:
   }
 
   uint32_t port(unsigned number) const {
+    if (off_ || unplugged_) {
+      return 0;
+    }
     return read32(operational_, kOperationalPortBase + (number - 1) * kPortStride);
   }
 
   void writePort(unsigned number, uint32_t value) {
+    if (off_ || unplugged_) {
+      return;
+    }
     write32(operational_, kOperationalPortBase + (number - 1) * kPortStride, value);
   }
 
@@ -3076,10 +3245,7 @@ private:
       base::logError("%s could not complete its initial scan.", name_.c_str());
     }
     initialScanComplete_ = true;
-    if (portChangePending_ && !rootChangeRunning_) {
-      rootChangeRunning_ = true;
-      executor_.spawn(serviceRootChanges());
-    }
+    lookAtRootPorts();
     co_return;
   }
 
@@ -3178,10 +3344,8 @@ private:
       }
     }
     rootChangeRunning_ = false;
-    if (portChangePending_) {
-      rootChangeRunning_ = true;
-      executor_.spawn(serviceRootChanges());
-    }
+    lookAtRootPorts();
+    settled_.notify();
   }
 
   // Selective suspend (USB 2.0, 7.1.7.6 and 11.9). A USB 2 device suspends once nothing has moved
@@ -3656,10 +3820,7 @@ private:
       executor_.spawn(rediscoverHubPort(*device.parent, device.parentPort));
     } else {
       portChangePending_ = true;
-      if (initialScanComplete_ && !rootChangeRunning_) {
-        rootChangeRunning_ = true;
-        executor_.spawn(serviceRootChanges());
-      }
+      lookAtRootPorts();
     }
     co_return true;
   }
@@ -3833,6 +3994,20 @@ private:
   base::Waiters settled_;
   unsigned inFlight_ = 0;
 
+  // For a controller that runs only while something is plugged in, its switch (see followSwitch);
+  // whether it has started before, is off, is being turned off, and has every port taken for empty
+  // for that; and whether it was taken away for good.
+  std::unique_ptr<base::rpc::Client> switchTransport_;
+  std::unique_ptr<rpc::UsbHostSwitch::Client> switch_;
+  bool started_ = false;
+  bool off_ = false;
+  bool switching_ = false;
+  bool unplugged_ = false;
+  bool gone_ = false;
+
+  // Set between suspend and resume of the machine, on or off.
+  bool machineSuspended_ = false;
+
   std::string name_;
   uint32_t node_ = 0;
 
@@ -3908,6 +4083,8 @@ base::rpc::Handled BusCallers::suspend(SuspendContext context) {
   context.reply();
   co_return;
 }
+
+base::Async<bool> BusCallers::letGo() { return controller_.letGo(); }
 
 base::rpc::Handled BusCallers::resume(ResumeContext context) {
   if (!co_await controller_.resume()) {

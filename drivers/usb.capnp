@@ -21,6 +21,17 @@ struct UsbEndpoint {
   bytesPerInterval @6 :UInt16;
 }
 
+# What turns a USB host controller on and off: the transport of a controller identified as
+# `xhci:switched`, which is there only while something is plugged in. Its registers are not touched
+# except while it runs.
+interface UsbHostSwitch {
+  # Waits until the controller is to do other than it does, which `running` says: false promises that
+  # nothing touches it any longer, and it may then lose its power and everything in it. Once it is to
+  # run it is started as if for the first time. One call waits at a time, and a newer one ends the
+  # older with kCanceled.
+  next @0 (running :Bool) -> (run :Bool);
+}
+
 # One interface of the configuration Xhci selected, in its current alternate setting. Device-wide
 # identity is repeated because an interface is the unit published to a class driver and may be
 # reached without any sibling interface being bound. Of a device's configurations, Xhci selects the
