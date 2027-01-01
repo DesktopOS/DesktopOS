@@ -3,15 +3,16 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   A Mac's wireless firmware
+ *   An archive of firmware
  *   Desktop Drivers
  **********************************************************/
 #include "archive.h"
 
 #include <algorithm>
-#include <optional>
+#include <array>
+#include <cstddef>
 
-namespace desktop::bwfm {
+namespace desktop::drivers {
 namespace {
 // A tar archive is blocks: a header, then the file's contents, and so on to a block of zeroes.
 constexpr size_t kBlock = 512;
@@ -74,17 +75,20 @@ std::string_view plain(std::string_view name) {
 }
 } // namespace
 
-bool Archive::read(std::span<const uint8_t> bytes) {
+bool Archive::index(uint64_t size, const Reader &read) {
   files_.clear();
-  for (size_t at = 0; at + kBlock <= bytes.size();) {
-    auto header = bytes.subspan(at, kBlock);
+  std::array<uint8_t, kBlock> header;
+  for (uint64_t at = 0; (at < size) && (size - at >= kBlock);) {
+    if (!read(at, header)) {
+      return false;
+    }
     at += kBlock;
     if (std::all_of(header.begin(), header.end(), [](uint8_t byte) { return !byte; })) {
       return true;
     }
 
-    auto size = number(header, kSize);
-    if (!size || (number(header, kChecksum) != checksum(header)) || (*size > bytes.size() - at)) {
+    auto length = number(header, kSize);
+    if (!length || (number(header, kChecksum) != checksum(header)) || (*length > size - at)) {
       return false;
     }
     std::string name(text(header, kName));
@@ -95,7 +99,7 @@ bool Archive::read(std::span<const uint8_t> bytes) {
 
     auto type = static_cast<char>(header[kType]);
     if ((type == kFile) || (type == kOldFile)) {
-      files_[std::string(plain(name))] = bytes.subspan(at, *size);
+      files_[std::string(plain(name))] = {at, *length};
     } else if ((type == kHardLink) || (type == kSymbolicLink)) {
       // A hard link names a file by its path in the archive, and a symbolic one from where it is.
       std::string target(plain(text(header, kLink)));
@@ -106,13 +110,13 @@ bool Archive::read(std::span<const uint8_t> bytes) {
         files_[std::string(plain(name))] = found->second;
       }
     }
-    at += std::min<size_t>((*size + kBlock - 1) / kBlock * kBlock, bytes.size() - at);
+    at += std::min((*length + kBlock - 1) / kBlock * kBlock, size - at);
   }
   return false;
 }
 
-std::span<const uint8_t> Archive::find(std::string_view name) const {
+std::optional<Archive::File> Archive::find(std::string_view name) const {
   auto found = files_.find(name);
-  return (found != files_.end()) ? found->second : std::span<const uint8_t>();
+  return (found != files_.end()) ? std::optional(found->second) : std::nullopt;
 }
-} // namespace desktop::bwfm
+} // namespace desktop::drivers

@@ -3,11 +3,11 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Wireless firmware archive test
+ *   Firmware archive test
  *   Desktop Drivers
  **********************************************************/
 // The archive reader on the build machine: an archive made here as tar makes one and, given the
-// path of a real one, that it has what the driver asks for.
+// path of a real one, that it has the files named after it.
 #include "archive.h"
 
 #include <cstdio>
@@ -45,9 +45,18 @@ void add(std::vector<uint8_t> &archive, const char *name, char type, const std::
   archive.resize((archive.size() + 511) / 512 * 512);
 }
 
-std::string textOf(const desktop::bwfm::Archive &archive, const char *name) {
-  auto found = archive.find(name);
-  return {found.begin(), found.end()};
+desktop::drivers::Archive::Reader reader(std::span<const uint8_t> bytes) {
+  return [bytes](uint64_t offset, std::span<uint8_t> into) {
+    if ((offset > bytes.size()) || (into.size() > bytes.size() - offset)) {
+      return false;
+    }
+    std::memcpy(into.data(), bytes.data() + offset, into.size());
+    return true;
+  };
+}
+
+bool reads(desktop::drivers::Archive &archive, std::span<const uint8_t> bytes) {
+  return archive.index(bytes.size(), reader(bytes));
 }
 } // namespace
 
@@ -62,30 +71,39 @@ int main(int count, char *arguments[]) {
   auto whole = bytes;
   whole.resize(whole.size() + 1024);
 
-  desktop::bwfm::Archive archive;
-  check("an archive", archive.read(whole));
-  check("a file", textOf(archive, "brcm/one.bin") == std::string(700, 'a'));
-  check("a file after one that does not fill its blocks",
-        textOf(archive, "brcm/one.txt") == "text");
-  check("a hard link", textOf(archive, "brcm/two.bin") == std::string(700, 'a'));
-  check("a symbolic link", textOf(archive, "brcm/three.bin") == std::string(700, 'a'));
-  check("a link to nothing", archive.find("brcm/lost.bin").empty());
-  check("a directory", archive.find("brcm/").empty());
-  check("a file that is not there", archive.find("brcm/four.bin").empty());
+  desktop::drivers::Archive archive;
+  check("an archive", reads(archive, whole));
+  auto textOf = [&](const char *name) {
+    auto found = archive.find(name);
+    return found ? std::string(whole.begin() + static_cast<ptrdiff_t>(found->offset),
+                               whole.begin() + static_cast<ptrdiff_t>(found->offset + found->size))
+                 : std::string("none");
+  };
+  check("a file", textOf("brcm/one.bin") == std::string(700, 'a'));
+  check("a file after one that does not fill its blocks", textOf("brcm/one.txt") == "text");
+  check("a hard link", textOf("brcm/two.bin") == std::string(700, 'a'));
+  check("a symbolic link", textOf("brcm/three.bin") == std::string(700, 'a'));
+  check("a link to nothing", !archive.find("brcm/lost.bin"));
+  check("a directory", !archive.find("brcm/"));
+  check("a file that is not there", !archive.find("brcm/four.bin"));
 
-  check("one that does not end", !archive.read(bytes));
-  check("one that ends within a file", !archive.read(std::span(whole).first(1024 + 300)));
+  check("one that does not end", !reads(archive, bytes));
+  check("one that ends within a file", !reads(archive, std::span(whole).first(1024 + 300)));
   auto damaged = whole;
   damaged[512] ^= 1;
-  check("one with a damaged header", !archive.read(damaged));
-  check("none at all", !archive.read({}));
+  check("one with a damaged header", !reads(archive, damaged));
+  check("one that cannot be read", !archive.index(whole.size(), reader({})));
+  check("none at all", !reads(archive, {}));
 
   if (count > 1) {
     std::ifstream file(arguments[1], std::ios::binary);
     std::vector<uint8_t> real((std::istreambuf_iterator<char>(file)), {});
-    check("the real one", archive.read(real));
+    check("the real one", reads(archive, real));
     for (int i = 2; i < count; ++i) {
-      std::printf("%s: %zu bytes\n", arguments[i], archive.find(arguments[i]).size());
+      auto found = archive.find(arguments[i]);
+      check(arguments[i], found.has_value());
+      std::printf("%s: %llu bytes\n", arguments[i],
+                  static_cast<unsigned long long>(found ? found->size : 0));
     }
   }
   return failures ? 1 : 0;

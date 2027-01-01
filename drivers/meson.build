@@ -546,6 +546,15 @@ rtkit_test = executable(
 )
 test('Apple coprocessor protocol', rtkit_test)
 
+# Finding the files in the archive a Mac's own firmware is in.
+firmware_archive_test = executable(
+  'firmware-archive-test',
+  files('vendorfirmware/archive_test.cpp', 'vendorfirmware/archive.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('firmware archive', firmware_archive_test)
+
 # What the keys of a Mac's SMC say of its battery, buttons and clock.
 apple_smc_test = executable(
   'apple-smc-test',

@@ -5,9 +5,11 @@ Firmware that drivers hand to their devices. The system image installs it under
 since their licenses permit redistribution only in that form; the license for each
 set is installed beside it, as those licenses require.
 
-The firmware of an Apple silicon Mac's Wi-Fi card is Apple's and may not be redistributed. The Asahi
-installer, which puts m1n1 on a Mac, copies it from macOS to the boot partition, as
-`vendorfw/firmware.tar`, and the [bwfm driver](../drivers/wireless.md#the-bwfm-driver) reads it there.
+The firmware of an Apple silicon Mac's wireless card, for Wi-Fi and for Bluetooth, is Apple's and may
+not be redistributed. The Asahi installer, which puts m1n1 on a Mac, copies it from macOS to the boot
+partition, as `vendorfw/firmware.tar`. The [bwfm driver](../drivers/wireless.md#the-bwfm-driver) and
+the [Bluetooth driver](../drivers/bluetooth.md#the-broadcom-transport) read it there
+([vendorfirmware.h](../drivers/vendorfirmware/vendorfirmware.h)).
 
 ## amdgpu
 

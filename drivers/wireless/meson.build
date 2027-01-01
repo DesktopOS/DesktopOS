@@ -312,7 +312,14 @@ test('Intel 802.11ax settings', iwlmld_he_test)
 
 if arch == 'aarch64'
   program_sources += {
-    'Bwfm': files('bwfm/archive.cpp', 'bwfm/bwfm.cpp', 'dma.cpp', 'function.cpp') + wireless_radio_sources,
+    'Bwfm': files(
+      '../firmware/node.cpp',
+      '../vendorfirmware/archive.cpp',
+      '../vendorfirmware/vendorfirmware.cpp',
+      'bwfm/bwfm.cpp',
+      'dma.cpp',
+      'function.cpp',
+    ) + wireless_radio_sources,
   }
   program_archives += {
     'Bwfm': [
@@ -348,11 +355,3 @@ if arch == 'aarch64'
   service_programs += ['Bwfm']
   package_manifests += files('bwfm/bwfm.json')
 endif
-
-bwfm_archive_test = executable(
-  'bwfm-archive-test',
-  files('bwfm/archive_test.cpp', 'bwfm/archive.cpp'),
-  native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
-)
-test('wireless firmware archive', bwfm_archive_test)

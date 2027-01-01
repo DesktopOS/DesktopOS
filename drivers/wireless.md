@@ -746,11 +746,11 @@ M1 Pro MacBook Pro, and runs OpenBSD's `bwfm(4)` with the
   in its node from the Mac's own, nor which board it is on, which chooses among the firmware's
   files. The program reads them through [PciBus](README.md#a-macs-pcie-host) and declines a
   card that has neither.
-- **The firmware** is Apple's. The program reads it from the archive the Asahi installer left
-  on the boot partition ([firmware/README.md](../firmware/README.md)), for which it waits up to
-  30 s while volumes are mounted, and keeps it in memory, since bringing the card up again loads
-  it again. Only a [boot partition](../services/files.md#boot-partitions) is looked at, which
-  nothing but the system's own installers can write.
+- **The firmware** is Apple's. The program reads it from the archive the Asahi installer left on
+  the boot partition ([firmware/README.md](../firmware/README.md)), for which it waits up to 30 s
+  while volumes are mounted, and reads it there again each time it brings the card up. Only a
+  [boot partition](../services/files.md#boot-partitions) is looked at, which nothing but the
+  system's own installers can write.
 - **When the firmware stops.** The firmware the installer leaves, 20.96.31.0.8.7.148, sometimes
   takes an error of its own within about 50 ms of associating and answers nothing after it: in
   about one join in eight on the home network (runs of 2027-01-01), whichever access point and
