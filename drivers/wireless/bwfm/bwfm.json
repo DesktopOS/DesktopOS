@@ -1,0 +1,7 @@
+{
+  "program": "Bwfm",
+  "services": ["driver.bwfm"],
+  "devices": ["pci:14e4:4433"],
+  "class": "ethernet",
+  "dma": 0
+}

@@ -180,6 +180,9 @@ private:
   // On the executor, after a wakeup.
   void service() override;
   void refreshStatus();
+  // Has a driver that must ask its firmware for the signal and rate do so, for the next
+  // refreshStatus to read.
+  base::Async<bool> measure();
 
   // Copies waiting frames into receive buffers for as long as there are both.
   void fillBuffers();

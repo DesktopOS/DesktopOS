@@ -1,0 +1,48 @@
+Tell the firmware which channel to join a network on.
+
+bwfm_connect names the access point and leaves its channel out, and the
+firmware then scans every channel for it, though it has just been heard. The
+channel it was heard on is now given with it, which takes 2.5 s off a join.
+
+--- a/sys/dev/ic/bwfm.c
++++ b/sys/dev/ic/bwfm.c
+@@ -1987,6 +1987,8 @@
+ {
+ 	struct ieee80211com *ic = &sc->sc_ic;
+ 	struct bwfm_ext_join_params *params;
++	/* DesktopOS: with one channel, in the whole words the firmware reads */
++	const size_t params_size = sizeof(*params) + sizeof(uint32_t);
+ 	uint8_t buf[64];	/* XXX max WPA/RSN/WMM IE length */
+ 	uint8_t *frm;
+ 
+@@ -2041,7 +2043,7 @@
+ 	bwfm_fwvar_var_set_int(sc, "mfp", BWFM_MFP_NONE);
+ 
+ 	if (ic->ic_des_esslen && ic->ic_des_esslen <= BWFM_MAX_SSID_LEN) {
+-		params = malloc(sizeof(*params), M_TEMP, M_WAITOK | M_ZERO);
++		params = malloc(params_size, M_TEMP, M_WAITOK | M_ZERO);
+ 		memcpy(params->ssid.ssid, ic->ic_des_essid, ic->ic_des_esslen);
+ 		params->ssid.len = htole32(ic->ic_des_esslen);
+ 		memcpy(params->assoc.bssid, ic->ic_bss->ni_bssid,
+@@ -2051,7 +2053,11 @@
+ 		params->scan.active_time = htole32(-1);
+ 		params->scan.passive_time = htole32(-1);
+ 		params->scan.home_time = htole32(-1);
+-		if (bwfm_fwvar_var_set_data(sc, "join", params, sizeof(*params))) {
++		/* DesktopOS: where it was heard, which spares another scan */
++		params->assoc.chanspec_num = htole32(1);
++		params->assoc.chanspec_list[0] =
++		    htole16(bwfm_chan2spec(sc, ic->ic_bss->ni_chan));
++		if (bwfm_fwvar_var_set_data(sc, "join", params, params_size)) {
+ 			struct bwfm_join_params join;
+ 			memset(&join, 0, sizeof(join));
+ 			memcpy(join.ssid.ssid, ic->ic_des_essid,
+@@ -2062,7 +2068,7 @@
+ 			bwfm_fwvar_cmd_set_data(sc, BWFM_C_SET_SSID, &join,
+ 			    sizeof(join));
+ 		}
+-		free(params, M_TEMP, sizeof(*params));
++		free(params, M_TEMP, params_size);
+ 	}
+ }
+ 

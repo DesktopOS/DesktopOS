@@ -88,6 +88,11 @@ void bsd_host_log(int level, const char *text);
 void bsd_host_set_log(void (*sink)(int level, const char *text));
 __attribute__((__noreturn__)) void bsd_host_panic(const char *text);
 
+// Ends the program after logging `text`, for a driver whose device has stopped and works again only
+// from the start. The Device Manager resets the device and starts the driver again
+// (drivers/README.md#when-a-driver-ends).
+__attribute__((__noreturn__)) void bsd_host_start_over(const char *text);
+
 #ifdef __cplusplus
 }
 #endif

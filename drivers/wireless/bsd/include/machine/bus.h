@@ -35,6 +35,32 @@ BSD_BUS_SPACE_ACCESS(4, 32)
 BSD_BUS_SPACE_ACCESS(8, 64)
 #undef BSD_BUS_SPACE_ACCESS
 
+static inline void bus_space_read_region_1(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o,
+                                           uint8_t *into, bus_size_t count) {
+  for (bus_size_t i = 0; i < count; ++i) {
+    into[i] = bus_space_read_1(t, h, o + i);
+  }
+}
+
+static inline void bus_space_write_region_1(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o,
+                                            const uint8_t *from, bus_size_t count) {
+  for (bus_size_t i = 0; i < count; ++i) {
+    bus_space_write_1(t, h, o + i, from[i]);
+  }
+}
+
+static inline int bus_space_subregion(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o,
+                                      bus_size_t size, bus_space_handle_t *part) {
+  (void)t, (void)size;
+  *part = h + o;
+  return 0;
+}
+
+/* Windows stay mapped for as long as the program has the function. */
+static inline void bus_space_unmap(bus_space_tag_t t, bus_space_handle_t h, bus_size_t size) {
+  (void)t, (void)h, (void)size;
+}
+
 static inline void bus_space_barrier(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o,
                                      bus_size_t l, int flags) {
   (void)t, (void)h, (void)o, (void)l, (void)flags;

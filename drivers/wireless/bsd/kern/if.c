@@ -68,6 +68,7 @@ void ifq_restart(struct ifqueue *ifq) {
 
 void if_attach(struct ifnet *ifp) {
   ifq_init(&ifp->if_snd, ifp);
+  ifp->if_rcv.ifiq_if = ifp;
   refcnt_init(&ifp->if_refcnt);
   ifp->if_index = if_next_index++;
   TAILQ_INSERT_TAIL(&ifnetlist, ifp, if_list);
@@ -134,6 +135,25 @@ void if_input(struct ifnet *ifp, struct mbuf_list *ml) {
       m_freem(m);
     }
   }
+}
+
+int ifiq_input(struct ifiqueue *ifiq, struct mbuf_list *ml) {
+  if_input(ifiq->ifiq_if, ml);
+  return 0;
+}
+
+void if_rxr_init(struct if_rxring *ring, unsigned int low, unsigned int high) {
+  memset(ring, 0, sizeof(*ring));
+  ring->rxr_lwm = low;
+  ring->rxr_hwm = high;
+  ring->rxr_cwm = high;
+}
+
+unsigned int if_rxr_get(struct if_rxring *ring, unsigned int wanted) {
+  unsigned int free = ring->rxr_cwm - ring->rxr_alive;
+  unsigned int given = wanted < free ? wanted : free;
+  ring->rxr_alive += given;
+  return given;
 }
 
 void if_vinput(struct ifnet *ifp, struct mbuf *m, struct netstack *ns) {

@@ -219,6 +219,7 @@ public:
   base::rpc::Handled status(StatusContext context) override {
     auto since = context.params().getSince();
     if (since == 0) {
+      co_await radio_.measure();
       radio_.refreshStatus();
     }
     if (since == radio_.statusGeneration()) {
@@ -464,6 +465,13 @@ void Radio::fillBuffers() {
     completeReceive(index, static_cast<uint32_t>(length));
     waiting_.pop_front();
   }
+}
+
+base::Async<bool> Radio::measure() {
+  if (status_.link_up && bsd_wlan_measures(interface_)) {
+    co_await LayerCall(executor_, [this] { bsd_wlan_measure(interface_); });
+  }
+  co_return true;
 }
 
 void Radio::refreshStatus() {

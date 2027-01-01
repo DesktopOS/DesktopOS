@@ -59,9 +59,9 @@ interface Wireless {
   }
 
   # How the radio transmits to its access point, as its rate selection last chose. `mcs` and
-  # `streams` are zero for legacy rates; `width` is the channel width in MHz; `shortGuard` is
-  # whether the guard interval is the standard's shortest, 0.4 us for 802.11n and 802.11ac and 0.8 us
-  # for 802.11ax. The aggregation counts are the traffic classes with a block acknowledgment
+  # `streams` are zero for legacy rates, and with a radio that says only its speed; `width` is the
+  # channel width in MHz; `shortGuard` is whether the guard interval is the standard's shortest,
+  # 0.4 us for 802.11n and 802.11ac and 0.8 us for 802.11ax. The aggregation counts are the traffic classes with a block acknowledgment
   # agreement in each direction, whose frames travel in aggregates.
   struct Rate {
     standard @0 :Standard;

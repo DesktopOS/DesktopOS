@@ -2,7 +2,7 @@
  * The PCI calls a driver makes, over a function the program has already claimed and mapped (struct
  * bsd_pci in bsd.h): configuration space through the program's mapping of it, register windows the
  * program mapped, and the one message interrupt the program programmed, MSI-X or MSI. A chipset tag
- * names the function; a PCI tag is unused.
+ * names the function, and a PCI tag only its node in the devicetree.
  */
 #ifndef _DEV_PCI_PCIVAR_H_
 #define _DEV_PCI_PCIVAR_H_
@@ -18,6 +18,9 @@ typedef u_int32_t pcireg_t;
 struct bsd_pci;
 typedef struct bsd_pci *pci_chipset_tag_t;
 typedef int pcitag_t;
+
+/* The function's node in the devicetree; see dev/ofw/openfirm.h. */
+#define PCITAG_NODE(tag) (tag)
 
 /* Which interrupt pci_intr_map_msix or pci_intr_map_msi chose. */
 typedef struct {

@@ -1,0 +1,21 @@
+Hold no more frames than a flow ring has places for.
+
+The driver takes frames from the interface's queue while it has identifiers
+for them, and there were four times as many as places in a flow ring. A frame
+that found its ring full was lost. With fewer, frames wait in the queue.
+
+--- a/sys/dev/pci/if_bwfm_pci.c
++++ b/sys/dev/pci/if_bwfm_pci.c
+@@ -54,7 +54,11 @@
+ #define BWFM_NUM_RX_MSGRINGS			3
+ 
+ #define BWFM_NUM_IOCTL_PKTIDS			8
+-#define BWFM_NUM_TX_PKTIDS			2048
++/*
++ * DesktopOS: 2048 upstream, more than one flow ring's 512 places, and a frame
++ * that finds its ring full is lost.
++ */
++#define BWFM_NUM_TX_PKTIDS			510
+ #define BWFM_NUM_RX_PKTIDS			1024
+ 
+ #define BWFM_NUM_IOCTL_DESCS			1

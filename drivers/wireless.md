@@ -2,7 +2,8 @@
 
 Wi-Fi on the HP laptop's Intel Wireless-AC 9260 and the Dell XPS 13's Wi-Fi 7 BE213
 uses OpenBSD's 802.11 stack over [the compatibility layer](#the-compatibility-layer),
-with an [iwm driver](#the-iwm-driver), an [iwlmld driver](#the-iwlmld-driver) and a
+with an [iwm driver](#the-iwm-driver), an [iwlmld driver](#the-iwlmld-driver), a
+[bwfm driver](#the-bwfm-driver) for the Broadcom card of an M1 Pro MacBook Pro, and a
 [simulated radio](#testing-under-qemu).
 A radio presents its data path through the [`ethernet` class](ethernet.md), so the
 network service never learns about 802.11. The
@@ -111,7 +112,9 @@ for the build machine.
   the client's transmit buffer with it, until there is room. A client that sends faster
   than the radio therefore runs out of buffers, as with any other device. The program
   may fill a quarter of the queue; the rest is for the key handshake frames net80211
-  sends through it. `if_link_state_change` and the 802.11
+  sends through it. A frame the program sends before the handshake has set the keys is
+  dropped ([bsd/kern/wlan.c](wireless/bsd/kern/wlan.c)), since a card that makes its own
+  802.11 frames would send it in the clear. `if_link_state_change` and the 802.11
   information message net80211 sends on joining call the interface's `if_link_hook`.
   Every multicast frame is passed up; the network service filters. bpf is not built.
 - **No authority checks.** `suser` always allows: the program decides who may
@@ -125,7 +128,10 @@ for the build machine.
   `config_mountroot` as soon as its attach function returns, and hands back the
   interface it attached. `bus_space` is volatile access through those mappings. Line
   interrupts are never offered; `pci_intr_establish` records the handler, which the
-  program runs with `bsd_pci_interrupt`. `loadfirmware` reads through a reader the
+  program runs with `bsd_pci_interrupt`. What the three drivers of real cards share, from
+  claiming the function to the thread that runs that handler, is
+  [function.h](wireless/function.h). A function the devicetree describes comes with its
+  node's properties, which a driver reads with `OF_getprop`. `loadfirmware` reads through a reader the
   program names (`bsd_host_set_firmware`). `DELAY` spins for a millisecond or less, as
   drivers polling a register expect, and sleeps for longer, holding the lock either way.
 - **DMA.** Memory a device reaches comes from a DMA allocator the program names
@@ -419,7 +425,8 @@ ethernet device's name, or an empty name for the first radio the service manages
   networks. `join` takes a passphrase, derives the PMK with OpenSSL's PBKDF2, joins
   in place of whatever the radio is on, and replies once the radio is joined or gives
   up, with the failure; only a network that was joined is remembered, so a mistyped
-  passphrase is not. `joinKnown` joins with the stored security, key and hidden flag,
+  passphrase is not. A radio whose driver ends meanwhile comes back as another with the same
+  address, for which a join waits up to 15 s and which it then asks once more. `joinKnown` joins with the stored security, key and hidden flag,
   even when the network does not join automatically; unknown names answer `kNotFound`.
   It returns the same failure result as `join`, and neither call is allowed while
   Wi-Fi or the radio's kill switch is off or the radio is unmanaged (`kNotReady`).
@@ -431,7 +438,8 @@ ethernet device's name, or an empty name for the first radio the service manages
 rate and aggregation of a joined one and what became of the frames each received and
 sent, and the known networks, runs `scan [NAME]`,
 `join NAME [PASSPHRASE] [--hidden]`, `leave` and `forget NAME` on the first radio, and
-`on` and `off` for every radio. A passphrase given on the command line stays in
+`on` and `off` for every radio. `join NAME` alone joins a known network as it is
+remembered, and another as an open one. A passphrase given on the command line stays in
 the shell's history. [The bar item](#the-bar-item) uses the same policy without
 passing credentials through a command line.
 
@@ -722,6 +730,52 @@ for the transmit power limits.
 
 802.11ax works on the laptop on an 80 MHz channel ([Laptop validation](#laptop-validation)).
 
+### The bwfm driver
+
+`Bwfm` ([bwfm/bwfm.cpp](wireless/bwfm/bwfm.cpp)) binds `pci:14e4:4433`, the BCM4387 of an
+M1 Pro MacBook Pro, and runs OpenBSD's `bwfm(4)` with the
+[patches below](#bwfms-patches). It is built for aarch64 alone.
+
+- **What the card does itself.** Its firmware runs the radio, scans, associates and sends
+  Ethernet frames as 802.11 ones. net80211 keeps the list of networks and its state, and does
+  the key handshake, whose keys the driver gives the firmware; the firmware's own supplicant
+  is turned off.
+- **Messages.** The card has both kinds of message interrupt, and the driver uses MSI, as
+  OpenBSD and Linux do.
+- **What the devicetree says.** The card does not know its address, which the boot loader put
+  in its node from the Mac's own, nor which board it is on, which chooses among the firmware's
+  files. The program reads them through [PciBus](README.md#a-macs-pcie-host) and declines a
+  card that has neither.
+- **The firmware** is Apple's. The program reads it from the archive the Asahi installer left
+  on the boot partition ([firmware/README.md](../firmware/README.md)), for which it waits up to
+  30 s while volumes are mounted, and keeps it in memory, since bringing the card up again loads
+  it again. Only a [boot partition](../services/files.md#boot-partitions) is looked at, which
+  nothing but the system's own installers can write.
+- **When the firmware stops.** The firmware the installer leaves, 20.96.31.0.8.7.148, sometimes
+  takes an error of its own within about 50 ms of associating and answers nothing after it: in
+  about one join in eight on the home network (runs of 2027-01-01), whichever access point and
+  band, and with any one of its beamforming, 802.11ax, power saving, roaming and idle power-down
+  turned off. The driver sees it within a quarter of a second while joining, and within 10 s once
+  joined, and ends, and the one started in its place loads the firmware again, which takes about
+  two seconds. The [wireless service](#the-wireless-service) then asks the radio that comes back
+  for the network again.
+- **Rates.** The firmware chooses the rate and says it in kilobits a second, which several
+  modulations and numbers of streams can make, so `net wifi` shows the speed, the width and the
+  newest standard that has such a rate. It is asked each time the status is read afresh.
+
+#### bwfm's patches
+
+Kept as [iwm's](#iwms-patches) are:
+
+- **The channel to join on** (`0004-bwfm-join-channel.patch`): the firmware is told where the
+  access point was heard, where it would otherwise scan every channel again for 2.5 s.
+- **The firmware's rate** (`0005-bwfm-rate.patch`), passed to the layer with
+  `bsd_wlan_set_rate`.
+- **Frames held** (`0006-bwfm-frames-held.patch`): no more are taken from the interface's queue
+  than a flow ring has places for, since one that finds its ring full is lost.
+- **Firmware that stops** (`0007-bwfm-firmware-stops.patch`): the driver looks at the flags the
+  firmware marks when it does.
+
 ### The cards' temperature
 
 Both drivers present the [`sensors` class](sensors.md), with one reading: the card's
@@ -909,6 +963,10 @@ RTL8168:
 
 The internet connection limits the upload. To the wired Mac, the XPS 13 at 802.11ac
 sent 200 MB at 429 Mb/s (one run, at 9a36a07d5).
+
+The M1 Pro MacBook Pro on 2027-01-01, with a production build from memory, joined on an
+80 MHz channel at 802.11ax, 1200 Mb/s, to [tools/throughput.py](../tools/throughput.py) on a
+wired Linux PC, one run: 631 Mb/s down (300 MB) and 602 Mb/s up (200 MB).
 
 The HP wireless key reached `\_SB.WLBU` on 2026-10-06, turned Wi-Fi off and on
 from the first press, and Wi-Fi stayed off across a restart; see

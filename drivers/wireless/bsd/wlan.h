@@ -91,7 +91,8 @@ struct bsd_wlan_status {
 
   // How the radio transmits to the access point, as rate selection last chose: 802.11a/b/g
   // (`mcs` and `streams` zero), 802.11n, 802.11ac or 802.11ax, the channel width in MHz, and
-  // whether the standard's shortest guard interval is used. `bits_per_second` is that rate.
+  // whether the standard's shortest guard interval is used. `bits_per_second` is that rate. All
+  // but it, the standard and the width are zero with a driver that calls bsd_wlan_set_rate.
   uint8_t standard;
   uint8_t mcs;
   uint8_t streams;
@@ -184,6 +185,13 @@ int bsd_wlan_leave(struct ifnet *ifp);
 
 void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
 
+// For a driver whose firmware knows the signal and the rate and is asked for them: says so, which
+// bsd_wlan_measures answers. bsd_wlan_measure then has the driver ask, and can sleep; the status
+// read afterwards has the answers.
+void bsd_wlan_set_measures(struct ifnet *ifp);
+int bsd_wlan_measures(struct ifnet *ifp);
+void bsd_wlan_measure(struct ifnet *ifp);
+
 // What became of the frames the radio received since it attached. `frames` are the Ethernet frames
 // net80211 handed on. The next four count data frames net80211 or the driver refused for their
 // protection: ones that failed to decrypt or verify, replays of ones already received, ones that
@@ -242,6 +250,11 @@ void bsd_wlan_count_aggregate(struct ifnet *ifp, unsigned int sent, unsigned int
 // selection last chose, with the channel width in MHz and the guard interval in tenths of a
 // microsecond (8, 16 or 32). Reported while the access point is an 802.11ax one.
 void bsd_wlan_set_he_rate(struct ifnet *ifp, int mcs, int streams, int width, int guard);
+
+// For a driver whose firmware chooses the rate and says only how fast it is: that, and the channel
+// width in MHz. Reported in place of what net80211 would say, with the newest standard that has
+// such a rate at that width.
+void bsd_wlan_set_rate(struct ifnet *ifp, uint64_t bits_per_second, int width);
 
 // Such a rate in bits per second, or zero if 802.11ax has no such rate.
 uint64_t bsd_wlan_he_rate(int mcs, int streams, int width, int guard);

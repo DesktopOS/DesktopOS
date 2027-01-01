@@ -50,7 +50,17 @@ enum {
   BSD_PCI_MSIX = 2,
 };
 
+//
+// A function the devicetree describes comes with the properties of its node.
+struct bsd_property {
+  const char *name;
+  const void *value;
+  size_t length;
+};
+
 struct bsd_pci {
+  const struct bsd_property *properties;
+  size_t property_count;
   volatile void *configuration; // 4 KB of configuration space
   volatile void *windows[6];
   uint64_t window_sizes[6];

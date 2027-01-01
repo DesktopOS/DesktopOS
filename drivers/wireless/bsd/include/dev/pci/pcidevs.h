@@ -1,6 +1,6 @@
 /*
- * The PCI identifiers iwm matches, as OpenBSD's generated <dev/pci/pcidevs.h> names them. Written
- * here rather than vendored, for the reason pcireg.h gives.
+ * The PCI identifiers iwm and bwfm match, as OpenBSD's generated <dev/pci/pcidevs.h> names them.
+ * Written here rather than vendored, for the reason pcireg.h gives.
  */
 #ifndef _DEV_PCI_PCIDEVS_H_
 #define _DEV_PCI_PCIDEVS_H_
@@ -23,5 +23,14 @@
 #define PCI_PRODUCT_INTEL_WL_9560_3 0x31dc
 #define PCI_PRODUCT_INTEL_WL_9560_1 0x9df0
 #define PCI_PRODUCT_INTEL_WL_9560_2 0xa370
+
+#define PCI_VENDOR_BROADCOM 0x14e4
+
+#define PCI_PRODUCT_BROADCOM_BCM4350 0x43a3
+#define PCI_PRODUCT_BROADCOM_BCM4356 0x43ec
+#define PCI_PRODUCT_BROADCOM_BCM43602 0x43ba
+#define PCI_PRODUCT_BROADCOM_BCM4371 0x440d
+#define PCI_PRODUCT_BROADCOM_BCM4378 0x4425
+#define PCI_PRODUCT_BROADCOM_BCM4387 0x4433
 
 #endif

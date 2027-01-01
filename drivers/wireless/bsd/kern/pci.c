@@ -8,6 +8,7 @@
 #include <sys/malloc.h>
 #include <sys/socket.h>
 #include <machine/bus.h>
+#include <dev/ofw/openfirm.h>
 #include <dev/pci/pcireg.h>
 #include <dev/pci/pcivar.h>
 #include <net/if.h>
@@ -17,6 +18,32 @@
 #include "host.h"
 
 int cold = 0;
+
+/* The one function there is, for the calls that name only a node. */
+static const struct bsd_pci *described;
+
+static const struct bsd_property *find_property(int node, const char *name) {
+  for (size_t i = 0; node != 0 && i < described->property_count; ++i) {
+    if (strcmp(described->properties[i].name, name) == 0) {
+      return &described->properties[i];
+    }
+  }
+  return NULL;
+}
+
+int OF_getproplen(int node, const char *name) {
+  const struct bsd_property *property = find_property(node, name);
+  return property != NULL ? (int)property->length : -1;
+}
+
+int OF_getprop(int node, const char *name, void *into, int length) {
+  const struct bsd_property *property = find_property(node, name);
+  if (property == NULL) {
+    return -1;
+  }
+  memcpy(into, property->value, min((size_t)length, property->length));
+  return (int)property->length;
+}
 
 pcireg_t pci_conf_read(pci_chipset_tag_t pc, pcitag_t tag, int reg) {
   (void)tag;
@@ -170,8 +197,9 @@ struct ifnet *bsd_pci_attach(struct bsd_pci *pci, const struct cfattach *driver,
       .pa_memt = 0,
       .pa_dmat = &bsd_bus_dma_tag,
       .pa_pc = pci,
-      .pa_tag = 0,
+      .pa_tag = pci->property_count != 0,
   };
+  described = pci;
   pa.pa_id = pci_conf_read(pci, 0, PCI_ID_REG);
   pa.pa_class = pci_conf_read(pci, 0, PCI_CLASS_REG);
   pa.pa_subsys = pci_conf_read(pci, 0, PCI_SUBSYS_ID_REG);

@@ -1,0 +1,138 @@
+Start the driver over when the firmware stops.
+
+The firmware of the BCM4387 sometimes stops on an error of its own as it joins
+a network, and then answers nothing. It marks its flags when it does, which
+are now looked at while the radio is up and while a command goes unanswered.
+
+--- a/sys/dev/pci/if_bwfm_pci.c
++++ b/sys/dev/pci/if_bwfm_pci.c
+@@ -46,6 +46,8 @@
+ #include <dev/ic/bwfmreg.h>
+ #include <dev/pci/if_bwfm_pci.h>
+ 
++#include "host.h"	/* DesktopOS: bsd_host_start_over */
++
+ #define BWFM_DMA_D2H_SCRATCH_BUF_LEN		8
+ #define BWFM_DMA_D2H_RINGUPD_BUF_LEN		1024
+ #define BWFM_DMA_H2D_IOCTL_BUF_LEN		ETHER_MAX_LEN
+@@ -125,6 +127,7 @@
+ 	void 			*sc_ih;
+ 
+ 	int			 sc_initialized;
++	struct timeout		 sc_watch;	/* DesktopOS: bwfm_pci_watch */
+ 
+ 	bus_space_tag_t		 sc_reg_iot;
+ 	bus_space_handle_t	 sc_reg_ioh;
+@@ -295,6 +298,8 @@
+ 
+ int		 bwfm_pci_send_mb_data(struct bwfm_pci_softc *, uint32_t);
+ void		 bwfm_pci_handle_mb_data(struct bwfm_pci_softc *);
++void		 bwfm_pci_check_firmware(struct bwfm_pci_softc *);
++void		 bwfm_pci_watch(void *);
+ 
+ #ifdef BWFM_DEBUG
+ void		 bwfm_pci_debug_console(struct bwfm_pci_softc *);
+@@ -420,6 +425,7 @@
+ 	}
+ #endif
+ 
++	timeout_set(&sc->sc_watch, bwfm_pci_watch, sc);
+ 	sc->sc_sc.sc_bus_ops = &bwfm_pci_bus_ops;
+ 	sc->sc_sc.sc_proto_ops = &bwfm_pci_msgbuf_ops;
+ 	bwfm_attach(&sc->sc_sc);
+@@ -898,6 +904,7 @@
+ 	struct bwfm_pci_softc *sc = (struct bwfm_pci_softc *)self;
+ 
+ 	bwfm_detach(&sc->sc_sc, flags);
++	timeout_del(&sc->sc_watch);
+ 	bwfm_pci_cleanup(sc);
+ 
+ 	return 0;
+@@ -964,6 +971,7 @@
+ 	switch (act) {
+ 	case DVACT_QUIESCE:
+ 		error = bwfm_activate(bwfm, act);
++		timeout_del(&sc->sc_watch);
+ 		if (error)
+ 			return error;
+ 		if (sc->sc_initialized) {
+@@ -2462,6 +2470,44 @@
+ 		    BWFM_PCI_PCIE2REG_H2D_MAILBOX_1, 1);
+ }
+ 
++/*
++ * DesktopOS: starts the driver over if the firmware has stopped, which leaves
++ * every later command and frame unanswered. It marks its flags when it does,
++ * and a card that has left the bus reads as all ones.
++ */
++void
++bwfm_pci_check_firmware(struct bwfm_pci_softc *sc)
++{
++	uint32_t flags;
++
++	flags = bus_space_read_4(sc->sc_tcm_iot, sc->sc_tcm_ioh,
++	    sc->sc_shared_address + BWFM_SHARED_INFO);
++	if (flags & (BWFM_SHARED_INFO_ASSERTED | BWFM_SHARED_INFO_TRAPPED))
++		bsd_host_start_over("The card's firmware stopped.");
++}
++
++/*
++ * DesktopOS: checks the firmware while the radio is up, often while it joins,
++ * which is when the BCM4387's is known to stop. Each command brings the next
++ * check forward (bwfm_pci_msgbuf_query_dcmd).
++ */
++void
++bwfm_pci_watch(void *arg)
++{
++	struct bwfm_pci_softc *sc = arg;
++	struct ieee80211com *ic = &sc->sc_sc.sc_ic;
++	int joining;
++
++	if (!sc->sc_initialized)
++		return;
++	bwfm_pci_check_firmware(sc);
++
++	joining = ic->ic_state > IEEE80211_S_SCAN &&
++	    (ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid;
++	if (ic->ic_if.if_flags & IFF_RUNNING)
++		timeout_add_msec(&sc->sc_watch, joining ? 250 : 10 * 1000);
++}
++
+ /* Msgbuf protocol implementation */
+ int
+ bwfm_pci_msgbuf_query_dcmd(struct bwfm_softc *bwfm, int ifidx,
+@@ -2474,7 +2520,7 @@
+ 	uint32_t pktid;
+ 	paddr_t paddr;
+ 	size_t buflen;
+-	int s;
++	int i, s;
+ 
+ 	buflen = min(*len, BWFM_DMA_H2D_IOCTL_BUF_LEN);
+ 	m = MCLGETL(NULL, M_DONTWAIT, buflen);
+@@ -2521,7 +2567,13 @@
+ 	bwfm_pci_ring_write_commit(sc, &sc->sc_ctrl_submit);
+ 	splx(s);
+ 
+-	tsleep_nsec(ctl, PWAIT, "bwfm", SEC_TO_NSEC(5));
++	/* DesktopOS: 5 s in all, checking that there is firmware to answer */
++	for (i = 0; i < 20; i++) {
++		if (tsleep_nsec(ctl, PWAIT, "bwfm", MSEC_TO_NSEC(250)) == 0)
++			break;
++		bwfm_pci_check_firmware(sc);
++	}
++	timeout_add_msec(&sc->sc_watch, 250);
+ 	TAILQ_REMOVE(&sc->sc_ioctlq, ctl, next);
+ 
+ 	if (ctl->m == NULL) {
+--- a/sys/dev/pci/if_bwfm_pci.h
++++ b/sys/dev/pci/if_bwfm_pci.h
+@@ -112,6 +112,8 @@
+ #define  BWFM_SHARED_INFO_MIN_VERSION			5
+ #define  BWFM_SHARED_INFO_MAX_VERSION			7
+ #define  BWFM_SHARED_INFO_VERSION_MASK			0x00FF
++#define  BWFM_SHARED_INFO_ASSERTED			0x200	/* DesktopOS */
++#define  BWFM_SHARED_INFO_TRAPPED			0x400	/* DesktopOS */
+ #define  BWFM_SHARED_INFO_DMA_INDEX			0x10000
+ #define  BWFM_SHARED_INFO_DMA_2B_IDX			0x100000
+ #define  BWFM_SHARED_INFO_USE_MAILBOX			0x2000000

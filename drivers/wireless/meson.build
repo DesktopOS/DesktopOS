@@ -300,3 +300,59 @@ iwlmld_he_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Intel 802.11ax settings', iwlmld_he_test)
+
+#############################################################
+#   bwfm
+#
+#   OpenBSD's driver for Broadcom's cards, whose firmware runs the radio,
+#   for the one in an Apple silicon Mac. Served through radio.cpp as iwm
+#   is. The firmware is Apple's, which may not be distributed, and is read
+#   from the boot partition (firmware/README.md).
+#############################################################
+
+if arch == 'aarch64'
+  program_sources += {
+    'Bwfm': files('bwfm/archive.cpp', 'bwfm/bwfm.cpp', 'dma.cpp', 'function.cpp') + wireless_radio_sources,
+  }
+  program_archives += {
+    'Bwfm': [
+      static_library(
+        'bwfm-openbsd',
+        files(openbsd_root / 'dev' / 'ic' / 'bwfm.c', openbsd_root / 'dev' / 'pci' / 'if_bwfm_pci.c'),
+        # __HAVE_FDT has it read the card's address and board from the devicetree.
+        c_args: user_program_flags + user_visibility_flags + openbsd_flags + openbsd_vendored_warning_flags + [
+          '-Dieee80211_inputm=bsd_wlan_inputm',
+          '-D__HAVE_FDT',
+        ],
+        pic: false,
+      ),
+      openbsd_library,
+    ],
+  }
+  program_libraries += {'Bwfm': ['pci']}
+  program_schemas += {
+    'Bwfm': [
+      'device',
+      'devicetree',
+      'ethernet',
+      'filesystem',
+      'gpio',
+      'pci',
+      'vfs',
+      'wireless',
+      'service_registry',
+      'logger',
+    ],
+  }
+  program_extra_flags += {'Bwfm': openbsd_include_flags}
+  service_programs += ['Bwfm']
+  package_manifests += files('bwfm/bwfm.json')
+endif
+
+bwfm_archive_test = executable(
+  'bwfm-archive-test',
+  files('bwfm/archive_test.cpp', 'bwfm/archive.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('wireless firmware archive', bwfm_archive_test)

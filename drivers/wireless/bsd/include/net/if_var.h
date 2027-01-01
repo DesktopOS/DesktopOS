@@ -36,6 +36,11 @@ struct ifqueue {
 
 #define IFQ_MAXLEN 256
 
+/* Received frames go up as they arrive, so a receive queue is only whose it is. */
+struct ifiqueue {
+  struct ifnet *ifiq_if;
+};
+
 TAILQ_HEAD(ifnet_head, ifnet);
 extern struct ifnet_head ifnetlist;
 
@@ -62,6 +67,7 @@ struct ifnet {
   int if_capabilities;
   int if_hdrlen;
   struct ifqueue if_snd;
+  struct ifiqueue if_rcv;
   struct sockaddr_dl *if_sadl;
 
   int (*if_output)(struct ifnet *, struct mbuf *, struct sockaddr *, struct rtentry *);
@@ -120,6 +126,16 @@ void ifq_set_maxlen(struct ifqueue *, unsigned int);
 #define ifq_set_oactive(ifq) ((ifq)->ifq_oactive = 1)
 #define ifq_clr_oactive(ifq) ((ifq)->ifq_oactive = 0)
 void ifq_restart(struct ifqueue *);
+
+/* Gives the frames to the interface. Zero, for none were dropped. */
+int ifiq_input(struct ifiqueue *, struct mbuf_list *);
+
+/* How many buffers a driver may have in a receive ring. OpenBSD lowers it while frames arrive
+ * faster than they are taken; here it stays at the most the driver asked for. */
+void if_rxr_init(struct if_rxring *, unsigned int, unsigned int);
+unsigned int if_rxr_get(struct if_rxring *, unsigned int);
+#define if_rxr_put(ring, count) ((ring)->rxr_alive -= (count))
+#define if_rxr_livelocked(ring) ((void)(ring))
 
 int if_enqueue(struct ifnet *, struct mbuf *);
 void if_start(struct ifnet *);

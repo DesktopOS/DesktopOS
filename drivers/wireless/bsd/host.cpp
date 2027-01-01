@@ -234,4 +234,10 @@ void bsd_host_panic(const char *text) {
   logSink(0, text);
   std::abort();
 }
+
+void bsd_host_start_over(const char *text) {
+  logSink(3, text);
+  // Other threads are running, so nothing is torn down.
+  std::_Exit(1);
+}
 }

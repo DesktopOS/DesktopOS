@@ -68,6 +68,7 @@ struct wlan {
   struct ifnet *ifp;
   struct bsd_wlan_hooks hooks;
   int (*newstate)(struct ieee80211com *, enum ieee80211_state, int);
+  int (*output)(struct ifnet *, struct mbuf *, struct sockaddr *, struct rtentry *);
 
   /* A join was asked for and has not been given up. */
   int wanted;
@@ -106,6 +107,13 @@ struct wlan {
   int he_streams;
   int he_width;
   int he_guard;
+
+  /* See bsd_wlan_set_rate; zero until a driver says one. */
+  uint64_t told_rate;
+  int told_width;
+
+  /* See bsd_wlan_set_measures. */
+  int measures;
 
   /* For a driver that normalizes signal levels: what its zero is in dBm. */
   int has_signal_floor;
@@ -220,6 +228,21 @@ static int wlan_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, i
   int error = w->newstate(ic, nstate, arg);
   wlan_changed(w);
   return error;
+}
+
+/*
+ * Drops the program's frames until the handshake has set the keys, since they would be sent in the
+ * clear. net80211 does this for the cards it makes the 802.11 frames for, but not for one whose
+ * firmware makes them, as bwfm's does. The handshake's own frames do not come this way.
+ */
+static int wlan_output(struct ifnet *ifp, struct mbuf *m, struct sockaddr *address,
+                       struct rtentry *route) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  if ((ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid) {
+    m_freem(m);
+    return ENETDOWN;
+  }
+  return wlan_of(ifp)->output(ifp, m, address, route);
 }
 
 static int wlan_ioctl(struct ifnet *ifp, u_long command, void *data) {
@@ -455,6 +478,54 @@ void bsd_wlan_set_he_rate(struct ifnet *ifp, int mcs, int streams, int width, in
   }
 }
 
+void bsd_wlan_set_rate(struct ifnet *ifp, uint64_t bits_per_second, int width) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->told_rate = bits_per_second;
+    w->told_width = width;
+  }
+}
+
+/* Whether two rates are within `slack` of each other. */
+static int wlan_near(uint64_t a, uint64_t b, uint64_t slack) {
+  return (a > b ? a - b : b - a) <= slack;
+}
+
+/*
+ * The newest standard that has the rate a driver said at the width it said. Which of its
+ * modulations and how many streams make that rate is left unsaid, since several do. net80211's
+ * tables round to half a megabit.
+ */
+static uint8_t wlan_told_standard(const struct wlan *w) {
+  static const int guards[] = {8, 16, 32};
+  int chan40 = w->told_width == 40, chan80 = w->told_width == 80;
+  uint64_t told = w->told_rate;
+
+  for (int i = 0; i < 12 * 4 * (int)nitems(guards); ++i) {
+    uint64_t rate = bsd_wlan_he_rate(i % 12, i / 12 % 4 + 1, w->told_width, guards[i / 48]);
+    if (rate != 0 && wlan_near(told, rate, rate / 1000)) {
+      return BSD_WLAN_HE;
+    }
+  }
+  for (int i = 0; i < IEEE80211_VHT_NUM_RATESETS; ++i) {
+    const struct ieee80211_vht_rateset *rs = &ieee80211_std_ratesets_11ac[i];
+    for (uint32_t at = 0; rs->chan40 == chan40 && rs->chan80 == chan80 && at < rs->nrates; ++at) {
+      if (wlan_near(told, (uint64_t)rs->rates[at] * 500000, 500000)) {
+        return BSD_WLAN_VHT;
+      }
+    }
+  }
+  for (int i = 0; i < IEEE80211_HT_NUM_RATESETS; ++i) {
+    const struct ieee80211_ht_rateset *rs = &ieee80211_std_ratesets_11n[i];
+    for (uint32_t at = 0; rs->chan40 == chan40 && !chan80 && at < rs->nrates; ++at) {
+      if (wlan_near(told, (uint64_t)rs->rates[at] * 500000, 500000)) {
+        return BSD_WLAN_HT;
+      }
+    }
+  }
+  return BSD_WLAN_LEGACY;
+}
+
 /*
  * The rate rate selection chose for the access point. A driver says its 802.11ax rates itself;
  * others are in net80211's tables, with the width and guard interval a driver sends them at: VHT at
@@ -465,7 +536,11 @@ void bsd_wlan_set_he_rate(struct ifnet *ifp, int mcs, int streams, int width, in
 static void wlan_rate_of(const struct wlan *w, struct ieee80211_node *ni,
                          struct bsd_wlan_status *status) {
   int chan40 = ieee80211_node_supports_ht_chan40(ni);
-  if (ni->ni_flags & IEEE80211_NODE_HE) {
+  if (w->told_rate != 0) {
+    status->standard = wlan_told_standard(w);
+    status->width = (uint16_t)w->told_width;
+    status->bits_per_second = w->told_rate;
+  } else if (ni->ni_flags & IEEE80211_NODE_HE) {
     status->standard = BSD_WLAN_HE;
     status->mcs = (uint8_t)w->he_mcs;
     status->streams = (uint8_t)w->he_streams;
@@ -648,6 +723,8 @@ int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   w->hooks = *hooks;
   w->newstate = ic->ic_newstate;
   ic->ic_newstate = wlan_newstate;
+  w->output = ifp->if_output;
+  ifp->if_output = wlan_output;
   ifp->if_deliver = hooks->deliver;
   ifp->if_deliver_arg = hooks->argument;
   ifp->if_link_hook = wlan_changed;
@@ -940,6 +1017,23 @@ int bsd_wlan_leave(struct ifnet *ifp) {
   wlan_set_nwid(ifp, NULL, 0);
   wlan_changed(w);
   return error;
+}
+
+void bsd_wlan_set_measures(struct ifnet *ifp) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->measures = 1;
+  }
+}
+
+int bsd_wlan_measures(struct ifnet *ifp) { return wlan_of(ifp)->measures; }
+
+void bsd_wlan_measure(struct ifnet *ifp) {
+  /* A driver that asks its firmware does when asked about a node, as ifconfig(8) has it. */
+  struct ieee80211_nodereq node;
+  memset(&node, 0, sizeof(node));
+  memcpy(node.nr_macaddr, ((struct ieee80211com *)ifp)->ic_bss->ni_macaddr, IEEE80211_ADDR_LEN);
+  wlan_ioctl(ifp, SIOCG80211NODE, &node);
 }
 
 void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status) {

@@ -1,0 +1,66 @@
+Pass on the rate the firmware says it sends at.
+
+bwfm_update_node looks the rate up in net80211's tables, which have none of
+802.11ax's, and only at 20 MHz. The layer is now told the rate as it is and
+the width of the channel.
+
+--- a/sys/dev/ic/bwfm.c
++++ b/sys/dev/ic/bwfm.c
+@@ -48,6 +48,8 @@
+ #include <dev/ic/bwfmvar.h>
+ #include <dev/ic/bwfmreg.h>
+ 
++#include "wlan.h"	/* DesktopOS: bsd_wlan_set_rate */
++
+ /* #define BWFM_DEBUG */
+ #ifdef BWFM_DEBUG
+ #define DPRINTF(x)	do { if (bwfm_debug > 0) printf x; } while (0)
+@@ -65,6 +67,7 @@
+ void	 bwfm_stop(struct ifnet *);
+ void	 bwfm_iff(struct bwfm_softc *);
+ void	 bwfm_watchdog(struct ifnet *);
++int	 bwfm_chan_width(struct bwfm_softc *);
+ void	 bwfm_update_node(void *, struct ieee80211_node *);
+ void	 bwfm_update_nodes(struct bwfm_softc *);
+ int	 bwfm_ioctl(struct ifnet *, u_long, caddr_t);
+@@ -702,6 +705,30 @@
+ 	return -1;
+ }
+ 
++/* DesktopOS: the width in MHz of the channel the firmware is on, or 20 */
++int
++bwfm_chan_width(struct bwfm_softc *sc)
++{
++	uint32_t spec;
++
++	if (bwfm_fwvar_var_get_int(sc, "chanspec", &spec))
++		return 20;
++	if (sc->sc_io_type == BWFM_IO_TYPE_D11N)
++		return (spec & BWFM_CHANSPEC_D11N_BW_MASK) ==
++		    BWFM_CHANSPEC_D11N_BW_40 ? 40 : 20;
++	switch (spec & BWFM_CHANSPEC_D11AC_BW_MASK) {
++	case BWFM_CHANSPEC_D11AC_BW_40:
++		return 40;
++	case BWFM_CHANSPEC_D11AC_BW_80:
++		return 80;
++	case BWFM_CHANSPEC_D11AC_BW_160:
++	case BWFM_CHANSPEC_D11AC_BW_8080:
++		return 160;
++	default:
++		return 20;
++	}
++}
++
+ void
+ bwfm_update_node(void *arg, struct ieee80211_node *ni)
+ {
+@@ -744,6 +771,9 @@
+ 	txrate = le32toh(sta.tx_rate); /* in kbit/s */
+ 	if (txrate == 0xffffffff) /* Seen this happening during association. */
+ 		return;
++	/* DesktopOS: net80211's tables lack most of the rates */
++	bsd_wlan_set_rate(&ic->ic_if, (uint64_t)txrate * 1000,
++	    bwfm_chan_width(sc));
+ 
+ 	if ((le32toh(sta.flags) & BWFM_STA_VHT_CAP)) {
+ 		int mcs, ss;
