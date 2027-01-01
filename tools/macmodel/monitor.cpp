@@ -12,6 +12,7 @@
 #include "pcie.h"
 #include "power.h"
 #include "powerchip.h"
+#include "processors.h"
 #include "smc.h"
 #include "storage.h"
 
@@ -769,6 +770,13 @@ void handleRegister(uint64_t *registers, uint32_t syndrome) {
     if (read && (target != 31)) {
       registers[target] = 0;
     }
+  } else if (encoding == encode(3, 5, 15, 5, 0)) {
+    // CYC_OVRD_EL1.
+    if (!read) {
+      writeWaitMode(thisProcessor(), value);
+    } else if (target != 31) {
+      registers[target] = readWaitMode(thisProcessor());
+    }
   } else {
     fail("an access to a system register, syndrome", syndrome);
   }
@@ -805,17 +813,19 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     return (address >= base) && (address < base + size);
   };
 
-  // Only the board's IOMMU and the mailboxes have registers of 64 bits, and only PCI's
-  // configuration space ones of fewer than 32.
+  // Only the board's IOMMU, the mailboxes and what sets the processors' speed have registers of 64
+  // bits, and only PCI's configuration space ones of fewer than 32.
   auto iommu = within(kBoardIommu, 0x1000);
   auto storage = isStorage(address);
   auto smc = isSmc(address);
   auto pcie = isPcie(address);
+  auto cluster = isCluster(address);
   auto size = 1u << ((syndrome >> 22) & 3);
   auto wide = size == 8;
-  if (!(syndrome & kValid) || !((size == 4) || (wide && (iommu || storage || smc)) ||
-                                (!wide && isPcieConfiguration(address)))) {
-    fail("an access that is not one 32-bit register's, at", address);
+  if (!(syndrome & kValid) ||
+      !(((size == 4) && !cluster) || (wide && (iommu || storage || smc || cluster)) ||
+        (!wide && isPcieConfiguration(address)))) {
+    fail("an access that is not one register's, at", address);
   }
 
   checkMemoryType(address, isPcieWindow(address));
@@ -848,6 +858,8 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writeStorage(address, whole, wide) : void(result = readStorage(address, wide));
   } else if (pcie) {
     write ? writePcie(address, size, value) : void(result = readPcie(address, size));
+  } else if (cluster) {
+    write ? writeCluster(address, whole) : void(result = readCluster(address));
   } else {
     fail("an access to nothing, at", address);
   }
@@ -868,6 +880,10 @@ void secondary();
 void handleTrap(uint64_t *registers) {
   auto syndrome = static_cast<uint32_t>(READ_REGISTER("esr_el2"));
   switch (syndrome >> 26) {
+  case 0x01:
+    // WFI, which comes here only when it turns the processor's power off.
+    waitWithoutPower(registers);
+    break;
   case 0x18:
     handleRegister(registers, syndrome & 0x1ffffff);
     break;

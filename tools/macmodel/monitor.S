@@ -141,6 +141,17 @@ unexpected:
     bl handleUnexpected
     b .
 
+// What a processor without power does to its floating point registers.
+.global loseFloatingPoint
+loseFloatingPoint:
+    .irp n, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15
+    movi v\n\().16b, #0xad
+    .endr
+    .irp n, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31
+    movi v\n\().16b, #0xad
+    .endr
+    ret
+
 .bss
 .balign 16
 stacks:

@@ -106,38 +106,6 @@ void haltForever() {
 
 void completeWrites() { asm volatile("dsb sy" ::: "memory"); }
 
-void idleForever() {
-  for (;;) {
-    timerQueueIdle();
-
-    currentPcb()->idleStateEntries[0].fetch_add(1, std::memory_order_relaxed);
-    asm volatile("msr daifclr, #3\n"
-                 "wfi");
-  }
-}
-
-// Nothing describes deeper states on the boards here: PSCI's CPU_SUSPEND would need the
-// devicetree's idle-states, which neither has. Every processor waits in WFI.
-SystemCallError setIdleStates(unsigned, const IdleState *, size_t) {
-  return SystemCallError::kNoCall;
-}
-
-// Neither board's devicetree describes operating points, so frequencies stay as firmware set them.
-SystemCallError setPerformanceStates(unsigned, uint32_t, const PerformanceState *, size_t,
-                                     uint32_t) {
-  return SystemCallError::kNoCall;
-}
-
-void performanceSwitch(bool, bool, uint64_t) {}
-
-SystemCallError setPerformancePreference(PerformancePreference) { return SystemCallError::kNoCall; }
-
-SystemCallError readPerformanceLevels(SystemPerformanceLevels *, size_t, size_t &) {
-  return SystemCallError::kNoCall;
-}
-
-uint32_t referenceCycleMegahertz() { return 0; }
-
 // Neither board has a counter of the energy its processors use.
 SystemCallError readEnergy(SystemEnergyInfo &, SystemCoreEnergy *, size_t, size_t &) {
   return SystemCallError::kNoCall;

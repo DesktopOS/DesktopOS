@@ -22,15 +22,7 @@
 // (Intel's HWP), and counts the cycles it ran. See kernel/performance.md.
 namespace desktop::kernel {
 namespace {
-// How often a busy processor looks again, and the shortest window worth judging when it goes idle.
-// Shorter windows react faster and cost a timer interrupt each; these are Linux's ondemand defaults
-// in spirit, not measured here.
-constexpr uint64_t kSamplePeriod = 20000;
-constexpr uint64_t kShortestWindow = 5000;
-
-// Busy above this share of a window takes the fastest allowed state. Below it, the slowest state
-// that would have been busy at most this share.
-constexpr uint64_t kTargetPercent = 80;
+using governor::kSamplePeriod;
 
 // The vendor's performance control registers, the only ones this writes.
 constexpr uint32_t kAmdPerformanceControl = 0xc0010062;
@@ -124,17 +116,11 @@ bool accepts(uint32_t reg, uint64_t control) {
   return false;
 }
 
-// Charges the busy time since busySince to the state the processor ran in, and starts counting
-// again from `now`. Nothing while idle.
+// Charges the busy time since it was last charged to the state the processor ran in. Nothing while
+// idle.
 void settle(ProcessorPerformance &performance, uint64_t now) {
-  if (!performance.busySince || (now <= performance.busySince)) {
-    return;
-  }
-  auto elapsed = now - performance.busySince;
-  performance.busy += elapsed;
-  performance.work += elapsed * performance.states[performance.applied].frequency;
+  auto elapsed = performance.window.charge(now, performance.states[performance.applied].frequency);
   performance.busyIn[performance.applied].fetch_add(elapsed, std::memory_order_relaxed);
-  performance.busySince = now;
 }
 
 // Asks the hardware for the fastest allowed state while an interactive thread runs or the
@@ -153,28 +139,9 @@ void apply(ProcessorPerformance &performance) {
 // the processor itself, at timer level.
 void judge(ProcessorPerformance &performance, uint64_t now) {
   settle(performance, now);
-  auto elapsed = now - performance.windowStart;
-  auto busy = std::min(performance.busy, elapsed);
-
-  auto target = performance.limit;
-  if (elapsed && (busy * 100 < elapsed * kTargetPercent)) {
-    // The frequency at which this window's work would have kept the processor busy for the target
-    // share of it. The slowest state at least that fast.
-    auto needed = performance.work * 100 / (elapsed * kTargetPercent);
-    for (auto state = performance.count; state-- > performance.limit;) {
-      if (performance.states[state].frequency >= needed) {
-        target = state;
-        break;
-      }
-    }
-  }
-
-  performance.current = target;
+  performance.current =
+      performance.window.judge(performance.states, performance.count, performance.limit, now);
   apply(performance);
-
-  performance.windowStart = now;
-  performance.busy = 0;
-  performance.work = 0;
 }
 
 // The HWP request for the thread running: the whole range from the lowest performance to the
@@ -294,10 +261,8 @@ void install(void *context) {
   performance.reported.store(performance.applied, std::memory_order_relaxed);
 
   auto now = getMonotonicTicks();
-  performance.windowStart = now;
-  performance.busy = 0;
-  performance.work = 0;
-  performance.busySince = (pcb.currentThread != pcb.idleThread.get()) ? now : 0;
+  performance.window.restart(now);
+  performance.window.busySince = (pcb.currentThread != pcb.idleThread.get()) ? now : 0;
   apply(performance);
 }
 } // namespace
@@ -464,7 +429,7 @@ void performanceSwitch(bool toIdle, bool interactive, uint64_t now) {
 
   if (toIdle) {
     settle(performance, now);
-    performance.busySince = 0;
+    performance.window.busySince = 0;
 
     // The frequency matters only while running, so leaving the interactive state waits for the
     // next thread rather than costing a register write now.
@@ -472,7 +437,7 @@ void performanceSwitch(bool toIdle, bool interactive, uint64_t now) {
 
     // Going idle ends a window as well as a timer would, and lets the processor sleep through
     // what would have been the next look.
-    if (now - performance.windowStart >= kShortestWindow) {
+    if (performance.window.worthJudging(now)) {
       judge(performance, now);
     }
     if (performance.due) {
@@ -483,21 +448,14 @@ void performanceSwitch(bool toIdle, bool interactive, uint64_t now) {
   }
 
   // From one thread to another, or the running thread changing its class.
-  if (performance.busySince) {
+  if (performance.window.busySince) {
     settle(performance, now);
     performance.interactive = interactive;
     apply(performance);
     return;
   }
 
-  // A window that began long before this wake is mostly idle time that says nothing about the work
-  // starting now.
-  if (now - performance.windowStart >= kSamplePeriod) {
-    performance.windowStart = now;
-    performance.busy = 0;
-    performance.work = 0;
-  }
-  performance.busySince = now;
+  performance.window.begin(now);
   performance.interactive = interactive;
   apply(performance);
 
@@ -514,7 +472,7 @@ uint64_t performanceTimer(uint64_t now) {
   }
 
   judge(performance, now);
-  performance.due = performance.busySince ? now + kSamplePeriod : 0;
+  performance.due = performance.window.busySince ? now + kSamplePeriod : 0;
   return performance.due ? performance.due : kNoDeadline;
 }
 } // namespace desktop::kernel

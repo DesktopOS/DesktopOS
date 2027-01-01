@@ -164,6 +164,10 @@ void idleForever() {
       // interrupt ends the state even with interrupts disabled.
       (void)readPort8(static_cast<uint16_t>(chosen.address));
       break;
+
+    case IdleEntry::kWait:
+      // setIdleStates takes none.
+      break;
     }
 
     record(pcb, state, getMonotonicTicks() - started);

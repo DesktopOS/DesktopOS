@@ -624,8 +624,7 @@ loader_devicetree_native_test = executable(
 test('loader devicetree', loader_devicetree_native_test)
 
 # The kernel's choice of idle state, against the XPS 13's states and the patterns of idle periods
-# that shaped it. Neither QEMU machine gives its processors deep idle states, so a run never
-# chooses between them.
+# that shaped it. Of QEMU's machines only the Mac model gives its processors more than one.
 idle_choice_native_test = executable(
   'idle-choice-test',
   files('kernel/kernel/idlechoice_test.cpp'),
@@ -637,6 +636,20 @@ idle_choice_native_test = executable(
   ] + first_party_warning_flags,
 )
 test('idle state choice', idle_choice_native_test)
+
+# The kernel's choice of a processor's frequency, and that of a cluster of them, which QEMU shows
+# nothing of outside the Mac model.
+governor_native_test = executable(
+  'governor-test',
+  files('kernel/kernel/governor_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'kernel/include',
+  ] + first_party_warning_flags,
+)
+test('processor speed choice', governor_native_test)
 
 # The reader every ARM machine's description comes through, with what the virt board's tree has none
 # of. Built for either architecture, since it touches no hardware.

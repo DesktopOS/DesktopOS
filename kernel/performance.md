@@ -9,7 +9,8 @@ frequency, within limits and with a preference the kernel gives them; see
 [Hardware-controlled performance](#hardware-controlled-performance). Elsewhere
 on x86-64 the kernel chooses from the states firmware describes, as the rest of
 this page explains until that section. Boost (AMD's core performance boost) is
-left as firmware set it; only the base performance states are chosen.
+left as firmware set it; only the base performance states are chosen. On a Mac the
+kernel chooses in the same way for [each cluster](#clusters) of processors.
 
 ## Who decides what
 
@@ -43,7 +44,9 @@ processor that is faster than the limit down to it.
 The kernel decides, in [arch/x86_64/performance.cpp](arch/x86_64/performance.cpp),
 from how much of a recent window the processor spent busy, meaning not in its
 idle thread. The scheduler reports each switch between idle and busy
-(`performanceSwitch`), so busy time is exact.
+(`performanceSwitch`), so busy time is exact. The arithmetic is in
+[include/kernel/governor.h](include/kernel/governor.h), tested on the build machine
+([kernel/governor_test.cpp](kernel/governor_test.cpp)).
 
 - A window is judged when the processor goes idle, if it is at least 5 ms long.
   While the processor stays busy, a timer judges it every 20 ms. The timer is
@@ -90,6 +93,55 @@ On the laptop (x86_64 test build, kept logs of 2026-10-01), `ui-demo`'s paint to
 5.6-5.9 ms with interactive threads, as it did with `pstates=0`, and it drew every
 refresh while the pointer moved. Without them it took 9.5 ms, and 11 ms while the pointer
 moved, which halved its frame rate.
+
+## Clusters
+
+The processors of an Apple chip are in clusters, and a cluster's run at one frequency: on
+an M1 Pro, two efficient ones in one and the eight fast ones in two of four. The
+devicetree has a node for each cluster's registers, which each processor names in
+`performance-domains`, and the processor's table of speeds (`operating-points-v2`). The
+kernel takes each speed's frequency and its level, the number the registers know it by,
+from there and uses no others. The voltage for each level is the chip's own. With
+`pstates=0` on the boot command line it leaves the registers alone.
+
+Each processor is judged by its own windows, [as above](#choosing-a-state), and the
+cluster runs at the fastest state any of them calls for
+([include/kernel/speed_cluster.h](include/kernel/speed_cluster.h)):
+
+- It goes to a faster state as soon as one wants it, and to a slower one only when a
+  window is judged, so the frequency does not follow threads that take turns.
+- A processor that goes idle counts for 20 ms more with what its last window called for.
+- While all of them are idle the state stays as it is for 100 ms. After that the next
+  processor of another cluster to go idle asks for the slowest, since none of its own is
+  running that could.
+- While a processor runs an [interactive thread](#interactive-threads), the cluster is at
+  least at the fastest state all its processors can keep up at once, which leaves out those
+  the table marks `turbo-mode`.
+- While the preference is `kPerformance`, it stays at the fastest.
+
+A cluster takes up to 56 µs to change, and is not asked for another state meanwhile. The
+processor that wanted it asks again 60 µs later, from its timer interrupt. The registers
+can be reached from any processor, so the one that decides writes them
+([arch/aarch64/performance.cpp](arch/aarch64/performance.cpp)), under the cluster's lock.
+
+`cpu.N.pstate` is the cluster's state for each of its processors, and `cpu.N.pstateK.time`
+the time that one was busy at each. The chip holds the fastest states back while several
+processors run, and a busy processor's state says what was asked for. The suite's
+`useMacProcessors` keeps a processor busy and looks for that time at its fastest state.
+
+On a 16-inch MacBook Pro with an M1 Pro, loops of `zsh` took the times below, and the machine
+the power that `sysctl sensors` gives as Total System Power (aarch64 production build on its
+charger, the panel lit, 2027-01-01). `pstates=0` leaves the fast processors at 1980 MHz, where
+m1n1 puts them.
+
+| | `pstates=0` | Chosen |
+|---|---|---|
+| One loop of 4 million turns | 2.2 s | 1.4 s |
+| Ten at once, of 8 million each, five times over | 5.1 to 5.7 s | 3.4 to 4.5 s |
+| Power meanwhile | 30 W | 53 to 55 W |
+
+Idle after that load, it drew 10.8 W with the clusters left at their fastest, and 10.6 W at
+their slowest.
 
 ## Hardware-controlled performance
 
@@ -175,7 +227,8 @@ without a switch reports its counts as of its last one.
 
 ## Limitations
 
-- x86-64 only. Neither aarch64 board's devicetree describes operating points.
+- On aarch64, only the registers of the M1's generation are known. QEMU's virt board
+  describes no speeds.
 - HWP has run on one machine, the XPS 13 DX13260, with an x86_64 production build
   on battery (2026-12-01). `sysctl cpu` read each request as described: minimum 1,
   maximum 50 and 52 on the performance cores and 34 on the efficient ones,

@@ -12,15 +12,19 @@
 #include <cstddef>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/governor.h>
 
 namespace desktop {
 struct SystemPerformanceLevels;
 }
 
 namespace desktop::kernel {
+struct ClusterGovernor;
 
-// One processor's frequency governor. Only that processor reads or writes it, at timer level, so a
-// timer interrupt cannot land in the middle of an update. See kernel/performance.md.
+// One processor's frequency governor. Where each processor has a frequency of its own, only that
+// processor reads or writes it, at timer level, so a timer interrupt cannot land in the middle of
+// an update. Where several share one, their cluster's lock covers all of it but `due`. See
+// kernel/performance.md.
 struct ProcessorPerformance {
   PerformanceState states[kMaxPerformanceStates] = {};
   unsigned count = 0;
@@ -36,13 +40,12 @@ struct ProcessorPerformance {
   // Whether the thread running is interactive.
   bool interactive = false;
 
-  // The window busy time is measured over: when it started, the busy time in it so far, the work
-  // done in it (busy microseconds times MHz, since the frequency can change within a window), and
-  // when the processor last left its idle thread or changed state, or zero while idle.
-  uint64_t windowStart = 0;
-  uint64_t busy = 0;
-  uint64_t work = 0;
-  uint64_t busySince = 0;
+  // The window its busy time is measured over.
+  governor::Window window;
+
+  // Where processors share a frequency, those this one shares it with, and when it last went idle.
+  ClusterGovernor *cluster = nullptr;
+  uint64_t idleSince = 0;
 
   // When the governor next looks while the processor stays busy, or zero.
   uint64_t due = 0;
@@ -71,17 +74,18 @@ struct ProcessorPerformance {
 };
 
 // Gives processor `number` its states, as systemPerformanceStates describes them, after checking
-// them against what this processor can do. Architecture-specific: aarch64 returns kNoCall.
+// them against what this processor can do. Architecture-specific: aarch64 returns kNoCall, and has
+// the states the devicetree gives.
 SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
                                      const PerformanceState *states, size_t count, uint32_t limit);
 
 // Called on the processor that is switching when it goes from a thread to its idle thread
 // (`toIdle`) or back, or when the running thread's interactivity changes: by the scheduler, and by
-// a thread changing its own latency class. A no-op without states, and on aarch64.
+// a thread changing its own latency class. A no-op without states.
 void performanceSwitch(bool toIdle, bool interactive, uint64_t now);
 
 // Sets how every processor trades speed for power, as systemPerformancePreference describes.
-// Architecture-specific: aarch64 returns kNoCall.
+// Architecture-specific: aarch64 returns kNoCall without states.
 SystemCallError setPerformancePreference(PerformancePreference preference);
 
 // What systemPerformanceLevels reports, at most `capacity` processors, their count in `count`.

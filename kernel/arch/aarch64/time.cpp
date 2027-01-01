@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <arch/context.h>
 #include <arch/interrupt_controller.h>
+#include <arch/performance.h>
 #include <arch/time.h>
 #include <atomic>
 #include <kernel/clockpage.h>
@@ -151,6 +152,12 @@ bool timerIsr(void *) {
   auto look = placementTimer(now);
   if (look < deadline.load()) {
     deadline.store(look);
+  }
+
+  // And the frequency governor, which judges how busy the processor is.
+  auto speed = performanceTimer(now);
+  if (speed < deadline.load()) {
+    deadline.store(speed);
   }
 
   // And the scheduler's look for starving threads.

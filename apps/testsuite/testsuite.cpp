@@ -15253,15 +15253,13 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
     expect("performance states for no processor", performance.results().getUnknown(),
            static_cast<int64_t>(desktop::SystemCallError::kNotFound));
   }
-  expect("a performance preference that does not exist",
-         performance.results().getUnknownPreference(),
-         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
 #else
   expect("performance states", performance.results().getInvalidRegister(),
          static_cast<int64_t>(desktop::SystemCallError::kNoCall));
-  expect("a performance preference", performance.results().getUnknownPreference(),
-         static_cast<int64_t>(desktop::SystemCallError::kNoCall));
 #endif
+  expect("a performance preference that does not exist",
+         performance.results().getUnknownPreference(),
+         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
 
   executor.stop();
 }
@@ -38239,6 +38237,7 @@ int useUserVolumes();
 int measureCrypto();
 int useTimeZones();
 int useHostName();
+int useMacProcessors();
 int useMacSmc();
 int useUserName();
 int useUnicodeLocale();
@@ -39477,6 +39476,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useMacSsd", useMacSsd)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMacProcessors", useMacProcessors)) {
     return result;
   }
 

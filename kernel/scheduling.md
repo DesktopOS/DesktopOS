@@ -376,13 +376,20 @@ then, so with `hwp=0` no processor has a capacity and placement stays off. On th
 13 DX13260 the performance cores read 50 and 52, the second being the favored core,
 and the efficient cores 34.
 
+On aarch64 they come from the devicetree
+([performance.cpp](arch/aarch64/performance.cpp)). `capacity-dmips-mhz` says how much work
+each processor does per cycle against the others. Where it differs, those with the most are
+big and the rest little. A processor's capacity is that times its
+[highest frequency](performance.md#clusters), scaled to 1024 for the largest: on an M1 Pro,
+1024 for the fast processors and 456 for the efficient ones.
+
 Once every processor has started, the machine is taken as hybrid if both kinds are
 present and every processor's kind and capacity are known. The kernel then logs
 `Placement: threads are placed by class across processors P50 P52 E34 E34 E34 E34.`
 Where a processor gave its kind but the machine is not taken as hybrid, the kernel
 logs the first processor whose kind or capacity is unknown instead. `hybrid=0` on the
 boot command line leaves placement off, for measuring against.
-aarch64 reads no kinds; no board here has two. `sysctl` reports each processor's
+`sysctl` reports each processor's
 `cpu.N.kind` and `cpu.N.capacity` ([services/stats.md](../services/stats.md)).
 
 Capacity alone could not tell the kinds apart: an Intel processor of one kind can have

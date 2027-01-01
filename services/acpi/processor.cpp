@@ -296,6 +296,8 @@ const char *entryName(IdleEntry entry) {
     return "mwait";
   case IdleEntry::kIoRead:
     return "port read";
+  case IdleEntry::kWait: // aarch64's own
+    break;
   }
   return "?";
 }

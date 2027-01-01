@@ -16,6 +16,9 @@ each other. It is no evidence that the hardware is as written.
 - **Ten processors**, two efficient and eight fast, with an M1 Pro's affinities, part
   numbers and capacities. Each waits on a spin table. There is no PSCI: a call to firmware
   stops the run.
+- **Three clusters' speeds**, which the kernel chooses with the registers a Mac has for them. The
+  speed chosen changes nothing in how fast the model runs. A processor that turns its power off to
+  wait for an interrupt loses its general and floating point registers, as a Mac's may.
 - **An AIC2** for wired lines, numbered past 1,024, which gives each line to whichever
   started processor is next. The timers and the interrupts between processors are FIQs,
   raised through Apple's IPI registers.
@@ -65,6 +68,9 @@ that turns notices on and the one that turns the wireless card's power on. It co
 anything of the power chip's but [the values there are to
 use](../../services/devicetree/devicetree.md#the-power-chip), a change to the bits beside
 one, and the machine turned off before the chip was told that it stops in order.
+
+For the processors it covers a speed a cluster does not have, one asked for while the last is still
+being changed to, and a wait without power with interrupts on.
 
 For the SSD it covers a coprocessor stopped while awake or given memory its filter does not allow, a
 command whose entry in the controller's filter does not match it or whose identifier is still in use,
@@ -127,6 +133,7 @@ may, so memory given back without telling it stays within the device's reach and
 | [smc.cpp](smc.cpp) | The SMC |
 | [powerchip.cpp](powerchip.cpp) | The power chip and its bus |
 | [pcie.cpp](pcie.cpp) | The PCIe host, its IOMMUs and the device behind it |
+| [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 
 The GIC delivers to the kernel directly. What the Mac raises as a FIQ is in the GIC's group

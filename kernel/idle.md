@@ -4,7 +4,7 @@ When a processor has nothing to run, its idle thread waits for an interrupt.
 Until it is told otherwise, an x86-64 processor halts (`HLT`, ACPI C1) and an
 aarch64 processor waits in `WFI`. Halting stops the core's clock but leaves it
 powered. The deeper states firmware describes power the core down, but leaving
-one takes much longer.
+one takes much longer. A Mac's processors have [one the kernel knows](#a-macs-processors).
 
 ## Who decides what
 
@@ -105,6 +105,30 @@ gives its processors deep states, so a test run does not exercise it.
 processor to the first `N + 1` states, so `idledepth=0` keeps them out of deep
 states. It is for asking whether a fault needs deep states.
 
+## A Mac's processors
+
+On an M1's processors, two bits of a register of their own (`CYC_OVRD`) say what `WFI` does:
+stop the clock, or turn the processor's power off. Without power the processor keeps its
+stack pointer and system registers and loses its general registers, so the kernel saves the
+ones its caller needs on the stack first (`waitWithoutPower` in
+[arch/aarch64/kernel.S](arch/aarch64/kernel.S)). What a thread had in them, and in its
+floating point registers, is in its trap frame from the switch to the idle thread.
+
+The devicetree says which processors these are, and the kernel gives them two states as they
+start ([arch/aarch64/idle.cpp](arch/aarch64/idle.cpp)). The second takes 10 µs to leave, by
+OpenBSD's figure, so it pays for itself in 30. The kernel chooses between them
+[as above](#choosing-a-state), with interrupts masked from the choice until the period has
+been measured. A masked interrupt still ends the wait.
+
+Any other aarch64 processor waits in `WFI` with interrupts enabled, and its waits are counted
+but not timed. The suite's `useMacProcessors` looks for time spent without power, and
+[the Mac model](../tools/macmodel/README.md) has the processor lose its registers.
+
+A 16-inch MacBook Pro with an M1 Pro drew 10.5 W idle at the desktop, and 13.9 W with
+`idledepth=0 pstates=0` (Total System Power in `sysctl sensors`, aarch64 production build on
+its charger, the panel lit and Wi-Fi joined, 2027-01-01). With `pstates=0` alone it drew
+10.6 W, so nearly all of the difference is the processors' own power.
+
 ## Seeing what happened
 
 `systemProcessorInfo` reports, per processor and per state, how many times the
@@ -126,8 +150,8 @@ that address space (see `invalidateUserTlb` in
   ([acpi.md](../services/acpi/acpi.md#processor-idle-states)).
 - `_CST` is read once, at startup. Firmware that changes the table later (with
   notification `0x81`) is not followed.
-- aarch64 has no deeper states. PSCI `CPU_SUSPEND` would need the devicetree's
-  `idle-states`, which neither board here provides.
+- On aarch64 only an M1's processors have a deeper state. PSCI `CPU_SUSPEND` would need the
+  devicetree's `idle-states`, which no board here provides.
 - The governor has not been tuned against measurements. Whether a residency of
   three exit latencies and three of eight short periods are right for any machine
   is unknown.

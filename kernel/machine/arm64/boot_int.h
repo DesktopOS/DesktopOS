@@ -9,6 +9,7 @@
 #pragma once
 #include <algorithm>
 #include <arch/boot.h>
+#include <arch/performance.h>
 #include <cstring>
 #include <desktop/boot_source.h>
 #include <desktop/devicetree.h>
@@ -85,6 +86,10 @@ void initializeWatchdog(const MemoryRange &registers);
 // which exceeds `capacity` if they did not fit.
 size_t devicetreeProcessors(const FdtHeader *fdt, ProcessorDescription *processors,
                             size_t capacity);
+
+// What each cluster of processors can run at, of those whose registers the kernel knows. Returns
+// how many there are.
+size_t devicetreeSpeeds(const FdtHeader *fdt, SpeedDescription *clusters, size_t capacity);
 
 // How to start processors through PSCI: whether its conduit is hvc or smc, and the CPU_ON function
 // ID, left alone if the tree gives none. False if the tree describes no PSCI.

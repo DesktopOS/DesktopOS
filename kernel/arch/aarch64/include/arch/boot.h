@@ -67,6 +67,16 @@ struct ProcessorDescription {
   // Where the processor waits for the address to start at, for one the firmware left spinning
   // rather than off. Zero for one PSCI starts.
   physaddr_t releaseAddress = 0;
+
+  // How much the processor does per cycle against the machine's others, or zero if not said.
+  uint32_t workPerCycle = 0;
+
+  // The `identifier` of the SpeedDescription it runs by, or zero.
+  uint32_t speeds = 0;
+
+  // Whether it is one that can turn its own power off while it waits for an interrupt, as Apple's
+  // M1 generation does.
+  bool turnsOffToWait = false;
 };
 
 // The most processors the kernel starts: ProcessorControlBlock::ipiRequesters has a bit for each.

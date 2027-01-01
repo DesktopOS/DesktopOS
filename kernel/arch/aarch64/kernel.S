@@ -86,3 +86,59 @@ switchThread:
 .cfi_def_cfa_offset 0
     ret
 .cfi_endproc
+
+// Waits for an interrupt with this processor's power off: void waitWithoutPower(). Called with
+// interrupts masked. An Apple processor keeps its system registers and its stack pointer. It loses
+// its general registers, and nothing says it keeps the floating point ones, so what the caller is
+// owed of both is on the stack meanwhile.
+//
+// The register is CYC_OVRD, whose bits 25:24 say what WFI does: two leaves the power on, and three
+// lets it go. It is put back after, for the other waits.
+.balign 4
+.global waitWithoutPower
+.type waitWithoutPower,@function
+waitWithoutPower:
+.cfi_startproc
+    stp x29, x30, [sp, #-176]!
+.cfi_def_cfa_offset 176
+.cfi_offset x29, -176
+.cfi_offset x30, -168
+    stp x18, x19, [sp, #16]
+    stp x20, x21, [sp, #32]
+    stp x22, x23, [sp, #48]
+    stp x24, x25, [sp, #64]
+    stp x26, x27, [sp, #80]
+    str x28, [sp, #96]
+    stp d8, d9, [sp, #112]
+    stp d10, d11, [sp, #128]
+    stp d12, d13, [sp, #144]
+    stp d14, d15, [sp, #160]
+
+    mrs x0, s3_5_c15_c5_0
+    orr x0, x0, #(3 << 24)
+    msr s3_5_c15_c5_0, x0
+    isb
+    dsb sy
+    wfi
+
+    mrs x0, s3_5_c15_c5_0
+    bic x0, x0, #(1 << 24)
+    msr s3_5_c15_c5_0, x0
+    isb
+
+    ldp x18, x19, [sp, #16]
+    ldp x20, x21, [sp, #32]
+    ldp x22, x23, [sp, #48]
+    ldp x24, x25, [sp, #64]
+    ldp x26, x27, [sp, #80]
+    ldr x28, [sp, #96]
+    ldp d8, d9, [sp, #112]
+    ldp d10, d11, [sp, #128]
+    ldp d12, d13, [sp, #144]
+    ldp d14, d15, [sp, #160]
+    ldp x29, x30, [sp], #176
+.cfi_def_cfa_offset 0
+.cfi_restore x29
+.cfi_restore x30
+    ret
+.cfi_endproc

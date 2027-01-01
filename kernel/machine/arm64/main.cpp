@@ -346,6 +346,11 @@ static void startProcessors() {
   }
 
   desktop::kernel::boot::startProcessors(processors, count);
+
+  static SpeedDescription speeds[8];
+  auto clusters = std::min(devicetreeSpeeds(Devicetree, speeds, countof(speeds)), countof(speeds));
+  initializePerformance(processors, count, speeds, clusters);
+  initializeIdle(processors, count);
 }
 
 // What stops and restarts the machine, and starts its processors: PSCI, or on a Mac, which has
@@ -408,6 +413,7 @@ int initializationThread(void *context) {
   fairSchedulingSelfTest();
   prioritySelfTest();
   placementSelfTest();
+  performanceSelfTest();
 #endif
 
   startLockupWatchdog();

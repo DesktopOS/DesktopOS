@@ -53,10 +53,16 @@ SCREEN_WIDTH, SCREEN_HEIGHT = 3456, 2234
 SCREEN_STRIDE = SCREEN_WIDTH * 4
 SCREEN_MEMORY = 0x2000000
 
-# An M1 Pro's processors: affinity, core name and relative capacity.
-PROCESSORS = [(0x00000 + n, "icestorm", 714) for n in range(2)] + [
-    (0x10000 | cluster << 8 | n, "firestorm", 1024) for cluster in (1, 2) for n in range(4)
+# An M1 Pro's processors: affinity, core name, what each does per cycle against the others, and cluster.
+PROCESSORS = [(0x00000 + n, "icestorm", 714, 0) for n in range(2)] + [
+    (0x10000 | cluster << 8 | n, "firestorm", 1024, cluster) for cluster in (1, 2) for n in range(4)
 ]
+
+# What each kind runs at, in MHz, from its first level, and how many of the last only some of a cluster's processors
+# reach at once. tools/macmodel/processors.cpp has the clusters' registers.
+EFFICIENT_SPEEDS = [600, 972, 1332, 1704, 2064]
+FAST_SPEEDS = [600, 828, 1056, 1296, 1524, 1752, 1980, 2208, 2448, 2676, 2904, 3036, 3132, 3168, 3228]
+SPEED_TABLES = [(EFFICIENT_SPEEDS, 0), (FAST_SPEEDS, 3)]
 
 # Interrupt specifiers: kind, die, number, flags. The board's wired line n is the Mac's kWiredLines + n; see
 # monitor.cpp.
@@ -73,6 +79,9 @@ CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
 SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
+
+# The speed tables' numbers, and the clusters'.
+SPEEDS, CLUSTERS = 24, 26
 KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
 LEVEL_LOW = 8
 
@@ -577,9 +586,28 @@ def devicetree(
             enable_method="spin-table",
             cpu_release_addr=wide(MEMORY_BASE + index * 8),
             capacity_dmips_mhz=capacity,
+            operating_points_v2=SPEEDS + bool(cluster),
+            performance_domains=CLUSTERS + cluster,
             more={"device_type": "cpu"},
         )
-        for index, (affinity, core, capacity) in enumerate(PROCESSORS)
+        for index, (affinity, core, capacity, cluster) in enumerate(PROCESSORS)
+    ]
+    speeds = [
+        Node(
+            f"opp-table-{number}",
+            *(
+                Node(
+                    f"opp{level:02}",
+                    opp_hz=wide(megahertz * 1000000),
+                    opp_level=level,
+                    **({"turbo_mode": True} if level > len(table) - boosted else {}),
+                )
+                for level, megahertz in enumerate(table, 1)
+            ),
+            compatible="operating-points-v2",
+            phandle=SPEEDS + number,
+        )
+        for number, (table, boosted) in enumerate(SPEED_TABLES)
     ]
     transports = [
         Node(
@@ -640,6 +668,16 @@ def devicetree(
             interrupts=interrupt(1097),
             status="okay",
         ),
+        *(
+            Node(
+                f"cpufreq@{0x210E20000 + cluster * 0x1000000:x}",
+                compatible=["apple,t6000-cluster-cpufreq", "apple,t8103-cluster-cpufreq", "apple,cluster-cpufreq"],
+                reg=wide(0x210E20000 + cluster * 0x1000000, 0x1000),
+                phandle=CLUSTERS + cluster,
+                more={"#performance-domain-cells": 0},
+            )
+            for cluster in range(3)
+        ),
         *keyboard(bool(screen)),
         *controller(),
         *(storage() if ssd else []),
@@ -671,6 +709,7 @@ def devicetree(
             | address_cells,
         ),
         Node("cpus", *processors, more={"#address-cells": 2, "#size-cells": 0}),
+        *speeds,
         Node(f"memory@{MEMORY_BASE:x}", reg=wide(MEMORY_BASE, memory), more={"device_type": "memory"}),
         Node(
             "timer",
@@ -744,7 +783,7 @@ def build(output: str) -> None:
         def run(tool: str, *arguments: str) -> None:
             subprocess.run([os.path.join(TOOLCHAIN, tool), *arguments], check=True, cwd=work)
 
-        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie")
+        parts = ("monitor", "power", "input", "coprocessor", "storage", "smc", "powerchip", "pcie", "processors")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")

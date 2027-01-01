@@ -220,6 +220,10 @@ size_t devicetreeProcessors(const FdtHeader *fdt, ProcessorDescription *processo
       auto release = node.property("cpu-release-addr");
       processor.releaseAddress = release.number(0, release.cells());
     }
+    processor.workPerCycle = node.cell("capacity-dmips-mhz", 0);
+    processor.speeds = node.cell("performance-domains", 0);
+    processor.turnsOffToWait =
+        node.compatible("apple,icestorm") || node.compatible("apple,firestorm");
 
     if (found < capacity) {
       processors[found] = processor;
@@ -227,6 +231,64 @@ size_t devicetreeProcessors(const FdtHeader *fdt, ProcessorDescription *processo
     ++found;
     return false;
   });
+  return found;
+}
+
+// A cluster's registers are a node, which its processors refer to as their performance domain. What
+// they can run at is a table each refers to, with a node under it for each speed.
+size_t devicetreeSpeeds(const FdtHeader *fdt, SpeedDescription *clusters, size_t capacity) {
+  size_t found = 0;
+  forEachNode(fdt, [&](const DevicetreeNode &node) {
+    // The M1's, whose layout the M1 Pro and Max have too.
+    SpeedDescription cluster;
+    cluster.identifier = node.phandle();
+    if (node.compatible("apple,t8103-cluster-cpufreq") && node.enabled() && cluster.identifier &&
+        node.registers(0, cluster.registers.start, cluster.registers.size)) {
+      if (found < capacity) {
+        clusters[found] = cluster;
+      }
+      ++found;
+    }
+    return false;
+  });
+
+  for (size_t index = 0; index < std::min(found, capacity); ++index) {
+    auto &cluster = clusters[index];
+    uint32_t table = 0;
+    forEachNode(fdt, [&](const DevicetreeNode &node) {
+      if (node.cell("performance-domains", 0) != cluster.identifier) {
+        return false;
+      }
+      table = node.cell("operating-points-v2", 0);
+      return true;
+    });
+    if (!table) {
+      continue;
+    }
+
+    forEachNode(fdt, [&](const DevicetreeNode &node) {
+      if (!node.parent() || (node.parent()->phandle() != table)) {
+        return false;
+      }
+      auto frequency = node.property("opp-hz");
+      if (cluster.count < kMaxPerformanceStates) {
+        auto &state = cluster.states[cluster.count];
+        state.frequency = static_cast<uint32_t>(frequency.number(0, frequency.cells()) / 1000000);
+        state.power = node.cell("opp-microwatt", 0) / 1000;
+        state.control = node.cell("opp-level", 0);
+
+        // The table has the slowest first, and the ones only some of the processors reach at once
+        // last.
+        if (node.property("turbo-mode")) {
+          ++cluster.sustained;
+        }
+      }
+      ++cluster.count;
+      return false;
+    });
+    std::reverse(cluster.states,
+                 cluster.states + std::min<size_t>(cluster.count, kMaxPerformanceStates));
+  }
   return found;
 }
 

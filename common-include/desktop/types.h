@@ -146,6 +146,10 @@ enum class IdleEntry : uint32_t {
   // A byte read from I/O port `address`, which the chipset turns into the state: ACPI's SystemIO
   // entries in _CST.
   kIoRead = 2,
+
+  // WFI on aarch64, which the kernel has states of its own for and no program gives it. `address`
+  // is zero to stop the processor's clock and one to turn its power off.
+  kWait = 3,
 };
 
 // The most idle states a processor can be given, and so the length of the per-state figures in
@@ -165,7 +169,7 @@ struct IdleState {
 
 // The most performance states a processor can be given, and so the length of the per-state figures
 // in SystemProcessorInfo.
-inline constexpr size_t kMaxPerformanceStates = 8;
+inline constexpr size_t kMaxPerformanceStates = 16;
 
 // Reported for a processor that was given no performance states.
 inline constexpr uint32_t kNoPerformanceState = ~uint32_t{0};
