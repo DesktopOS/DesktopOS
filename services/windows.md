@@ -87,7 +87,9 @@ are still sampled in place.
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
 into a raster surface over the display's framebuffer, and a pass sends all of its damaged
 rectangles in one `Output.flush`, which the driver shows together. A failed flush marks
-every rectangle damaged again, since it does not say which reached the screen.
+every rectangle damaged again, since it does not say which reached the screen. A pass starts once
+the last flush is answered, which [a Mac's display](../drivers/README.md#a-macs-built-in-display)
+does when the picture is on the screen, so there the passes follow its refreshes.
 
 The compositor makes these pagesets but the client pays for them: each buffer's charge is
 passed with `pagesetCharge`, before the client gets its handle, to the payer of the
@@ -425,7 +427,7 @@ picture:
 
 While another program's image is shown, the compositor leaves it alone rather than fight
 for the screen. On the CPU, though, its next flush still shows the framebuffer again, as
-`Output.flush` always does. AMD, Intel, VirtioGpu and FirmwareFb implement `Output.showing`
+`Output.flush` always does. AMD, Intel, VirtioGpu, AppleDcp and FirmwareFb implement `Output.showing`
 with the shared `display::Showing` ([showing.h](../user-include/display/showing.h)).
 
 On the laptop on 2026-09-30, composing on the GPU, the desktop came back as soon as the
@@ -471,7 +473,7 @@ compositor converts to the 120ths everything below it counts in
   `Settings set system.display.scale 1.5` changes it.
 
 A display's size is not known where its EDID gives none, where it has no EDID, as the
-firmware's framebuffer has none, and where the output is a window on a host
+firmware's framebuffer and a Mac's panel have none, and where the output is a window on a host
 (`OutputInfo.emulated` in [display.capnp](../drivers/display.capnp)), as a virtual
 machine's is. QEMU gives such a window an EDID, but with nothing from the host to go by it
 makes the size up, at 100 pixels per inch whatever the host's screen.
@@ -2380,7 +2382,8 @@ resource, which the host shows as inactive output. The firmware framebuffer can 
 so the backlight stays on. The AMD driver blanks the pipe and switches the panel's backlight off;
 see [the backlight](../drivers/amdgpu/README.md#the-backlight). The Intel driver switches off
 the backlight, the pipe and the panel's link and power; see
-[Blanking](../drivers/intelgpu/README.md#blanking).
+[Blanking](../drivers/intelgpu/README.md#blanking). A Mac's panel is
+[turned off](../drivers/README.md#a-macs-built-in-display).
 
 A display that refuses `blank` turns blanking off for the rest of the Compositor's run, and a
 warning says so.
@@ -2401,8 +2404,8 @@ quarter of a percent ([brightness.h](compositor/brightness.h)).
 
 At startup the Compositor applies the saved brightness and asks the first output's display for its
 own, which says whether it has a backlight. A display without one answers `kNoCall`, as does
-`Compositor.brightness` from then on; only the AMD and Intel GPU drivers' built-in panels have
-one. If the settings cannot be read, the brightness is the level firmware left, as the percentage
+`Compositor.brightness` from then on; only the built-in panels of the AMD and Intel GPU drivers and
+of [a Mac](../drivers/README.md#a-macs-built-in-display) have one. If the settings cannot be read, the brightness is the level firmware left, as the percentage
 that maps to it. `Compositor.brightness` waits for that first answer. It
 asks again, and sends the brightness again, whenever the first output shows another display, as the
 AMD driver's does when it lights the panel after starting with the lid closed.

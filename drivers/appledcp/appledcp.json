@@ -1,0 +1,8 @@
+{
+  "program": "AppleDcp",
+  "services": ["driver.apple-dcp"],
+  "devices": ["dt:apple,t6000-dcp"],
+  "class": "display",
+  "dma": 0,
+  "priority": "above-normal"
+}

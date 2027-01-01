@@ -9,8 +9,8 @@ coprocessor. A driver of such a device shares what is here.
 | [protocol.cpp](protocol.cpp) | What every coprocessor says and is answered, without the mailbox. `protocol_test.cpp` checks it on the build machine |
 | [coprocessor.cpp](coprocessor.cpp) | The mailbox and its interrupt, and starting, stopping and talking to a coprocessor |
 
-[AppleNvme](../README.md#an-apple-processors-ssd) and [AppleSmc](../README.md#a-macs-smc) are behind
-one. The register and message layouts agree with OpenBSD's and Linux's drivers.
+[AppleNvme](../README.md#an-apple-processors-ssd), [AppleSmc](../README.md#a-macs-smc) and
+[AppleDcp](../README.md#a-macs-built-in-display) are behind one. The register and message layouts agree with OpenBSD's and Linux's drivers.
 
 ## Starting and stopping
 

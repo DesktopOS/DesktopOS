@@ -18811,12 +18811,15 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
   executor.stop();
 }
 
+// What a display's mode has to be: the one firmware set, the one QEMU's virtio display is given, or
+// whatever its driver says, as where it leaves out part of the panel.
+enum class ExpectedMode { kFirmware, kConfigured, kOwn };
+
 // Exercise the selected display's first output through the same shared-memory contract as the
-// compositor. `firmware` is a display in the mode firmware set, which must match the firmware's
-// handoff.
+// compositor.
 static desktop::base::Task displayCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Output::Client &display, int &failures,
-                                         bool firmware) {
+                                         ExpectedMode expected) {
   auto mode = co_await display.modeRequest().send();
   if (!mode.ok()) {
     debugf("  asking for the mode failed with %ld.\n", static_cast<long>(mode.status()));
@@ -18838,7 +18841,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  if (firmware) {
+  if (expected == ExpectedMode::kFirmware) {
     auto tablePages = desktop::base::PagesetRef::deviceTable();
     auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, tablePages.size());
     auto address = mapping.map(tablePages, tablePages.size(), desktop::MemoryPermissions::kRead,
@@ -18851,7 +18854,8 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
       desktop::base::logError("Display mode does not match the firmware handoff.");
       ++failures;
     }
-  } else if ((width != DESKTOP_DISPLAY_WIDTH) || (height != DESKTOP_DISPLAY_HEIGHT)) {
+  } else if ((expected == ExpectedMode::kConfigured) &&
+             ((width != DESKTOP_DISPLAY_WIDTH) || (height != DESKTOP_DISPLAY_HEIGHT))) {
     desktop::base::logError("Display mode differs from the configured QEMU virtio mode.");
     ++failures;
   }
@@ -24364,7 +24368,7 @@ static int useDisplay() {
   }
 
   int failures = 0;
-  bool firmware = false;
+  auto expected = ExpectedMode::kConfigured;
   desktop::base::Channel device;
 
   {
@@ -24373,7 +24377,7 @@ static int useDisplay() {
     desktop::rpc::DeviceRegistry::Client devices(transport);
     transport.start();
     executor.spawn([](desktop::base::Executor &executor,
-                      desktop::rpc::DeviceRegistry::Client &devices, bool &firmware,
+                      desktop::rpc::DeviceRegistry::Client &devices, ExpectedMode &expected,
                       int &failures) -> desktop::base::Task {
       auto request = devices.describeRequest();
       request.setClass("display");
@@ -24383,13 +24387,18 @@ static int useDisplay() {
         ++failures;
       } else {
         auto name = response.results().getDevices()[0].getDriver();
-        // The AMD driver shows the surface firmware left, in firmware's mode.
-        firmware = (std::string_view(name.cStr()) == "driver.firmware-framebuffer") ||
-                   (std::string_view(name.cStr()) == "driver.amdgpu");
+        // The AMD driver shows the surface firmware left, in firmware's mode. A Mac's leaves out
+        // the rows beside its camera.
+        std::string_view driver(name.cStr());
+        if ((driver == "driver.firmware-framebuffer") || (driver == "driver.amdgpu")) {
+          expected = ExpectedMode::kFirmware;
+        } else if (driver == "driver.apple-dcp") {
+          expected = ExpectedMode::kOwn;
+        }
         desktop::base::logInfo("Display test driver: %s", name.cStr());
       }
       executor.stop();
-    }(executor, devices, firmware, failures));
+    }(executor, devices, expected, failures));
     executor.run();
     executor.spawn(openDevice(executor, devices, "display/0", device, failures));
     executor.run();
@@ -24419,7 +24428,7 @@ static int useDisplay() {
                                        desktop::rpc::Output::kInterfaceId);
   desktop::rpc::Output::Client display(transport);
   transport.start();
-  executor.spawn(displayCaller(executor, display, failures, firmware));
+  executor.spawn(displayCaller(executor, display, failures, expected));
   executor.run();
 
   transport.close();

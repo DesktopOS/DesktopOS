@@ -143,8 +143,8 @@ the machine. The hardware watchdog then resets it, where there is one.
 A panic draws its report into the framebuffer firmware handed the loader
 ([console.cpp](kernel/console.cpp)), so it is on the screen until the restart
 only while the display shows that framebuffer. A display driver that scans out
-buffers of its own, as the [AMD GPU driver](../drivers/amdgpu/README.md#the-display-engine)
-and the Intel one do once they present, leaves the report where nothing shows
+buffers of its own, as the [AMD GPU driver](../drivers/amdgpu/README.md#the-display-engine),
+the Intel one and [a Mac's](../drivers/README.md#a-macs-built-in-display) do once they present, leaves the report where nothing shows
 it, and the screen keeps the last frame the display was given. Before panics
 restarted the machine, that hid every panic on the XPS 13 DX13260, whose
 hardware watchdog does not count: the machine froze for good, with nothing on

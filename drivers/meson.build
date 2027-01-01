@@ -134,7 +134,7 @@ if ps2_drivers
 endif
 
 # The drivers of an Apple laptop: its SSD and its SMC, which are coprocessors (drivers/README.md), and
-# its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
+# its display, its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
 # (drivers/i2c.md#spi). Its PCIe host is PciBus's, but for bringing up the ports. Its USB-C ports are
 # AppleUsb's to bring up as AppleTypeC, over AppleI2c, says what is in them, and their controllers
 # Xhci's (drivers/README.md#a-macs-usb-c-ports).
@@ -145,6 +145,15 @@ if arch == 'aarch64'
       'firmware/pins.cpp',
       'pcibus/appleports.cpp',
       'registers/registers.cpp',
+    ),
+    'AppleDcp': files(
+      'appledcp/appledcp.cpp',
+      'appledcp/attributes.cpp',
+      'appledcp/calls.cpp',
+      'appledcp/engine.cpp',
+      'registers/registers.cpp',
+      'rtkit/coprocessor.cpp',
+      'rtkit/protocol.cpp',
     ),
     'AppleGpio': files('applegpio/applegpio.cpp'),
     'AppleI2c': files('applei2c/applei2c.cpp', 'firmware/firmware.cpp', 'firmware/pins.cpp'),
@@ -184,6 +193,7 @@ if arch == 'aarch64'
     ),
   }
   program_schemas += {
+    'AppleDcp': ['device', 'devicetree', 'gpio', 'display', 'service_registry', 'logger'],
     'AppleGpio': ['device', 'devicetree', 'gpio', 'service_registry', 'logger'],
     'AppleI2c': ['device', 'devicetree', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
     'AppleNvme': ['device', 'devicetree', 'gpio', 'block', 'sensors', 'service_registry', 'logger'],
@@ -234,6 +244,7 @@ if arch == 'aarch64'
     ],
   }
   service_programs += [
+    'AppleDcp',
     'AppleGpio',
     'AppleI2c',
     'AppleNvme',
@@ -244,6 +255,7 @@ if arch == 'aarch64'
     'AppleUsb',
   ]
   package_manifests += files(
+    'appledcp/appledcp.json',
     'applegpio/applegpio.json',
     'applei2c/applei2c.json',
     'applenvme/applenvme.json',
@@ -629,6 +641,15 @@ apple_usb_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple USB-C port', apple_usb_test)
+
+# How a Mac's display coprocessor is called, what it says of its display and how bright the panel is.
+apple_dcp_test = executable(
+  'apple-dcp-test',
+  files('appledcp/display_test.cpp', 'appledcp/calls.cpp', 'appledcp/attributes.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple display coprocessor', apple_dcp_test)
 
 # Which blocks of a Mac's SSD its driver lets be written.
 write_guard_test = executable(

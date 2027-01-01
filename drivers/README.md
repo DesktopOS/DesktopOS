@@ -278,7 +278,7 @@ suite's suspend tests fail on it; see
 
 A suspend to idle leaves the power on, so whether a device rests is its driver's and
 its bus's doing. A driver that would refuse a suspend to RAM answers `keepsPower`,
-as IntelGpu and FirmwareFb do. Every other driver's resume brings its device back
+as IntelGpu, AppleDcp and FirmwareFb do. Every other driver's resume brings its device back
 from having lost its power, so PciBus, which the manager asks after all of them, puts
 their functions in D3hot. One that is armed to wake the machine is already there. A
 function left in D0 can keep the processor package out of its deep idle states.
@@ -338,7 +338,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | HID touchpad and touchscreen | Nothing | Selects the input mode again |
 | AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
 | IntelGpu | To idle only, refusing a suspend to RAM: darkens its outputs as blanking does; flushes gather their rectangles, and a buffer presented meanwhile is held | Lights them again with the whole frame, or the buffer held, unless blanked, and a monitor only if it is still there; see [intelgpu/README.md](intelgpu/README.md#suspending) |
-| Firmware framebuffer | Refuse | |
+| Firmware framebuffer, a Mac's display | Refuse | |
 
 The firmware framebuffer refuses because waking leaves the display engine unprogrammed
 and FirmwareFb knows only the framebuffer's memory. AmdGpu lights its panel again
@@ -1324,7 +1324,7 @@ is added. On x86, hardware mode also replaces virtio-gpu with an OVMF-initialize
 standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md), which tests the UEFI display handoff
 without relying on a QEMU-specific display driver. The virt board keeps virtio-gpu. The
-[Mac model](../tools/macmodel/README.md) has a panel the loader left lit, a
+[Mac model](../tools/macmodel/README.md) has its built-in display with the coprocessor that runs it, a
 MacBook's own keyboard and touchpad in place of the USB keyboard, and its SSD in place of the
 NVMe disk.
 
@@ -1516,6 +1516,42 @@ register 0xd050, read every 20 µs on a port with only a USB 2 keyboard in it).
 
 A port carries USB 2 and USB 3. Of a display, USB4 or Thunderbolt in it only the USB 2 beside them works.
 The controller is behind [IOMMUs](../kernel/iommu.md) of its own.
+
+## A Mac's built-in display
+
+[AppleDcp](appledcp/appledcp.cpp) handles `dt:apple,t6000-dcp`, the [coprocessor](rtkit/README.md) that
+runs the panel of a MacBook Pro with an M1 Pro: its power, its modes, its light and what is on it. The
+boot loader leaves it running with the screen lit, and the driver takes it over from there. It
+presents the class `display`, with one output that has a backlight, in the fastest mode of the panel's
+own size, which is 3456×2234 at 120 Hz on the 16-inch model.
+
+- **Calls.** The coprocessor and the driver call functions of each other's through a megabyte of memory
+  they share ([calls.h](appledcp/calls.h)). Which functions there are and what they take
+  ([messages.h](appledcp/messages.h)) belongs to one version of Apple's firmware, macOS 13.5's. The boot
+  loader says which version a Mac has, and the driver declines any other. Then, as when the coprocessor
+  does not start, [FirmwareFb](firmwarefb/README.md) shows the boot loader's screen.
+- **Pictures.** A client draws in a frame of ordinary memory, and the driver keeps two pictures of it that
+  take turns on the screen. A flush copies what changed to the one that is not shown, has the coprocessor
+  show that from the next vertical update, and is answered once it has. So nothing tears, and a client
+  that draws a frame after each answer draws one for each update. On the 16-inch model a copy of the whole
+  screen takes about 6.7 ms of the 8.3 there are, and frames that change all of it come at about 80 a
+  second (2027-01-01, 120 of them timed in the driver).
+- **The camera.** The rows beside it, which the boot loader counts (`apple,notch-height`), are left black
+  and are no part of the output.
+- **Color.** The pictures are sRGB, which the coprocessor converts to the panel's colors. There is no
+  cursor plane and no color transform: `setCursor`, `moveCursor` and `setColor` answer `kNoCall`.
+- **Light.** The panel is lit from 2 to 500 cd/m², rising evenly with the level ([light.h](appledcp/light.h)).
+  A change goes with the next picture, or alone if there is none.
+- **Blanking** turns the panel off, which takes about 0.1 s, and lighting it again about 0.2 s.
+- **Memory.** The coprocessor, its DMA and the display are behind [IOMMUs](../kernel/iommu.md) that are
+  locked and translate already when the kernel starts.
+
+A coprocessor that crashes or does not answer within 2 s is lost until the machine restarts. The driver
+then ends, [which restarts it](#when-a-driver-ends). Another coprocessor runs the HDMI port, and nothing
+drives it.
+
+What does not need the coprocessor is tested on the build machine (`meson test "Apple display
+coprocessor"`), and the rest on [the Mac model](../tools/macmodel/README.md) with `--hardware`.
 
 ## A Mac's SMC
 
