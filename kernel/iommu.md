@@ -441,6 +441,8 @@ From Linux on the XPS 13 DX13260, captured on 2026-11-29, with DMAR decoded as t
 - **The units** offer four-level tables alone, 256 domains, 2 MB and 1 GB pages, x2APIC destinations
   and scalable mode, and have one fault register each. None is coherent: a table's stores have to be
   written back. Only the last can force snooping.
+- **Off at the hand-off.** Firmware leaves all three off, with the root table it gave them still
+  set.
 - **Linux** on that capture remapped interrupts and left DMA untranslated, its distribution's
   default.
 
@@ -506,6 +508,12 @@ From Linux on the XPS 13 DX13260, captured on 2026-11-29, with DMAR decoded as t
   bind that did not reset it, and is refused after a later one that did.
 - **The HP** runs with its unit translating every PCI device, the GPU included, and remapping
   their interrupts, with no fault logged (2026-12-30).
+- **The XPS** runs with its three units translating every device bound and remapping their
+  interrupts (2026-12-31). The display and all six of the GPU's engines work through its unit, 2 MB
+  pages and compression included, in the checks IntelGpu makes as it starts
+  ([On the laptop](../drivers/intelgpu/README.md#on-the-laptop)). One fault is logged at boot: the
+  xHCI controller at 00:14.0 reads an address firmware had given it, between its driver letting it
+  master the bus and resetting it.
 - **Cost under HVF.** On 2026-11-09, on an M4 Mac mini under HVF with QEMU 11.1.2, comparing
   `tools/run.py test aarch64 --headless --fresh` with and without `--iommu`:
   - The whole suite took 104.3 s without and 104.3 and 104.5 s with, over two runs each.
