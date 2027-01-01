@@ -373,11 +373,13 @@ void powerChip(const Tree &tree) {
   auto panics = tree.chipValue(restarter, "panic_count");
   auto setting = tree.chipValue(restarter, "pm_setting");
   check("two in a byte, and another", failed && panics && setting);
-  check("one of more than a byte", !tree.chipValue(restarter, "rtc_offset"));
+  auto offset = tree.chipValue(restarter, "rtc_offset");
+  check("one of more than a byte",
+        offset && (offset->address == 0x1411) && !offset->shift && (offset->bits == 48));
   check("one that is something else", !tree.chipValue(restarter, "clock"));
   check("a name the node does not have", !tree.chipValue(restarter, "fault_shadow"));
   check("a node with none", !tree.chipValue("/soc/smc@290400000", "boot_stage"));
-  if (!stage || !stayOff || !failed || !panics || !setting) {
+  if (!stage || !stayOff || !failed || !panics || !setting || !offset) {
     return;
   }
 
@@ -385,10 +387,15 @@ void powerChip(const Tree &tree) {
   Chip chip;
   chip.bytes = {{0x6001, 0x2f}, {0x6002, 0x21}, {0x600f, 0xa5}, {0x1405, 0x12}};
   chip.leave(0x12345678);
-  uint8_t value = 0;
+  for (uint8_t byte = 0; byte < 6; ++byte) {
+    chip.bytes[static_cast<uint16_t>(0x1411 + byte)] = static_cast<uint8_t>(byte + 1);
+  }
+  uint64_t value = 0;
   check("reading one, past an old answer",
         (readChip(chip, *stage, value) == kSuccess) && (value == 0x2f));
   check("reading some of a byte", (readChip(chip, *panics, value) == kSuccess) && (value == 2));
+  check("reading several bytes",
+        (readChip(chip, *offset, value) == kSuccess) && (value == 0x060504030201));
   check("reading writes nothing", chip.writes.empty());
 
   check("setting a bit", writeChip(chip, *stayOff, 1) == kSuccess);
@@ -405,6 +412,7 @@ void powerChip(const Tree &tree) {
   constexpr auto kDenied = SystemCallError::kAccessDenied;
   check("a value that is not to be read", readChip(chip, *setting, value) == kDenied);
   check("nor set", writeChip(chip, *setting, 0) == kDenied);
+  check("one that is only read", writeChip(chip, *offset, 0) == kDenied);
   check("one set to what it is not to be", writeChip(chip, *stage, 1) == kDenied);
   check("one with bits that are not its own",
         writeChip(chip, {stayOff->bus, stayOff->chip, 0x600f, 2, 1}, 1) == kDenied);

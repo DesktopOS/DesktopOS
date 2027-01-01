@@ -422,8 +422,9 @@ std::optional<uint32_t> Tree::clock(const std::string &path, uint32_t index) con
 
 std::optional<ChipValue> Tree::chipValue(const std::string &path, const char *name) const {
   // The chip's address on its bus is followed by a cell that is zero for a chip of its own, and a
-  // value is in a layout under the chip, a byte at an address, or some of a byte's bits.
-  auto valueAt = [](const DevicetreeNode &cell) -> std::optional<ChipValue> {
+  // value is in a layout under the chip, a few bytes at an address, or some of one byte's bits.
+  constexpr uint64_t kMostBytes = sizeof(uint64_t);
+  auto valueAt = [&](const DevicetreeNode &cell) -> std::optional<ChipValue> {
     auto layout = cell.parent();
     auto chip = layout ? layout->parent() : nullptr;
     auto bus = chip ? chip->parent() : nullptr;
@@ -433,19 +434,20 @@ std::optional<ChipValue> Tree::chipValue(const std::string &path, const char *na
     uint64_t length = 0;
     if (!bus || !layout->compatible("fixed-layout") || !chip->compatible("apple,maverick-pmic") ||
         !bus->compatible("apple,spmi") || !bus->registers(0, registers, size) ||
-        !cell.range(0, address, length) || (address > UINT16_MAX) || (length != 1)) {
+        !cell.range(0, address, length) || !length || (length > kMostBytes) ||
+        (address > UINT16_MAX + 1 - length)) {
       return std::nullopt;
     }
     auto place = chip->property("reg");
     auto bits = cell.property("bits");
     if ((place.cells() != 2) || (place.cell(0) > 0xf) || place.cell(1) ||
-        (bits && ((bits.cells() != 2) || (bits.cell(0) > 7) || !bits.cell(1) ||
+        (bits && ((length != 1) || (bits.cells() != 2) || (bits.cell(0) > 7) || !bits.cell(1) ||
                   (bits.cell(1) > 8 - bits.cell(0))))) {
       return std::nullopt;
     }
     return ChipValue{registers, static_cast<uint8_t>(place.cell(0)), static_cast<uint16_t>(address),
                      static_cast<uint8_t>(bits ? bits.cell(0) : 0),
-                     static_cast<uint8_t>(bits ? bits.cell(1) : 8)};
+                     static_cast<uint8_t>(bits ? bits.cell(1) : 8 * length)};
   };
 
   std::optional<ChipValue> found;
@@ -469,10 +471,7 @@ std::vector<Child> Tree::children(const std::string &path) const {
   std::vector<Child> found;
   forEachNode(fdt_, [&](const DevicetreeNode &node) {
     if (node.parent() && node.parent()->isAt(path.c_str(), path.size()) && node.enabled()) {
-      auto identifiers = identifiersOf(node);
-      if (!identifiers.empty()) {
-        found.push_back({pathOf(node), std::move(identifiers), node.cell("reg", 0)});
-      }
+      found.push_back({pathOf(node), identifiersOf(node), node.cell("reg", 0)});
     }
     return false;
   });

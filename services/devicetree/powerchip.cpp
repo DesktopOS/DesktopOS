@@ -9,18 +9,19 @@
 #include "powerchip.h"
 
 #include <chrono>
+#include <optional>
 
 namespace desktop::devicetree {
 namespace {
 // The chip's place on its bus and the values in it there are to use: where each is, and the largest
-// it is set to. In order, they are the stage the last start reached, which is zero once the machine
-// stops in order; how many starts failed; how many panicked; and whether the machine is to stay
-// off.
+// it is set to, or nothing for one that is only read. In order, they are the stage the last start
+// reached, which is zero once the machine stops in order; how many starts failed; how many
+// panicked; whether the machine is to stay off; and what to add to the SMC's clock for the time.
 struct Allowed {
   uint16_t address;
   uint8_t shift;
   uint8_t bits;
-  uint8_t largest;
+  std::optional<uint8_t> largest;
 };
 constexpr uint8_t kChip = 0xf;
 constexpr Allowed kAllowed[] = {
@@ -28,6 +29,7 @@ constexpr Allowed kAllowed[] = {
     {0x6002, 0, 4, 0},
     {0x6002, 4, 4, 0},
     {0x600f, 3, 1, 1},
+    {0x1411, 0, 48, std::nullopt},
 };
 
 const Allowed *allowedFor(const ChipValue &which) {
@@ -40,6 +42,7 @@ const Allowed *allowedFor(const ChipValue &which) {
   return nullptr;
 }
 
+// Of a value in one byte, which every one that is written is.
 uint8_t maskOf(const ChipValue &which) {
   return static_cast<uint8_t>(((1u << which.bits) - 1) << which.shift);
 }
@@ -120,19 +123,29 @@ SystemCallError readByte(ChipBus &bus, const ChipValue &which, uint8_t &byte) {
 }
 } // namespace
 
-SystemCallError readChip(ChipBus &bus, const ChipValue &which, uint8_t &value) {
+SystemCallError readChip(ChipBus &bus, const ChipValue &which, uint64_t &value) {
   if (!allowedFor(which)) {
     return SystemCallError::kAccessDenied;
   }
-  uint8_t byte = 0;
-  auto status = readByte(bus, which, byte);
-  value = static_cast<uint8_t>((byte & maskOf(which)) >> which.shift);
-  return status;
+  value = 0;
+  auto at = which;
+  for (unsigned shift = 0; shift < which.bits; shift += 8, ++at.address) {
+    uint8_t byte = 0;
+    auto status = readByte(bus, at, byte);
+    if (status != SystemCallError::kSuccess) {
+      return status;
+    }
+    value |= uint64_t{byte} << shift;
+  }
+  if (which.bits < 8) {
+    value = (value & maskOf(which)) >> which.shift;
+  }
+  return SystemCallError::kSuccess;
 }
 
 SystemCallError writeChip(ChipBus &bus, const ChipValue &which, uint8_t value) {
   auto allowed = allowedFor(which);
-  if (!allowed || (value > allowed->largest)) {
+  if (!allowed || !allowed->largest || (value > *allowed->largest)) {
     return SystemCallError::kAccessDenied;
   }
 
@@ -147,7 +160,7 @@ SystemCallError writeChip(ChipBus &bus, const ChipValue &which, uint8_t value) {
     return status;
   }
 
-  uint8_t after = 0;
+  uint64_t after = 0;
   status = readChip(bus, which, after);
   if (status != SystemCallError::kSuccess) {
     return status;

@@ -68,7 +68,8 @@ struct PowerDomain {
 };
 
 // A value in the power chip of a Mac: the registers of the bus the chip is on, the chip's place on
-// it, and the value's byte in the chip and its bits in that.
+// it, and the value's first byte in the chip and its bits from there, which are whole bytes, least
+// significant first, or some of one byte's.
 struct ChipValue {
   uint64_t bus = 0;
   uint8_t chip = 0;

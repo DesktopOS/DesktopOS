@@ -358,7 +358,7 @@ base::rpc::Handled NodeService::reset(ResetContext context) {
 }
 
 base::rpc::Handled NodeService::chipValue(ChipValueContext context) {
-  uint8_t value = 0;
+  uint64_t value = 0;
   auto status = nodes_.withChip(
       path_, context.params().getName().cStr(),
       [&](ChipBus &bus, const ChipValue &which) { return readChip(bus, which, value); });
