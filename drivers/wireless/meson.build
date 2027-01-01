@@ -211,7 +211,9 @@ test_package_manifests += files('sim/wirelesssim.json')
 #   firmware/iwlwifi.
 #############################################################
 
-program_sources += {'Iwm': files('iwm/iwm.cpp', 'dma.cpp', 'temperature.cpp') + wireless_radio_sources}
+program_sources += {
+  'Iwm': files('iwm/iwm.cpp', 'dma.cpp', 'function.cpp', 'temperature.cpp') + wireless_radio_sources,
+}
 program_archives += {
   'Iwm': [
     static_library(
@@ -255,6 +257,7 @@ program_sources += {
     'iwlmld/he.cpp',
     'iwlmld/sar.cpp',
     'dma.cpp',
+    'function.cpp',
     'temperature.cpp',
     '../firmware/firmware.cpp',
   ) + wireless_radio_sources,

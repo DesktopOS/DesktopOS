@@ -70,7 +70,7 @@ void write32(volatile uint8_t *base, size_t offset, uint32_t value) {
 }
 } // namespace
 
-void Function::probe(volatile void *configuration) {
+void Function::probe(volatile void *configuration, bool table) {
   configuration_ = static_cast<volatile uint8_t *>(configuration);
   msixCapability_ = 0;
   msiCapability_ = 0;
@@ -90,12 +90,12 @@ void Function::probe(volatile void *configuration) {
   for (unsigned steps = 0; at && (steps < 64); ++steps) {
     auto capability = configuration_ + at;
     auto identifier = read8(capability, kCapabilityId);
-    if ((identifier == kCapabilityMsix) && !msixCapability_) {
-      auto table = read32(capability, kMsixTable);
+    if ((identifier == kCapabilityMsix) && table && !msixCapability_) {
+      auto place = read32(capability, kMsixTable);
       auto pending = read32(capability, kMsixPending);
       msixCapability_ = at;
-      msixBar_ = static_cast<uint8_t>(table & kMsixBarMask);
-      msixOffset_ = table & ~kMsixBarMask;
+      msixBar_ = static_cast<uint8_t>(place & kMsixBarMask);
+      msixOffset_ = place & ~kMsixBarMask;
       pendingBar_ = static_cast<uint8_t>(pending & kMsixBarMask);
       pendingOffset_ = pending & ~kMsixBarMask;
       msixTableSize_ = (read16(capability, kMsixControl) & kMsixTableSizeMask) + 1u;

@@ -25,7 +25,8 @@ struct Message {
 // function's windows.
 class Export Function {
 public:
-  void probe(volatile void *configuration);
+  // Without `table`, leaves out the function's MSI-X, for a device known to send only MSI.
+  void probe(volatile void *configuration, bool table = true);
 
   uint32_t neededRegisters() const { return needed_; }
 
