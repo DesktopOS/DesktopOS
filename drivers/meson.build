@@ -145,9 +145,10 @@ endif
 
 # The drivers of an Apple laptop: its SSD and its SMC, which are coprocessors (drivers/README.md), and
 # its display, its keyboard and touchpad, with the pin controllers and SPI controllers they are behind
-# (drivers/i2c.md#spi). Its PCIe host is PciBus's, but for bringing up the ports. Its USB-C ports are
-# AppleUsb's to bring up as AppleTypeC, over AppleI2c, says what is in them, and their controllers
-# Xhci's (drivers/README.md#a-macs-usb-c-ports).
+# (drivers/i2c.md#spi). AppleSound is its headphone jack and AppleAop the processor its microphones
+# are behind (drivers/audio.md#a-macs-sound). Its PCIe host is PciBus's, but for bringing up the
+# ports. Its USB-C ports are AppleUsb's to bring up as AppleTypeC, over AppleI2c, says what is in
+# them, and their controllers Xhci's (drivers/README.md#a-macs-usb-c-ports).
 if arch == 'aarch64'
   program_sources += {
     'PciBus': program_sources['PciBus'] + files(
@@ -155,6 +156,20 @@ if arch == 'aarch64'
       'firmware/pins.cpp',
       'pcibus/appleports.cpp',
       'registers/registers.cpp',
+    ),
+    'AppleAop': files(
+      'admac/admac.cpp',
+      'admac/recording.cpp',
+      'appleaop/appleaop.cpp',
+      'appleaop/endpoint.cpp',
+      'appleaop/microphones.cpp',
+      'audio/input.cpp',
+      'registers/companion.cpp',
+      'registers/memory.cpp',
+      'registers/registers.cpp',
+      'rtkit/coprocessor.cpp',
+      'rtkit/protocol.cpp',
+      'rtkit/rings.cpp',
     ),
     'AppleDcp': files(
       'appledcp/accelerator.cpp',
@@ -216,6 +231,21 @@ if arch == 'aarch64'
       'rtkit/coprocessor.cpp',
       'rtkit/protocol.cpp',
     ),
+    'AppleSound': files(
+      'admac/admac.cpp',
+      'admac/recording.cpp',
+      'applesound/applesound.cpp',
+      'applesound/clock.cpp',
+      'applesound/jack.cpp',
+      'applesound/port.cpp',
+      'audio/input.cpp',
+      'audio/output.cpp',
+      'firmware/firmware.cpp',
+      'firmware/pins.cpp',
+      'registers/companion.cpp',
+      'registers/memory.cpp',
+      'registers/registers.cpp',
+    ),
     'AppleSpi': files('applespi/applespi.cpp', 'firmware/firmware.cpp', 'firmware/pins.cpp'),
     'AppleSpiHid': files(
       'applespihid/applespihid.cpp',
@@ -235,6 +265,7 @@ if arch == 'aarch64'
     ),
   }
   program_schemas += {
+    'AppleAop': ['device', 'devicetree', 'audio', 'service_registry', 'logger'],
     'AppleDcp': [
       'device',
       'devicetree',
@@ -257,6 +288,17 @@ if arch == 'aarch64'
       'acpi',
       'power',
       'sensors',
+      'service_registry',
+      'logger',
+    ],
+    'AppleSound': [
+      'device',
+      'devicetree',
+      'audio',
+      'i2c',
+      'gpio',
+      'acpi',
+      'power',
       'service_registry',
       'logger',
     ],
@@ -298,24 +340,28 @@ if arch == 'aarch64'
   }
   program_extra_flags += {'AppleGpu': native_context_flags}
   service_programs += [
+    'AppleAop',
     'AppleDcp',
     'AppleGpio',
     'AppleGpu',
     'AppleI2c',
     'AppleNvme',
     'AppleSmc',
+    'AppleSound',
     'AppleSpi',
     'AppleSpiHid',
     'AppleTypeC',
     'AppleUsb',
   ]
   package_manifests += files(
+    'appleaop/appleaop.json',
     'appledcp/appledcp.json',
     'applegpio/applegpio.json',
     'applegpu/applegpu.json',
     'applei2c/applei2c.json',
     'applenvme/applenvme.json',
     'applesmc/applesmc.json',
+    'applesound/applesound.json',
     'applespi/applespi.json',
     'applespihid/applespihid.json',
     'appletypec/appletypec.json',
@@ -668,6 +714,37 @@ apple_smc_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('Apple SMC keys', apple_smc_test)
+
+# The clock, the port and the DMA controller of a Mac's sound, and what the codec of its headphone
+# jack is told.
+apple_sound_test = executable(
+  'apple-sound-test',
+  files(
+    'admac/admac.cpp',
+    'admac/recording.cpp',
+    'applesound/clock.cpp',
+    'applesound/port.cpp',
+    'applesound/sound_test.cpp',
+  ),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple sound', apple_sound_test)
+
+# How a Mac's always-on processor and its driver use each other's services, and what it is told of the
+# microphones.
+apple_aop_test = executable(
+  'apple-aop-test',
+  files(
+    'appleaop/aop_test.cpp',
+    'appleaop/endpoint.cpp',
+    'appleaop/microphones.cpp',
+    'rtkit/rings.cpp',
+  ),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('Apple always-on processor', apple_aop_test)
 
 # What the chip that runs a Mac's USB-C port says is in it, and the two registers of it that may be
 # written.

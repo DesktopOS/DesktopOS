@@ -46,7 +46,8 @@ Intel LPSS controller joins them with a repeated start, as Linux does there.
 A device's `GpioInt` connection (its interrupt, as a pin of a GPIO controller) is parsed
 and returned by `i2cDevices`. The controller driver passes it on through
 `I2cDevice.describe`, since the I2C bus carries no interrupts; see
-[GPIO interrupts](#gpio-interrupts).
+[GPIO interrupts](#gpio-interrupts). Where a devicetree describes the device, `I2cDevice.node` gives
+its driver the node, for its other pins and properties.
 
 ## The AMD MP2
 

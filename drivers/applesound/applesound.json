@@ -1,0 +1,10 @@
+{
+  "program": "AppleSound",
+  "services": ["driver.apple-sound"],
+  "uses": ["devices:gpio"],
+  "devices": ["dt:apple,t6000-mca", "dt:cirrus,cs42l84"],
+  "class": "audio-output",
+  "presents": ["audio-input"],
+  "dma": 0,
+  "priority": "high"
+}

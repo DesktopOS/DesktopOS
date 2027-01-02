@@ -584,12 +584,13 @@ std::vector<Listed> Service::microphones() const {
   return listed;
 }
 
-// How well each kind suits a program that names no microphone. A USB headset was plugged in to be
-// used. One over Bluetooth comes last, since headphones play no better than a telephone while it is
-// in use.
+// How well each kind suits a program that names no microphone. A headset was plugged in to be used.
+// One over Bluetooth comes last, since headphones play no better than a telephone while it is in
+// use.
 int rankOf(::AudioInput::InputKind kind) {
   switch (kind) {
   case ::AudioInput::InputKind::USB_HEADSET:
+  case ::AudioInput::InputKind::HEADSET:
     return 2;
   case ::AudioInput::InputKind::BLUETOOTH:
     return 0;

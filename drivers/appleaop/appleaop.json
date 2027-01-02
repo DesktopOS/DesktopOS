@@ -1,0 +1,8 @@
+{
+  "program": "AppleAop",
+  "services": ["driver.apple-aop"],
+  "devices": ["dt:apple,t6000-aop"],
+  "class": "audio-input",
+  "dma": 0,
+  "priority": "high"
+}

@@ -125,5 +125,7 @@ interface AudioInput {
     bluetooth @1;
     # A USB headset's, listed while it is connected.
     usbHeadset @2;
+    # A headset's in a jack that has a device to itself, listed while it is plugged in.
+    headset @3;
   }
 }

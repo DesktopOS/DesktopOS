@@ -302,6 +302,19 @@ public:
     co_return;
   }
 
+  base::rpc::Handled node(NodeContext context) override {
+    auto request = bus_.childRequest();
+    request.setName(name_.c_str());
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      context.fail(opened.status());
+      co_return;
+    }
+    context.handles.node = opened.handles.node.take();
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled describe(DescribeContext context) override {
     auto request = bus_.childRequest();
     request.setName(name_.c_str());

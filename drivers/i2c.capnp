@@ -1,6 +1,7 @@
 @0xd3b7a1c64e2f9058;
 
 using Gpio = import "/gpio.capnp";
+using Rpc = import "/base/rpc/desktop.capnp";
 
 # One device on an I2C bus, as the controller driver provides it to a class driver.
 #
@@ -21,4 +22,9 @@ interface I2cDevice {
   # The device's address, and its interrupt where firmware gives it one on a GPIO controller's pin.
   # The I2C bus carries no interrupts, so a device that has one is wired to some other controller.
   describe @1 () -> (address :UInt16, interrupt :Gpio.GpioInterrupt);
+
+  # The device's own node in the devicetree, which speaks DevicetreeNode
+  # (services/devicetree/devicetree.capnp), for the pins it names. kNotFound from a controller that
+  # firmware describes another way.
+  node @2 () -> (node :UInt32 $Rpc.handle(channel));
 }

@@ -3031,6 +3031,37 @@ license_notices = {
       '@INPUT@',
     ],
   ),
+  # What a Mac's sound takes from OpenBSD's aplaudio drivers, which is its ports, clocks and DMA
+  # controllers, and from Asahi Linux's soc/apple/aop, which is the processor its microphones are
+  # behind, with the rings drivers/appledcp uses too. Each file carries its notice.
+  'applesound': custom_target(
+    'applesound-notices',
+    output: 'applesound-notices.txt',
+    input: files(
+      'drivers/admac/admac.cpp',
+      'drivers/admac/admac.h',
+      'drivers/appleaop/endpoint.cpp',
+      'drivers/appleaop/endpoint.h',
+      'drivers/appleaop/microphones.cpp',
+      'drivers/appleaop/microphones.h',
+      'drivers/applesound/clock.cpp',
+      'drivers/applesound/clock.h',
+      'drivers/applesound/port.cpp',
+      'drivers/applesound/port.h',
+      'drivers/rtkit/rings.cpp',
+      'drivers/rtkit/rings.h',
+    ),
+    command: [
+      license_notices_tool,
+      '--title',
+      'Apple sound',
+      '--root',
+      src_root / 'drivers',
+      '--output',
+      '@OUTPUT@',
+      '@INPUT@',
+    ],
+  ),
 }
 if arch == 'x86_64'
   # What drivers/amdgpu takes from Linux's amdgpu: the GFX9 clear state, register offsets and

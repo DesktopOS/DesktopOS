@@ -1,15 +1,16 @@
 # Sound devices
 
-`VirtioSound`, [Hda](hda.md), [IntelAudio](intelaudio/README.md) and
-[UsbAudio](usbaudio.md) publish an `audio-output` device through Device Manager, and the
-[Bluetooth driver](bluetooth.md#audio-devices) one for each audio device it is paired with. The [Audio service](../services/audio.md)
-opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
+`VirtioSound`, [Hda](hda.md), [IntelAudio](intelaudio/README.md),
+[UsbAudio](usbaudio.md) and [AppleSound](#a-macs-sound) publish an `audio-output` device through
+Device Manager, and the [Bluetooth driver](bluetooth.md#audio-devices) one for each audio device it
+is paired with. The [Audio service](../services/audio.md) opens that class through `DeviceRegistry` and speaks [AudioOutput](audio.capnp);
 applications submit PCM through the service. A device that records is an `audio-input` one as
 well ([Recording](#recording)).
 The sections below describe VirtioSound; [HDA](hda.md) and
 [IntelAudio](intelaudio/README.md) describe their native controllers, routing, and DMA
 differences, and [UsbAudio](usbaudio.md), which copies samples from the pool into packets
-([output.h](audio/output.h)), its devices. All use the buffer lease and exclusive connection ownership rules below.
+([output.h](audio/output.h)), its devices, as AppleSound does. All use the buffer lease and exclusive
+connection ownership rules below.
 
 The [VirtioSound driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
@@ -178,10 +179,69 @@ in its private memory. [HDA](hda.md#inputs) lists its analog codec's microphones
 driver lists [a headset's](bluetooth.md#a-headsets-microphone) under the headset's name while it is
 connected, and says it is Bluetooth's, since recording from it changes how the headset sounds. Its
 recording ends when the computer sleeps, as its connection does. UsbAudio lists what a USB device
-records, and says whether it is a headset's.
+records, and says whether it is a headset's. AppleSound lists a headset plugged into
+[a Mac's jack](#a-macs-sound), and AppleAop [its built-in microphones](#a-macs-microphones) as one
+input. The two are devices of their own, so the first says that it is a headset's, which goes before
+the other.
 
 The [microphone service](../services/microphones.md) is the client of every one of them, and
 shares their sound between programs.
+
+## A Mac's sound
+
+[AppleSound](applesound/applesound.cpp) plays to what is plugged into the headphone jack of a MacBook
+Pro with an M1 Pro, and records from it if it has a microphone. The speakers are not driven: what
+keeps their amplifiers from damaging them is software, which there is none of here. No driver binds the
+amplifiers, and AppleSound uses none of their ports.
+
+```text
+memory ─DMA controller─> sound port ─I2S─> CS42L84 ─> jack
+       (admac.h)         (port.h, clock.h)  (jack.h, codec.h)
+```
+
+- **The sound ports** (`dt:apple,t6000-mca`) are four, of which the third is the jack's. Their device
+  comes with the DMA controller and the oscillators as [companions](../services/devicetree/devicetree.md#companions).
+  The port takes its bit clock from an oscillator that runs at 3.072 MHz, which is 64 bits for each of
+  48,000 frames a second, and sends that clock to the codec while something plays or records.
+- **The DMA controller** ([admac.h](admac/admac.h)) goes through pieces of memory it was given and
+  raises an interrupt after each. It holds four, and stands still with none. Playing is in pieces of 192
+  frames, 4 ms, three ahead. A recording's pieces are its periods, and it is told how many frames were
+  lost if it ever has none ([recording.h](admac/recording.h)).
+- **The codec** (`dt:cirrus,cs42l84`), on an I2C bus, is what says that a plug went in, by an
+  interrupt. The driver then gives a microphone power and lists `Headphones`, and `Headset microphone` if
+  something drew it. A headset has to be wired as phones' are, with the microphone on the sleeve. The
+  codec's converters are on only while they are used. A headset's microphone is recorded from with 20 dB
+  added.
+
+The machine's idle suspend stops both directions, which go on where they were after it.
+
+The registers follow OpenBSD's `aplmca.c`, `apldma.c` and `aplnco.c` (ISC), and what the codec is told
+agrees with Linux's driver.
+
+### A Mac's microphones
+
+[AppleAop](appleaop/appleaop.cpp) records from the three built-in microphones, which are
+behind the chip's always-on processor (`dt:apple,t6000-aop`), a [coprocessor](rtkit/README.md). It turns
+them on and off, filters them to 48,000 samples a second in floating point, and passes them to a DMA
+controller of its own. The driver:
+
+- changes four of the arguments the boot loader left in the processor's memory, one of which is how its
+  [rings](rtkit/README.md#rings) are laid out, and starts it;
+- opens its endpoints and waits for the service `aop-audio` ([endpoint.h](appleaop/endpoint.h)). The
+  others, such as the motion sensors', are not used;
+- tells that service the microphones' clocks and the filter, which is the one Asahi Linux uses
+  ([microphones.h](appleaop/microphones.h));
+- turns the microphones on as a recording starts, and off as it ends.
+
+The three become one, `Microphone`: their mean, without what is below 60 Hz and 30 dB louder, since a
+voice at the keyboard's distance is near -57 dB as they give it.
+
+The processor starts once. Were the driver to end, there would be no built-in microphones until the
+machine restarts.
+
+What needs no hardware is tested on the build machine (`meson test "Apple sound" "Apple always-on
+processor"`), and the rest on [the Mac model](../tools/macmodel/README.md) with `--hardware`, where
+`useAudio` plays to the jack and `useMicrophones` records from both.
 
 ## Trying sound
 
