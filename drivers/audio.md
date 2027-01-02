@@ -239,13 +239,17 @@ memory ─DMA controller─> two sound ports ─> six amplifiers ─> speakers
 - **The amplifiers** ([amplifier.h](applesound/amplifier.h)) make 15 dB over a volt of a sine at full
   scale, which is the number the protection works with too. They leave out what is below 50 Hz for a
   woofer and 800 Hz for a tweeter. The driver reads back what it told them as it starts. It reads what the
-  protection relies on again each time it turns them on. They are on only while an output plays.
+  protection relies on again each time it turns them on. They are on only while an output plays. Some of
+  what they are told is documented nowhere, and has the values Linux's driver writes.
+- **Faults.** An amplifier turns itself off over too much current, heat or too little voltage, and does not
+  try again by itself. The driver asks each of them for faults after it turned them on and after it turned
+  them off, and one is the end of all six.
 - **Pieces** are of 192 frames, 4 ms, three ahead ([speakers.h](applesound/speakers.h)). What was measured
   goes to the protection before more is played. If sound or measurements ran out, the driver stops and
   begins again, since the two no longer belong together.
-- **The end.** When the protection gives up, nothing moves, or an amplifier no longer does as it is told,
-  the driver drives low the pin that lets all six run. The speakers are not listed again until the driver
-  starts again.
+- **The end.** When the protection gives up, nothing moves, or an amplifier had a fault or no longer does
+  as it is told, the driver drives low the pin that lets all six run. The speakers are not listed again
+  until the driver starts again.
 
 If the driver ends or stands still, the DMA controller runs out after 12 ms. An amplifier leaves out a
 constant that is left on its input, and turns itself off without the port's clock.

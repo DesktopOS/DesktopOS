@@ -188,6 +188,11 @@ base::Async<bool> Amplifier::setUp(const speakers::Machine &machine, size_t spea
       co_return false;
     }
   }
+  for (const auto &setting : amplifier::sequence()) {
+    if (!co_await write(setting.page, setting.address, setting.value)) {
+      co_return false;
+    }
+  }
   co_return co_await check(settings);
 }
 
@@ -197,6 +202,25 @@ base::Async<bool> Amplifier::holds(const speakers::Machine &machine, size_t spea
 
 base::Async<bool> Amplifier::turn(amplifier::Power power) {
   co_return co_await write(0, amplifier::kPower, static_cast<uint8_t>(power));
+}
+
+base::Async<std::string> Amplifier::fault() {
+  uint8_t address = 0;
+  uint8_t flags = 0;
+  for (const auto &fault : amplifier::faults()) {
+    if (fault.address != address) {
+      auto value = co_await read(0, fault.address);
+      if (!value) {
+        co_return "it does not say how it is";
+      }
+      address = fault.address;
+      flags = *value;
+    }
+    if (flags & fault.bits) {
+      co_return fault.what;
+    }
+  }
+  co_return std::string();
 }
 
 Speakers::Speakers(base::Executor &executor, const speakers::Machine &machine, const Parts &parts,
@@ -275,7 +299,20 @@ base::Async<bool> Speakers::prepare() {
       }
     }
   }
-  co_return true;
+  (void)co_await pause(executor_, amplifier::kStartTime);
+  co_return !co_await failed();
+}
+
+// One that turned itself off leaves the other one of its enclosure to play alone.
+base::Async<bool> Speakers::failed() {
+  for (size_t i = 0; i < amplifiers_.size(); ++i) {
+    auto fault = co_await amplifiers_[i]->fault();
+    if (!fault.empty()) {
+      giveUp(std::string(machine_.speakers[i].name) + "'s amplifier turned itself off: " + fault);
+      co_return true;
+    }
+  }
+  co_return false;
 }
 
 base::Async<bool> Speakers::off() {
@@ -288,7 +325,9 @@ base::Async<bool> Speakers::off() {
     done = co_await each->turn(amplifier::Power::kOff) && done;
   }
   (void)co_await pause(executor_, amplifier::kOffTime);
-  co_return done;
+
+  // What they kept is from while they played or as they stopped.
+  co_return !co_await failed() && done;
 }
 
 base::Async<bool> Speakers::finish() {

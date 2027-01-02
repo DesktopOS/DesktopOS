@@ -69,7 +69,7 @@ std::vector<Setting> vital(const speakers::Machine &machine, size_t speaker) {
 
 std::vector<Setting> others(const speakers::Machine &machine, size_t speaker) {
   std::vector<Setting> settings{
-      {0, 0x06, 0x20, 0x20}, // after too much current it tries again
+      {0, 0x06, 0x30, 0x00}, // after too much current or heat it stays off
       {0, 0x35, kEveryBit, 0xb0}, {0, 0x6b, kEveryBit, 0x41}, {0, 0x76, kEveryBit, 0x00},
       {1, 0x33, kEveryBit, 0x80}, {1, 0x37, kEveryBit, 0x3a},
   };
@@ -95,5 +95,29 @@ std::vector<Setting> others(const speakers::Machine &machine, size_t speaker) {
   }
   settings.push_back({1, 0x45, 0x80, static_cast<uint8_t>(first ? 0x80 : 0x00)});
   return settings;
+}
+
+// Page 6 takes four bytes as one value and then steps on by itself, so that what is written to 0x16
+// the second time ends up in 0x1a.
+std::span<const Setting> sequence() {
+  static constexpr Setting kSequence[] = {
+      {0x06, 0x14, kEveryBit, 0x00}, {0x06, 0x15, kEveryBit, 0x13}, {0x06, 0x16, kEveryBit, 0x52},
+      {0x06, 0x17, kEveryBit, 0x00}, {0x06, 0x18, kEveryBit, 0xe4}, {0x06, 0x19, kEveryBit, 0x0c},
+      {0x06, 0x16, kEveryBit, 0xaa}, {0x06, 0x1b, kEveryBit, 0x00}, {0x06, 0x1c, kEveryBit, 0x12},
+      {0x06, 0x1d, kEveryBit, 0xa0}, {0x06, 0x1e, kEveryBit, 0xd8}, {0x06, 0x1f, kEveryBit, 0x00},
+      {0xfd, 0x0d, kEveryBit, 0x0d}, {0xfd, 0x6c, kEveryBit, 0x02}, {0xfd, 0x6d, kEveryBit, 0x0f},
+      {0xfd, 0x0d, kEveryBit, 0x00},
+  };
+  return kSequence;
+}
+
+std::span<const Fault> faults() {
+  static constexpr Fault kFaults[] = {
+      {0x49, 1u << 0, "it is too hot"},
+      {0x49, 1u << 1, "it gave too much current"},
+      {0x4a, 1u << 6, "its own settings are damaged"},
+      {0x4b, 1u << 5, "it gets too little voltage"},
+  };
+  return kFaults;
 }
 } // namespace desktop::apple_sound::amplifier

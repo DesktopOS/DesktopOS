@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 // What the Texas Instruments SN012776 that drives one of a Mac's speakers is told over I2C. It
@@ -46,7 +47,19 @@ struct Setting {
 // what it is sent, what it leaves out, and its slots. Asked for before every time it is turned on.
 std::vector<Setting> vital(const speakers::Machine &machine, size_t speaker);
 
-// What else a Mac's are told: how they take the battery's voltage falling, and values nobody has
-// documented.
+// What else a Mac's are told: how they take the battery's voltage falling, what they do after a
+// fault, and values nobody has documented.
 std::vector<Setting> others(const speakers::Machine &machine, size_t speaker);
+
+// More that nobody has documented, which is written in this order and not read back: some of it is
+// written twice, and some opens a page that is shut again at the end.
+std::span<const Setting> sequence();
+
+// A fault over which an amplifier turns itself off. It keeps the bit until the register is read.
+struct Fault {
+  uint8_t address;
+  uint8_t bits;
+  const char *what;
+};
+std::span<const Fault> faults();
 } // namespace desktop::apple_sound::amplifier

@@ -36,7 +36,7 @@
 // they measure, and the protection all of it goes through (drivers/speakers/README.md). See
 // drivers/audio.md#a-macs-speakers.
 namespace desktop::apple_sound {
-// One amplifier. Nothing is sent to it but by setUp, holds and turn.
+// One amplifier. Nothing is sent to it but by setUp, holds, turn and fault.
 class Amplifier {
 public:
   Amplifier(base::Executor &executor, std::string name, base::Channel transport);
@@ -56,6 +56,9 @@ public:
   base::Async<bool> holds(const speakers::Machine &machine, size_t speaker);
 
   base::Async<bool> turn(amplifier::Power power);
+
+  // Why it turned itself off since this was last asked, which is empty if it did not.
+  base::Async<std::string> fault();
 
 private:
   base::Async<bool> choose(uint8_t page);
@@ -124,6 +127,9 @@ private:
 
   base::Async<bool> setUp();
   base::Async<bool> off();
+
+  // Whether an amplifier turned itself off, after which they are not used any more.
+  base::Async<bool> failed();
   void fill(uint32_t piece);
 
   base::Task cut();

@@ -218,6 +218,7 @@ void amplifiers() {
       chip[(setting.page << 8) | setting.address] = setting.value;
     }
     check("it is off", (chip[0x02] & 3) == 2);
+    check("it stays off after a fault", chip.contains(0x06) && !(chip[0x06] & 0x30));
 
     // 11 dB over a volt, and half of one for each step.
     check("as loud as its protection thinks", 11 + (chip[0x03] >> 1) * 0.5 == machine.gain);
@@ -229,6 +230,13 @@ void amplifiers() {
       zeros[which.side] = chip[0x13d] | (chip[0x13e] << 8) | (chip[0x13f] << 16) |
                           (static_cast<uint32_t>(chip[0x140]) << 24);
     }
+  }
+  // What is opened has to be shut again, and neither its volume nor its slots may change.
+  check("the page that is opened is shut at the end",
+        (amplifier::sequence().back().page == 0xfd) &&
+            (amplifier::sequence().back().address == 0x0d) && !amplifier::sequence().back().value);
+  for (const auto &setting : amplifier::sequence()) {
+    check("only what is not documented", setting.page > 1);
   }
   check("one of each side says nothing where the other side answers",
         (zeros[0] == 0xf0f0f0) && (zeros[1] == 0x0f0f0f));
