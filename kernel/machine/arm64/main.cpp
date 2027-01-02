@@ -135,7 +135,13 @@ static void describeMemory() {
   if (regions > kGpuRegions) {
     panic("The devicetree gives the GPU more memory regions than this kernel expects");
   }
+  // m1n1 lists each of them as a bank of its own, after the rest. U-Boot hands on only the first
+  // four banks, so they are added again, which changes nothing where they are there.
   for (size_t i = 0; i < regions; ++i) {
+    if (count == countof(banks)) {
+      panic("The devicetree describes more memory banks than this kernel expects");
+    }
+    banks[count++] = passed[2 + i];
     markDevicePages(passed[2 + i].start, passed[2 + i].size);
   }
   for (size_t i = 0; i < reservations; ++i) {

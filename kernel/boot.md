@@ -696,6 +696,10 @@ the next:
 U-Boot offers the loader no random numbers, so the kernel's seed is the one m1n1 put in the
 devicetree, which the loader's copy keeps.
 
+U-Boot hands on only the first four banks of memory in `/memory`. m1n1 lists the regions set
+aside for the GPU after those, so the kernel takes them from `/reserved-memory`
+([main.cpp](machine/arm64/main.cpp)).
+
 `sysinstall` writes `\EFI\BOOT\` and the system slots and leaves `m1n1/boot.bin` alone.
 macOS makes the partitions, and replaces that file. Holding the power button
 as the Mac starts still offers macOS, whatever the EFI system partition holds.
