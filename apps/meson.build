@@ -271,6 +271,7 @@ program_sources += {
     'testsuite/testsuite.cpp',
     'testsuite/audio.cpp',
     'testsuite/microphones.cpp',
+    'testsuite/speakers.cpp',
     'microphone/recording.cpp',
     'testsuite/iommu.cpp',
     'testsuite/network.cpp',

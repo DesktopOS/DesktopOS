@@ -31,7 +31,7 @@
 #include <optional>
 #include <span>
 
-// The controllers that move samples of 32 bits between memory and a Mac's sound ports or its
+// The controllers that move samples of 32 or 16 bits between memory and a Mac's sound ports or its
 // microphones (`apple,admac`). See drivers/audio.md#a-macs-sound.
 namespace desktop::admac {
 // The registers a controller has.
@@ -44,20 +44,25 @@ constexpr uint32_t kMostQueued = 4;
 // the first, whose entry names a controller where those before it are a zero each.
 std::optional<unsigned> connectedOutput(std::span<const uint32_t> interrupts);
 
-// How many of a frame's samples move together.
+// How many of a frame's samples move together, and how wide each is.
 enum class Frame : uint32_t { kTwo = 1, kFour = 2 };
+enum class Word : uint32_t { k16 = 1, k32 = 2 };
+
+// How many channels may be in use at once that go to memory, each of which needs a place of its own
+// in the controller's.
+unsigned placesToMemory(drivers::RegisterBlock &registers);
 
 // One channel: an even one takes samples from memory, and an odd one to it. It goes through the
 // pieces of memory it was given in turn, and stands still while it has none.
 class Channel {
 public:
-  // `output` is which of the controller's four interrupts is connected. No two channels of a
-  // controller that go the same way may be in use, since each has the start of its memory.
-  Channel(drivers::RegisterBlock &registers, unsigned number, unsigned output)
-      : registers_(registers), number_(number), output_(output) {}
+  // `output` is which of the controller's four interrupts is connected. Channels that go the same
+  // way and may be in use at once each need another `place`.
+  Channel(drivers::RegisterBlock &registers, unsigned number, unsigned output, unsigned place = 0)
+      : registers_(registers), number_(number), output_(output), place_(place) {}
 
   // Empties the channel and readies it, with nothing moving.
-  void prepare(Frame frame);
+  void prepare(Frame frame, Word word = Word::k32);
 
   // Gives it a piece of memory by its device address, whole frames. False if it has as many as it
   // holds.
@@ -85,5 +90,6 @@ private:
   drivers::RegisterBlock &registers_;
   unsigned number_;
   unsigned output_;
+  unsigned place_;
 };
 } // namespace desktop::admac

@@ -3032,8 +3032,9 @@ license_notices = {
     ],
   ),
   # What a Mac's sound takes from OpenBSD's aplaudio drivers, which is its ports, clocks and DMA
-  # controllers, and from Asahi Linux's soc/apple/aop, which is the processor its microphones are
-  # behind, with the rings drivers/appledcp uses too. Each file carries its notice.
+  # controllers, from Asahi Linux's soc/apple/aop, which is the processor its microphones are
+  # behind, with the rings drivers/appledcp uses too, and from its speakersafetyd, which is how hot its
+  # speakers get. Each file carries its notice.
   'applesound': custom_target(
     'applesound-notices',
     output: 'applesound-notices.txt',
@@ -3050,6 +3051,9 @@ license_notices = {
       'drivers/applesound/port.h',
       'drivers/rtkit/rings.cpp',
       'drivers/rtkit/rings.h',
+      'drivers/speakers/heat.cpp',
+      'drivers/speakers/heat.h',
+      'drivers/speakers/machines.h',
     ),
     command: [
       license_notices_tool,

@@ -23,7 +23,7 @@ void Recording::start(const uint8_t *bytes, uint64_t address, uint32_t frames, u
   next_ = 0;
   first_ = true;
   progressed_ = now;
-  channel_.prepare(frame_);
+  channel_.prepare(frame_, word_);
   for (uint32_t piece = 0; piece < kPieces; ++piece) {
     (void)give(piece);
   }

@@ -53,6 +53,8 @@ enum DomainName : unsigned {
   kAudioPort3,
   kSioProcessor,
   kI2c2,
+  kI2c1,
+  kI2c3,
   kDomainCount
 };
 

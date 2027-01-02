@@ -14,6 +14,7 @@
 #include "power.h"
 #include "smc.h"
 #include "sound.h"
+#include "speakers.h"
 #include "usb.h"
 
 namespace desktop::macmodel {
@@ -515,6 +516,9 @@ constexpr uint8_t kDraw = 6;
 // Whether a monitor is in the HDMI port.
 constexpr uint8_t kMonitorChange = 7;
 
+// That what the speakers' amplifiers measure is silence from now on.
+constexpr uint8_t kBreakSpeakers = 8;
+
 // A report under way, as text: which device it is from, then its bytes, all in hexadecimal.
 uint8_t Text[1 + kLongestBody];
 uint32_t TextDigits;
@@ -540,6 +544,8 @@ void deliver() {
     drawDisplay();
   } else if (device == kMonitorChange) {
     changeMonitor(Text[1]);
+  } else if (device == kBreakSpeakers) {
+    breakSpeakers();
   } else if (!Enabled) {
     return;
   } else if (device == kKeyboard) {

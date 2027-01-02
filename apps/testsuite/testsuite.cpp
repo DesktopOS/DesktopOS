@@ -38216,6 +38216,7 @@ static int useUsbHotplug() {
 
 int useAudio();
 int useMicrophones();
+int useMacSpeakers();
 int useEthernet();
 int useUsbEthernet();
 int useWireless();
@@ -39201,6 +39202,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useMicrophones", useMicrophones)) {
+    return result;
+  }
+
+  if (auto result = runTest("useMacSpeakers", useMacSpeakers)) {
     return result;
   }
 

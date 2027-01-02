@@ -20,7 +20,10 @@ constexpr uint64_t kReports = 0x100;
 constexpr uint32_t kDone = 1u << 0;
 constexpr uint32_t kQueueEmpty = 1u << 8;
 constexpr uint32_t kQueueFull = 1u << 9;
-constexpr uint32_t kWidth32 = 2;
+
+// The controller's own memory for the channels to memory, and where it says how much that is.
+constexpr uint64_t kMemorySize = 0x98;
+constexpr uint32_t kMemory = 8192;
 constexpr uint32_t kReportWanted = 1u << 16;
 constexpr uint64_t kRate = 48000;
 constexpr uint64_t kSecond = 1000000000;
@@ -43,7 +46,28 @@ void Admac::updateLine() const {
   setLine(line_, raised);
 }
 
+// Stops the run if a channel has a part of the controller's memory that another has.
+void Admac::needOwnMemory(const Channel &channel) const {
+  auto first = channel.buffer & 0xffff;
+  auto size = channel.buffer >> 16;
+  for (const auto &other : channels_) {
+    auto otherFirst = other.buffer & 0xffff;
+    auto otherSize = other.buffer >> 16;
+    if ((&other != &channel) && other.running &&
+        ((other.use.number & 1) == (channel.use.number & 1)) && (first < otherFirst + otherSize) &&
+        (otherFirst < first + size)) {
+      fail("two audio DMA channels with the same memory, of which one is", channel.use.number);
+    }
+  }
+  if (first + size > kMemory) {
+    fail("an audio DMA channel with memory there is not,", channel.buffer);
+  }
+}
+
 uint32_t Admac::read(uint64_t offset) {
+  if (offset == kMemorySize) {
+    return kMemory;
+  }
   if (offset >= kGiven) {
     // The report of a piece, four words of which only that there is one is used.
     auto at = offset - kGiven - kReports;
@@ -85,10 +109,13 @@ void Admac::write(uint64_t offset, uint32_t value) {
       if (value & (1u << pair)) {
         auto &channel = *channelAt(pair * 2 + offset / 8);
         auto starts = !(offset & 4);
-        if (starts && ((channel.width != (kWidth32 | (channel.use.together << 4))) ||
-                       !channel.buffer || !channel.burst)) {
-          fail("an audio DMA channel started that was not told how its samples are,",
-               channel.width);
+        if (starts) {
+          if ((channel.width != ((channel.use.wordBytes / 2) | (channel.use.together << 4))) ||
+              !channel.buffer || !channel.burst) {
+            fail("an audio DMA channel started that was not told how its samples are,",
+                 channel.width);
+          }
+          needOwnMemory(channel);
         }
         channel.running = starts;
       }
@@ -107,7 +134,7 @@ void Admac::write(uint64_t offset, uint32_t value) {
     }
     channel.wordCount = 0;
     Piece piece = {channel.words[0] | (uint64_t{channel.words[1]} << 32), channel.words[2]};
-    auto unit = channel.use.together * 2 * sizeof(uint32_t);
+    auto unit = channel.use.together * 2 * channel.use.wordBytes;
     if (!piece.bytes || (piece.bytes % unit) || (piece.bytes % channel.use.frameBytes) ||
         (channel.words[3] != kReportWanted)) {
       fail("an audio DMA channel given a piece that is not whole, of", piece.bytes);
@@ -147,7 +174,7 @@ void Admac::write(uint64_t offset, uint32_t value) {
 // Copies the first piece, a part at a time.
 void Admac::move(Channel &channel) {
   constexpr uint32_t kPartFrames = 32;
-  constexpr uint32_t kMostWords = 3;
+  constexpr uint32_t kMostWords = 6;
   uint32_t samples[kPartFrames * kMostWords];
   const auto &piece = channel.pieces[channel.first];
   auto records = (channel.use.number & 1) != 0;
@@ -158,6 +185,9 @@ void Admac::move(Channel &channel) {
       channel.use.make(samples, frames, channel.frames);
     }
     reach_(piece.address + at, samples, frames * channel.use.frameBytes, records);
+    if (channel.use.take) {
+      channel.use.take(samples, frames);
+    }
     at += frames * channel.use.frameBytes;
     channel.frames += frames;
   }

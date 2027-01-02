@@ -92,6 +92,7 @@ DISPLAY_MAILBOX, DISPLAY_PROCESSOR, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT, DISPLA
 HDMI_MAILBOX, HDMI_PROCESSOR, HDMI_UNIT, HDMI_PROCESSOR_UNIT, HDMI_PHY, HDMI_CROSSBAR = range(76, 82)
 SOUND_CLOCK, SOUND_CLOCKS, SOUND_DMA, SOUND_BUS_PINS, ALWAYS_ON_MAILBOX, ALWAYS_ON_UNIT, ALWAYS_ON_DMA = range(82, 89)
 SOUND_UNITS = (89, 90)
+SPEAKER_BUS_PINS = (91, 92)
 
 # The speed tables' numbers, and the clusters'.
 SPEEDS, CLUSTERS = 24, 26
@@ -144,6 +145,8 @@ POWER_MANAGERS = [
             *((0x288 + port * 8, f"mca{port}", ["audio_p", "sio_adma"], False) for port in range(4)),
             (0x188, "sio_cpu", ["sio", "uart_p", "spi_p", "audio_p"], False),
             (0x1B8, "i2c2", ["sio"], False),
+            (0x1B0, "i2c1", ["sio"], False),
+            (0x1C0, "i2c3", ["sio"], False),
         ],
     ),
     (
@@ -308,6 +311,8 @@ def keyboard(present: bool) -> list[Node]:
             Node("pcie-pins", pinmux=cells(*(1 << 16 | pin for pin in range(4))), phandle=PCIE_PINS),
             Node("i2c0-pins", pinmux=cells(1 << 16 | 92, 1 << 16 | 93), phandle=BUS_PINS),
             Node("i2c2-pins", pinmux=cells(1 << 16 | 96, 1 << 16 | 97), phandle=SOUND_BUS_PINS),
+            Node("i2c1-pins", pinmux=cells(1 << 16 | 94, 1 << 16 | 95), phandle=SPEAKER_BUS_PINS[0]),
+            Node("i2c3-pins", pinmux=cells(1 << 16 | 98, 1 << 16 | 99), phandle=SPEAKER_BUS_PINS[1]),
         ),
         Node(
             "spi@39b10c000",
@@ -611,8 +616,9 @@ def display(described: bool) -> list[Node]:
 
 
 def sound() -> list[Node]:
-    """The headphone jack: its codec, the sound ports, and their DMA controller, clocks and IOMMUs. And the processor
-    the microphones are behind, with its mailbox, IOMMU and the DMA controller beside it."""
+    """The headphone jack: its codec, the sound ports, and their DMA controller, clocks and IOMMUs. The speakers'
+    amplifiers. And the processor the microphones are behind, with its mailbox, IOMMU and the DMA controller beside
+    it."""
 
     def unit(address: int, line: int, phandle: int, **more: object) -> Node:
         return Node(
@@ -639,8 +645,51 @@ def sound() -> list[Node]:
             **more,
         )
 
+    def amplifier(address: int, name: str, place: int) -> Node:
+        return Node(
+            f"codec@{address:x}",
+            compatible=["ti,sn012776", "ti,tas2764"],
+            reg=address,
+            shutdown_gpios=cells(PINS, 178, 0),
+            sound_name_prefix=name,
+            interrupts_extended=cells(PINS, 179, LEVEL_LOW),
+            more={"ti,imon-slot-no": place * 4, "ti,vmon-slot-no": place * 4 + 2},
+        )
+
+    def amplifiers(address: int, line: int, pins: int, domain: str, *each: Node) -> Node:
+        return Node(
+            f"i2c@{address:x}",
+            *each,
+            compatible=["apple,t6000-i2c", "apple,i2c"],
+            reg=wide(address, 0x4000),
+            interrupts=interrupt(line),
+            clocks=CLOCK,
+            pinctrl_0=pins,
+            pinctrl_names="default",
+            power_domains=DOMAINS[domain],
+            more={"#address-cells": 1, "#size-cells": 0},
+        )
+
     processor = DOMAINS["sio_cpu"]
     return [
+        amplifiers(
+            0x39B044000,
+            0x460,
+            SPEAKER_BUS_PINS[0],
+            "i2c1",
+            amplifier(0x3A, "Left Tweeter", 2),
+            amplifier(0x38, "Left Woofer 1", 0),
+            amplifier(0x39, "Left Woofer 2", 4),
+        ),
+        amplifiers(
+            0x39B04C000,
+            0x462,
+            SPEAKER_BUS_PINS[1],
+            "i2c3",
+            amplifier(0x3D, "Right Tweeter", 3),
+            amplifier(0x3B, "Right Woofer 1", 1),
+            amplifier(0x3C, "Right Woofer 2", 5),
+        ),
         Node(
             "clock-controller@28e03c000",
             compatible=["apple,t6000-nco", "apple,nco"],
@@ -1139,7 +1188,7 @@ def build(output: str) -> None:
             "pcie",
             "processors",
         )
-        parts += ("usb", "display", "phy", "hdmi", "i2c", "rings", "admac", "sound", "alwayson")
+        parts += ("usb", "display", "phy", "hdmi", "i2c", "rings", "admac", "sound", "speakers", "alwayson")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
@@ -1304,6 +1353,10 @@ def plug_change(name: str) -> bytes:
 def monitor_change(present: bool) -> bytes:
     """A monitor put into the HDMI port, or taken out."""
     return report(7, bytes([present]))
+
+
+# What the speakers' amplifiers measure is silence from now on.
+BREAK_SPEAKERS = report(8, b"\0")
 
 
 # Has the model draw what is on the panel where the boot loader's picture was, and count that it has.

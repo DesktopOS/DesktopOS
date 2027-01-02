@@ -121,6 +121,12 @@ MARKERS = (
 # Matched in order, apart from MARKERS, since a run reaches them only if it reaches that test.
 USB_NETWORK_MARKERS = ("USB-NET plug", "USB-NET unplug")
 
+# The line with which useMacSpeakers asks for the Mac model's speakers to measure nothing from then on.
+BREAK_SPEAKERS_MARKER = "MAC-SPEAKERS break"
+
+# What is done, once, when a line the suite prints asks for it. Filled in by a run whose machine has what it needs.
+console_requests: dict[str, Callable[[], object]] = {}
+
 # The line saying the guest is about to stop itself. Unlike the markers above, which are matched in order because each
 # depends on the previous, this needs no action and its predecessors do not occur on every machine (the ACPI button is
 # x86-64 only), so it is matched separately.
@@ -2123,6 +2129,9 @@ def watch(
                 provoke(qmp, USB_NETWORK_MARKERS[next_usb_network])
                 next_usb_network += 1
 
+            for request in [request for request in console_requests if request in transcript]:
+                console_requests.pop(request)()
+
             current = transcript[boot_start:]
             expect_stop = expect_stop or (STOP_MARKER in current)
 
@@ -3323,9 +3332,11 @@ def run_qemu(
 
             command += ["-qmp", "unix:" + qmp_path + ",server=on,wait=off"]
             stdin = None
-            if arguments.outputs != 1 and arguments.hardware:
+            if arguments.mac and arguments.hardware:
                 stdin, serial = os.pipe()
-                display_fixture[1] = lambda present: os.write(serial, macmodel.monitor_change(present))
+                console_requests[BREAK_SPEAKERS_MARKER] = lambda: os.write(serial, macmodel.BREAK_SPEAKERS)
+                if arguments.outputs != 1:
+                    display_fixture[1] = lambda present: os.write(serial, macmodel.monitor_change(present))
             elif arguments.outputs != 1:
                 heads = [os.path.join(private, f"vnc-{head}.sock") for head in range(1, arguments.outputs)]
                 for head, path in enumerate(heads, start=1):

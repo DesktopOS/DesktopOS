@@ -33,7 +33,8 @@ void I2c::send(uint32_t value) {
   }
 
   if (value & kStart) {
-    addressed_ = ((value >> 1) & 0x7f) == device_;
+    which_ = (value >> 1) & 0x7f;
+    addressed_ = (which_ >= device_) && (which_ < device_ + count_);
     reading_ = value & 1;
     if (!addressed_) {
       status_ |= kRefused;
@@ -46,9 +47,9 @@ void I2c::send(uint32_t value) {
       fail("an I2C read that was not begun, of", wanted);
     }
     uint8_t bytes[kFifo];
-    give_(written_, writtenCount_, bytes, wanted);
+    give_(which_, written_, writtenCount_, bytes, wanted);
     for (uint32_t i = 0; i < wanted; ++i) {
-      received_[(first_ + count_++) % kFifo] = bytes[i];
+      received_[(first_ + receivedCount_++) % kFifo] = bytes[i];
     }
   } else if (addressed_) {
     if (reading_ || (writtenCount_ == kFifo)) {
@@ -59,7 +60,7 @@ void I2c::send(uint32_t value) {
 
   if (value & kStop) {
     if (addressed_ && !reading_) {
-      take_(written_, writtenCount_);
+      take_(which_, written_, writtenCount_);
     }
     status_ |= kDone;
     addressed_ = false;
@@ -70,12 +71,12 @@ uint32_t I2c::read(uint64_t offset) {
   constexpr uint32_t kEmpty = 1u << 8;
   switch (offset) {
   case 0x04: {
-    if (!count_) {
+    if (!receivedCount_) {
       return kEmpty;
     }
     auto value = received_[first_];
     first_ = (first_ + 1) % kFifo;
-    --count_;
+    --receivedCount_;
     return value;
   }
   case 0x14:
@@ -110,7 +111,7 @@ void I2c::write(uint64_t offset, uint32_t value) {
   case 0x1c:
     control_ = value;
     if (value & kClearReceived) {
-      count_ = 0;
+      receivedCount_ = 0;
     }
     break;
   default:

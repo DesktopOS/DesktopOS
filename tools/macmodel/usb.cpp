@@ -76,7 +76,7 @@ uint32_t registerLength(uint8_t number) {
   return ((number == kPlugStatus) || (number == kDataStatus)) ? 4 : 8;
 }
 
-void writeChip(const uint8_t *bytes, uint32_t length) {
+void writeChip(uint8_t, const uint8_t *bytes, uint32_t length) {
   if (length < 2) {
     return; // which register is read next
   }
@@ -99,7 +99,7 @@ void writeChip(const uint8_t *bytes, uint32_t length) {
 }
 
 // A read says which register with the byte written before it.
-void readChip(const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wanted) {
+void readChip(uint8_t, const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wanted) {
   auto number = count ? written[0] : uint8_t{0};
   auto length = registerLength(number);
   auto contents = chipRegister(number);
@@ -110,7 +110,7 @@ void readChip(const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wa
 }
 
 constexpr uint64_t kI2c = 0x39b040000;
-constinit I2c Bus(0x45f, 92, kChipAddress, writeChip, readChip);
+constinit I2c Bus(0x45f, 92, kChipAddress, 1, writeChip, readChip);
 
 /**********************************************************
  *   The USB controller

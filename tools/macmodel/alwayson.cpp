@@ -331,7 +331,9 @@ void makeVoice(uint32_t *samples, uint32_t frames, uint64_t frame) {
   }
 }
 
-constinit Admac Dma(0x258, 2, reachFromDma, {1, 12, 2, hears, makeVoice});
+constinit Admac
+    Dma(0x258, 2, reachFromDma,
+        {.number = 1, .frameBytes = 12, .together = 2, .moves = hears, .make = makeVoice});
 
 // It has power from when they are on until they are off, and a machine whose processor uses a
 // register without power stops.

@@ -75,6 +75,7 @@ the log and trace settings to child environments.
 | `wifiax=0` | none | The Intel Wi-Fi 7 driver leaves 802.11ax out and joins 5 GHz networks at 802.11ac rates; see [drivers/wireless.md](../drivers/wireless.md#the-iwlmld-driver) |
 | `wifidebug=2` | none | How much the Intel Wi-Fi 7 driver logs of its own steps at the debug level: 0 nothing, 1 each step of starting the firmware and each command it sends, 2 and more also what moves. Absent is 1 when the driver keeps debug lines and 0 otherwise; see [drivers/wireless.md](../drivers/wireless.md#the-iwlmld-driver) |
 | `jackpoll=1` | none | The HDA driver reads a headphone jack every 100 ms even where the pin sends unsolicited responses when it changes; see [drivers/hda.md](../drivers/hda.md) |
+| `macspeakers=1` | none | The Mac sound driver plays to the built-in speakers as well, which only software keeps from being damaged; see [drivers/audio.md](../drivers/audio.md#a-macs-speakers) |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, then resets the GPU and serves clients if that brings it back; see [its README](../drivers/amdgpu/README.md#resetting-the-gpu) |
 | `amdgpucycle=1` | none | The AMD GPU driver suspends and resumes itself once bring-up settles, with the power on, so the panel goes dark and comes back; see [its README](../drivers/amdgpu/README.md#checking-without-sleeping) |
 

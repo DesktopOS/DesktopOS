@@ -34,6 +34,9 @@ constexpr size_t kStart = 0x00;
 constexpr size_t kStop = 0x04;
 constexpr size_t kToMemory = 0x08;
 
+// How much memory it has for the channels that go to memory.
+constexpr size_t kMemoryToMemory = 0x98;
+
 // A channel's.
 constexpr size_t kControl = 0x00;
 constexpr uint32_t kControlReset = 1u << 0;
@@ -42,16 +45,15 @@ constexpr size_t kInterrupts = 0x20;
 constexpr uint32_t kDone = 1u << 0;
 constexpr uint32_t kError = 1u << 6;
 constexpr size_t kWidth = 0x40;
-constexpr uint32_t kWidth32 = 2;
 constexpr unsigned kWidthFrameShift = 4;
 
-// Its part of the controller's own memory, and how much of that it fills: how far it may run ahead,
-// and when it fetches more.
+// Its part of the controller's own memory, and how much of that it fills, in samples: how far it
+// may run ahead, and when it fetches more.
 constexpr size_t kBuffer = 0x50;
 constexpr uint32_t kBufferSize = 2048;
 constexpr size_t kBurst = 0x54;
-constexpr uint32_t kBurstLimit = 0xc0;
-constexpr uint32_t kBurstThreshold = 0x60;
+constexpr uint32_t kBurstLimit = 0x30;
+constexpr uint32_t kBurstThreshold = 0x18;
 
 // What it was given and what it says of it are queues of four, each entry four words.
 constexpr size_t kGiven = 0x70;
@@ -73,11 +75,17 @@ std::optional<unsigned> connectedOutput(std::span<const uint32_t> interrupts) {
   return std::nullopt;
 }
 
-void Channel::prepare(Frame frame) {
+unsigned placesToMemory(drivers::RegisterBlock &registers) {
+  return registers.read(kMemoryToMemory) / kBufferSize;
+}
+
+void Channel::prepare(Frame frame, Word word) {
   stop();
-  registers_.write(at(kWidth), kWidth32 | (static_cast<uint32_t>(frame) << kWidthFrameShift));
-  registers_.write(at(kBuffer), kBufferSize << 16);
-  registers_.write(at(kBurst), (kBurstLimit << 16) | kBurstThreshold);
+  auto width = static_cast<uint32_t>(word);
+  auto bytes = (word == Word::k32) ? 4 : 2;
+  registers_.write(at(kWidth), width | (static_cast<uint32_t>(frame) << kWidthFrameShift));
+  registers_.write(at(kBuffer), (kBufferSize << 16) | (place_ * kBufferSize));
+  registers_.write(at(kBurst), ((kBurstLimit * bytes) << 16) | (kBurstThreshold * bytes));
   registers_.write(at(kControl), kControlReset);
   registers_.write(at(kControl), 0);
   registers_.write(at(kStatus + output_ * 4), kDone | kError);

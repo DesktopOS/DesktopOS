@@ -234,12 +234,16 @@ if arch == 'aarch64'
     'AppleSound': files(
       'admac/admac.cpp',
       'admac/recording.cpp',
+      'applesound/amplifier.cpp',
       'applesound/applesound.cpp',
       'applesound/clock.cpp',
       'applesound/jack.cpp',
       'applesound/port.cpp',
+      'applesound/speakers.cpp',
       'audio/input.cpp',
       'audio/output.cpp',
+      'speakers/heat.cpp',
+      'speakers/protection.cpp',
       'firmware/firmware.cpp',
       'firmware/pins.cpp',
       'registers/companion.cpp',
@@ -715,13 +719,14 @@ apple_smc_test = executable(
 )
 test('Apple SMC keys', apple_smc_test)
 
-# The clock, the port and the DMA controller of a Mac's sound, and what the codec of its headphone
-# jack is told.
+# The clock, the ports and the DMA controller of a Mac's sound, and what the codec of its headphone
+# jack and the amplifiers of its speakers are told.
 apple_sound_test = executable(
   'apple-sound-test',
   files(
     'admac/admac.cpp',
     'admac/recording.cpp',
+    'applesound/amplifier.cpp',
     'applesound/clock.cpp',
     'applesound/port.cpp',
     'applesound/sound_test.cpp',

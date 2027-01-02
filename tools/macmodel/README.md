@@ -60,6 +60,8 @@ each other. It is no evidence that the hardware is as written.
   its oscillator and its DMA controller are behind it, with their IOMMUs. The always-on processor turns the
   three microphones on, which hear the same tone, and has a DMA controller and an IOMMU of its own. Samples
   move at 48,000 a second, by a timer that is the monitor's. What is played goes nowhere.
+  The speakers' six amplifiers are on two more I2C controllers and two of the ports. They measure what a
+  resistance would make of what they are sent.
 - **With `--hardware`, the SSD**, in the NVMe disk's place: the controller, its coprocessor and
   mailbox, and the filter on the coprocessor's memory. The disk has blocks of 4 KB and the
   partitions of a Mac with DesktopOS installed: between Apple's, an EFI system partition, two system
@@ -109,11 +111,18 @@ For the HDMI port it covers an entry in a ring that is not as the coprocessor ex
 at another PHY or twice, a question about the lanes answered wrongly, and a mode or a picture before the
 crossbar is connected and the lanes have the rate they were given.
 
-For sound it covers a port used that is the speakers', a port or a DMA channel that runs without its clock
+For sound it covers a port or a DMA channel that runs without its clock
 or set up another way than the codec or the microphones need, the codec used before it has started or its
 clock on with neither converter, and a DMA controller given more than it holds. It covers the always-on
 processor started with other arguments than it takes, told something out of turn, and its DMA
 controller used while the microphones are off, when it has no power.
+
+For the speakers it covers any register of their ports used while no amplifier was ever let run, which
+is so without `macspeakers=1`. It covers an amplifier used while its pin holds it off or before it has started,
+told something while it is on, or turned on without its clock or with a gain, a filter or slots other than
+[the protection](../../drivers/speakers/README.md) takes it to have. It covers a speaker that gets more
+than a tenth of full scale before it was measured for a tenth of a second, and one that has played for a
+second more since its measurements went wrong.
 
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space
@@ -164,6 +173,11 @@ or take it out. A line for device `07` says which, with one byte. The pin the co
 both of the SMC's switches are on. The coprocessor then asks its driver what a Mac's asks to agree on lanes,
 and says what modes there are.
 
+## The speakers
+
+A line for device `08` with any byte has every amplifier measure silence from then on, whatever it plays.
+The suite's `useMacSpeakers` asks `tools/run.py` for it with a line on the console.
+
 ## The PCIe device
 
 It has the registers of QEMU's iommu-testdev, which
@@ -178,8 +192,9 @@ may, so memory given back without telling it stays within the device's reach and
 - EL2, which the model has for itself, and so virtual machines and the kernel's own stage 2 tables
   ([guests.md](../../kernel/guests.md#aarch64)).
 - What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
-  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, its
-  GPU, and its speakers.
+  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, and
+  its GPU.
+- How hot a speaker gets, and what an amplifier does about too much current or heat.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -202,10 +217,11 @@ may, so memory given back without telling it stays within the device's reach and
 | [display.cpp](display.cpp) | The coprocessors of the built-in display and the HDMI port's, and what is on the screen |
 | [hdmi.cpp](hdmi.cpp) | What else the HDMI port has: its services, the crossbar and the monitor |
 | [rings.cpp](rings.cpp) | The rings a coprocessor's services use, as the HDMI port's and the always-on processor's do |
-| [sound.cpp](sound.cpp) | The headphone jack: the codec, the port and its clock |
+| [sound.cpp](sound.cpp) | The headphone jack's codec, and the sound ports and their clocks |
+| [speakers.cpp](speakers.cpp) | The speakers and their amplifiers |
 | [alwayson.cpp](alwayson.cpp) | The always-on processor and the microphones |
-| [admac.cpp](admac.cpp) | An audio DMA controller, as the jack and the microphones have |
-| [i2c.cpp](i2c.cpp) | An I2C controller, as the USB-C port's chip and the codec are on |
+| [admac.cpp](admac.cpp) | An audio DMA controller, as the sound ports and the microphones have |
+| [i2c.cpp](i2c.cpp) | An I2C controller, as the USB-C port's chip, the codec and the amplifiers are on |
 | [phy.cpp](phy.cpp) | The PHY of the USB-C port or the HDMI port |
 | [usb.cpp](usb.cpp) | The USB-C port's chip and its USB controller |
 | [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |

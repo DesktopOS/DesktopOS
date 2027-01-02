@@ -190,19 +190,19 @@ shares their sound between programs.
 ## A Mac's sound
 
 [AppleSound](applesound/applesound.cpp) plays to what is plugged into the headphone jack of a MacBook
-Pro with an M1 Pro, and records from it if it has a microphone. The speakers are not driven: no driver
-binds their amplifiers, and AppleSound uses none of their ports. They can give the speakers
-far more power than those stand, and only software keeps them from it. That software is
-[speakers](speakers/README.md), which a driver for them has to play everything through.
+Pro with an M1 Pro, and records from it if it has a microphone. It plays to
+[the speakers](#a-macs-speakers) as well, but only with `macspeakers=1`
+([commandline.md](../library/commandline.md)).
 
 ```text
 memory ─DMA controller─> sound port ─I2S─> CS42L84 ─> jack
        (admac.h)         (port.h, clock.h)  (jack.h, codec.h)
 ```
 
-- **The sound ports** (`dt:apple,t6000-mca`) are four, of which the third is the jack's. Their device
-  comes with the DMA controller and the oscillators as [companions](../services/devicetree/devicetree.md#companions).
-  The port takes its bit clock from an oscillator that runs at 3.072 MHz, which is 64 bits for each of
+- **The sound ports** (`dt:apple,t6000-mca`) are four, of which the third is the jack's and the first two
+  are the speakers'. Their device comes with the DMA controller and the oscillators as
+  [companions](../services/devicetree/devicetree.md#companions).
+  The jack's port takes its bit clock from an oscillator that runs at 3.072 MHz, which is 64 bits for each of
   48,000 frames a second, and sends that clock to the codec while something plays or records.
 - **The DMA controller** ([admac.h](admac/admac.h)) goes through pieces of memory it was given and
   raises an interrupt after each. It holds four, and stands still with none. Playing is in pieces of 192
@@ -218,6 +218,37 @@ The machine's idle suspend stops both directions, which go on where they were af
 
 The registers follow OpenBSD's `aplmca.c`, `apldma.c` and `aplnco.c` (ISC), and what the codec is told
 agrees with Linux's driver.
+
+### A Mac's speakers
+
+Each of the six speakers has an amplifier (`dt:ti,sn012776`), which can give it far more power than it
+stands. Only software keeps it from that, so everything goes through [speakers](speakers/README.md).
+Without `macspeakers=1` the driver takes neither the amplifiers nor their ports, and uses no register of
+theirs. With it `Speakers` is listed after the jack's output, on a computer that is in
+[machines.h](speakers/machines.h) and once all six amplifiers hold what they were told.
+
+```text
+memory ─DMA controller─> two sound ports ─> six amplifiers ─> speakers
+   ^                                              │
+   └──────────── current and voltage ─────────────┘
+```
+
+- **The ports** play as one: the first one's clocks and frames go to the pins of both, since the left
+  amplifiers are connected to one and the right ones to the other. A frame has a slot of 32 bits for each
+  speaker to play, and one of 16 for each current and each voltage.
+- **The amplifiers** ([amplifier.h](applesound/amplifier.h)) make 15 dB over a volt of a sine at full
+  scale, which is the number the protection works with too. They leave out what is below 50 Hz for a
+  woofer and 800 Hz for a tweeter. The driver reads back what it told them as it starts. It reads what the
+  protection relies on again each time it turns them on. They are on only while an output plays.
+- **Pieces** are of 192 frames, 4 ms, three ahead ([speakers.h](applesound/speakers.h)). What was measured
+  goes to the protection before more is played. If sound or measurements ran out, the driver stops and
+  begins again, since the two no longer belong together.
+- **The end.** When the protection gives up, nothing moves, or an amplifier no longer does as it is told,
+  the driver drives low the pin that lets all six run. The speakers are not listed again until the driver
+  starts again.
+
+If the driver ends or stands still, the DMA controller runs out after 12 ms. An amplifier leaves out a
+constant that is left on its input, and turns itself off without the port's clock.
 
 ### A Mac's microphones
 
@@ -244,7 +275,8 @@ answer no other.
 
 What needs no hardware is tested on the build machine (`meson test "Apple sound" "Apple always-on
 processor"`), and the rest on [the Mac model](../tools/macmodel/README.md) with `--hardware`, where
-`useAudio` plays to the jack and `useMicrophones` records from both.
+`useAudio` plays to the jack and `useMicrophones` records from both. With `--command-line macspeakers=1`,
+`useMacSpeakers` plays to the speakers and then breaks what they measure.
 
 ## Trying sound
 

@@ -9,35 +9,38 @@
 #pragma once
 #include <stdint.h>
 
+namespace desktop::macmodel {
+// A channel something is behind: an even one from memory, and an odd one to it.
+struct AdmacUse {
+  uint32_t number = 0;
+
+  // The bytes of a sample of every channel, 48,000 of which pass in a second, and how many words
+  // move together and the bytes of one, as the channel has to be told.
+  uint32_t frameBytes = 0;
+  uint32_t together = 0;
+  uint32_t wordBytes = sizeof(uint32_t);
+
+  // Whether what is behind it plays or records now, and what it records from frame `frame` on, or
+  // what becomes of what it plays, if anything does.
+  bool (*moves)() = nullptr;
+  void (*make)(uint32_t *samples, uint32_t frames, uint64_t frame) = nullptr;
+  void (*take)(const uint32_t *samples, uint32_t frames) = nullptr;
+};
+
 // One of the Mac's audio DMA controllers, which moves samples at the rate what is behind it plays
 // or records them. Each device behind one takes its lock around every call.
-namespace desktop::macmodel {
 class Admac {
 public:
-  // A channel something is behind: an even one from memory, and an odd one to it.
-  struct Use {
-    uint32_t number = 0;
-
-    // The bytes of a sample of every channel, 48,000 of which pass in a second, and how many words
-    // move together, as the channel has to be told.
-    uint32_t frameBytes = 0;
-    uint32_t together = 0;
-
-    // Whether what is behind it plays or records now, and what it records from frame `frame` on.
-    bool (*moves)() = nullptr;
-    void (*make)(uint32_t *samples, uint32_t frames, uint64_t frame) = nullptr;
-  };
+  using Use = AdmacUse;
 
   // Raises `line`, which is connected to its interrupt `output`. `reach` copies to or from memory
   // it reaches.
   constexpr Admac(uint32_t line, uint32_t output,
                   void (*reach)(uint64_t address, void *own, uint64_t size, bool write),
-                  const Use &first, const Use &second)
-      : line_(line), output_(output), reach_(reach), channels_{{.use = first}, {.use = second}} {}
-  constexpr Admac(uint32_t line, uint32_t output,
-                  void (*reach)(uint64_t address, void *own, uint64_t size, bool write),
-                  const Use &only)
-      : line_(line), output_(output), reach_(reach), channels_{{.use = only}, {}} {}
+                  const Use &first, const Use &second = {}, const Use &third = {},
+                  const Use &fourth = {})
+      : line_(line), output_(output), reach_(reach),
+        channels_{{.use = first}, {.use = second}, {.use = third}, {.use = fourth}} {}
 
   // Its registers.
   uint32_t read(uint64_t offset);
@@ -86,11 +89,12 @@ private:
 
   Channel *channelAt(uint64_t number);
   void move(Channel &channel);
+  void needOwnMemory(const Channel &channel) const;
   void updateLine() const;
 
   uint32_t line_;
   uint32_t output_;
   void (*reach_)(uint64_t, void *, uint64_t, bool);
-  Channel channels_[2];
+  Channel channels_[4];
 };
 } // namespace desktop::macmodel

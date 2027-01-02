@@ -21,8 +21,9 @@ public:
 
   // `frameBytes` is how large one sample of every channel is, and `rate` how many there are a
   // second.
-  Recording(Channel &channel, Frame frame, uint32_t frameBytes, uint32_t rate)
-      : channel_(channel), frame_(frame), frameBytes_(frameBytes), rate_(rate) {}
+  Recording(Channel &channel, Frame frame, uint32_t frameBytes, uint32_t rate,
+            Word word = Word::k32)
+      : channel_(channel), frame_(frame), word_(word), frameBytes_(frameBytes), rate_(rate) {}
 
   // Starts the channel, `frames` a piece, in memory for kPieces of them. Times are in microseconds.
   void start(const uint8_t *bytes, uint64_t address, uint32_t frames, uint64_t now);
@@ -47,6 +48,7 @@ private:
 
   Channel &channel_;
   Frame frame_;
+  Word word_;
   uint32_t frameBytes_;
   uint32_t rate_;
   const uint8_t *bytes_ = nullptr;

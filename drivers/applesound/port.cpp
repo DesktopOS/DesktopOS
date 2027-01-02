@@ -25,6 +25,8 @@
  */
 #include "port.h"
 
+#include <algorithm>
+
 namespace desktop::apple_sound {
 namespace {
 // The clock a port takes from its oscillator, and the frame clock it makes of that.
@@ -46,12 +48,12 @@ constexpr unsigned kPinsClockShift = 8;
 constexpr size_t kPinsSource = 0x608;
 
 // Each of the units that turn words into bits or back. Its shape says how many slots a frame has,
-// their width and on which edge a bit changes, which for what the codec takes is that a clear bit
-// says, and which port's frames it follows.
+// their width and on which edge a bit changes, which for what the codec and the amplifiers take is
+// what a clear bit says, and which port's frames it follows.
 constexpr size_t kUnitStatus = 0x0;
 constexpr uint32_t kUnitOn = 1u << 0;
 constexpr uint32_t kUnitReset = 1u << 1;
-constexpr uint32_t kShapeTwoSlots = 1;
+constexpr uint32_t kShapeWidth16 = 0x04u << 4;
 constexpr uint32_t kShapeWidth32 = 0x10u << 4;
 constexpr unsigned kShapeFollowShift = 16;
 constexpr uint32_t kShapeFollow = 7u << kShapeFollowShift;
@@ -60,13 +62,17 @@ constexpr uint32_t kFollowReset = 7;
 
 // A bit for each slot that is left out.
 constexpr uint32_t kEverySlot = 0xffffffff;
-constexpr uint32_t kButTwo = ~3u;
+constexpr uint32_t allBut(uint32_t slots) { return ~((1u << slots) - 1); }
 
 // I2S has a frame's first bit one clock after the frame does.
 constexpr uint32_t kFirstBit = 1;
 
-// What the DMA controller is told of a stream: two words a frame, whole ones of 32 bits.
-constexpr uint32_t kAdapterTwoWords = (2u << 20) | (2u << 13) | (2u << 5);
+// What the DMA controller is told of a stream: how many words move together, of which there are at
+// most four, and how many bits short of 32 each is.
+constexpr uint32_t adapterFor(const Slots &slots) {
+  auto missing = 32 - slots.bits;
+  return (std::min(slots.used, 4u) << 20) | (2u << 13) | (missing << 8) | (2u << 5) | missing;
+}
 
 constexpr uint32_t kResetTime = 50;
 constexpr uint32_t kSettleTime = 100;
@@ -87,6 +93,14 @@ const Port::Way &Port::wayOf(Direction direction) {
   return (direction == Direction::kPlay) ? kPlay : kRecord;
 }
 
+void Port::changePins(size_t offset, uint32_t mask, uint32_t value) {
+  for (unsigned port = 0; wire_.pins >> port; ++port) {
+    if (wire_.pins & (1u << port)) {
+      ports_.change(port * kPortStride + offset, mask, value);
+    }
+  }
+}
+
 void Port::follow(const Way &way, uint32_t clock) {
   ports_.change(at(way.unit + way.shape), kShapeFollow, clock << kShapeFollowShift);
 }
@@ -99,11 +113,11 @@ void Port::quiet() {
 }
 
 void Port::startClocks() {
-  ports_.write(at(kFrameHigh), kFrameBits / 2 - 1);
-  ports_.write(at(kFrameLow), kFrameBits / 2 - 1);
+  ports_.write(at(kFrameHigh), wire_.frameBits / 2 - 1);
+  ports_.write(at(kFrameLow), wire_.frameBits / 2 - 1);
   ports_.write(at(kClockDivider), kUndivided);
-  ports_.write(at(kPinsClock), (number_ + 1) << kPinsClockShift);
-  ports_.change(at(kPins), kPinsClocks, kPinsClocks);
+  changePins(kPinsClock, ~0u, (number_ + 1) << kPinsClockShift);
+  changePins(kPins, kPinsClocks, kPinsClocks);
   ports_.write(at(kFrameClock), number_ + 1);
   ports_.change(at(kFrameStatus), kStatusOn, kStatusOn);
   ports_.change(at(kStatus), kStatusOn, kStatusOn);
@@ -112,28 +126,30 @@ void Port::startClocks() {
 void Port::stopClocks() {
   ports_.change(at(kFrameStatus), kStatusOn, 0);
   ports_.change(at(kStatus), kStatusOn, 0);
-  ports_.change(at(kPins), kPinsClocks, 0);
-  ports_.write(at(kPinsClock), 0);
+  changePins(kPins, kPinsClocks, 0);
+  changePins(kPinsClock, ~0u, 0);
 }
 
 void Port::prepare(Direction direction) {
   const auto &way = wayOf(direction);
   auto playing = direction == Direction::kPlay;
-  ports_.write(at(way.unit + way.shape), kShapeTwoSlots | kShapeWidth32 | way.shapeFixed |
-                                             ((number_ + 1) << kShapeFollowShift));
+  const auto &slots = playing ? wire_.play : wire_.record;
+  ports_.write(at(way.unit + way.shape), (slots.count - 1) |
+                                             ((slots.bits == 16) ? kShapeWidth16 : kShapeWidth32) |
+                                             way.shapeFixed | ((number_ + 1) << kShapeFollowShift));
   ports_.write(at(way.unit + way.firstBit), kFirstBit);
   ports_.write(at(way.unit + way.slots), kEverySlot);
-  ports_.write(at(way.unit + way.slots + 4), kButTwo);
+  ports_.write(at(way.unit + way.slots + 4), allBut(slots.used));
   if (playing) {
     ports_.write(at(way.unit + way.slots + 8), kEverySlot);
-    ports_.write(at(way.unit + way.slots + 12), kButTwo);
-    ports_.write(at(kPinsSource), 1u << (number_ * 2));
-    ports_.change(at(kPins), kPinsData, kPinsData);
+    ports_.write(at(way.unit + way.slots + 12), allBut(slots.count));
+    changePins(kPinsSource, ~0u, 1u << (number_ * 2));
+    changePins(kPins, kPinsData, kPinsData);
   } else {
-    // Which port's pins it takes the data from.
-    ports_.write(at(way.unit + 4), 1u << number_);
+    // Which ports' pins it takes the data from, which are one where either is.
+    ports_.write(at(way.unit + 4), wire_.pins);
   }
-  adapters_.write(number_ * kAdapterStride + way.adapter, kAdapterTwoWords);
+  adapters_.write(number_ * kAdapterStride + way.adapter, adapterFor(slots));
 
   // The unit is reset while it follows no port's frames, and then follows this one's.
   follow(way, kFollowNone);
@@ -152,8 +168,8 @@ void Port::start(Direction direction) {
 void Port::stop(Direction direction) {
   ports_.change(at(wayOf(direction).unit + kUnitStatus), kUnitOn, 0);
   if (direction == Direction::kPlay) {
-    ports_.change(at(kPins), kPinsData, 0);
-    ports_.write(at(kPinsSource), 0);
+    changePins(kPins, kPinsData, 0);
+    changePins(kPinsSource, ~0u, 0);
   }
 }
 } // namespace desktop::apple_sound

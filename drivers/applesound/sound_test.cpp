@@ -6,10 +6,12 @@
  *   A Mac's sound hardware, test
  *   Desktop Drivers
  **********************************************************/
-// The clock, the port and the DMA controller of a Mac's sound against registers that are not there,
-// on the build machine, and what the codec is told.
+// The clock, the ports and the DMA controller of a Mac's sound against registers that are not
+// there, on the build machine, and what the codec and the speakers' amplifiers are told.
 #include "../admac/admac.h"
 #include "../admac/recording.h"
+#include "../speakers/machines.h"
+#include "amplifier.h"
 #include "clock.h"
 #include "codec.h"
 #include "port.h"
@@ -102,7 +104,8 @@ void ports() {
   Kept adapters;
   uint32_t waited = 0;
   auto resets = 0;
-  Port port(registers, adapters, 2, [&](uint32_t microseconds) {
+  Wire wire{.frameBits = 64, .play = {2, 32, 2}, .record = {2, 32, 2}, .pins = 1 << 2};
+  Port port(registers, adapters, 2, wire, [&](uint32_t microseconds) {
     waited += microseconds;
     for (size_t unit : {0x8300, 0x8400}) {
       // A unit's reset ends by itself.
@@ -149,6 +152,86 @@ void ports() {
   for (const auto &write : registers.writes) {
     check("no other port's registers", (write.at >= 0x8000) && (write.at < 0xc000));
   }
+}
+
+// Six speakers on the pins of two ports, in frames of eight slots, who answer in twelve of sixteen.
+void speakerPorts() {
+  using namespace apple_sound;
+  Kept registers;
+  Kept adapters;
+  Wire wire{.frameBits = 256, .play = {8, 32, 6}, .record = {16, 16, 12}, .pins = 0b11};
+  Port port(registers, adapters, 0, wire, [](uint32_t) {});
+  check("the channels of the first port",
+        (port.channel(Direction::kPlay) == 0) && (port.channel(Direction::kRecord) == 3));
+  port.startClocks();
+  check("a frame is 128 bits high and 128 low",
+        (registers.values[0x108] == 127) && (registers.values[0x10c] == 127));
+  port.prepare(Direction::kPlay);
+  port.prepare(Direction::kRecord);
+  for (size_t pins : {0x600, 0x4600}) {
+    check("one clock and the same words on the pins of both",
+          (registers.values[pins] == 0xe) && (registers.values[pins + 4] == 0x100) &&
+              (registers.values[pins + 8] == 1));
+  }
+  check("eight slots of 32 bits", registers.values[0x304] == 0x17107);
+  check("of which six are played",
+        (registers.values[0x310] == ~0x3fu) && (registers.values[0x318] == ~0xffu));
+  check("sixteen slots of 16 bits", registers.values[0x408] == 0x1b04f);
+  check("of which twelve are kept, from both",
+        (registers.values[0x414] == ~0xfffu) && (registers.values[0x404] == 0b11));
+  check("four words at a time",
+        (adapters.values[0] == 0x404040) && (adapters.values[0x4000] == 0x405050));
+  port.quiet();
+  check("everything off", !(registers.values[0x300] & 1) && !(registers.values[0x400] & 1) &&
+                              !registers.values[0x600] && !registers.values[0x4600] &&
+                              !registers.values[0] && !registers.values[0x100]);
+  for (const auto &write : registers.writes) {
+    check("no register of the other ports", write.at < 0x8000);
+  }
+
+  // A place of its own for what comes back, whose samples have 16 bits.
+  admac::Channel channel(registers, 3, 1, 1);
+  channel.prepare(admac::Frame::kFour, admac::Word::k16);
+  check("words of 16 bits, four at a time", registers.values[0x8640] == 0x21);
+  check("the second place", registers.values[0x8650] == 0x8000800);
+  check("as many samples ahead", registers.values[0x8654] == 0x600030);
+  registers.values[0x98] = 8192;
+  check("how many places there are", admac::placesToMemory(registers) == 4);
+}
+
+// What each amplifier is told.
+void amplifiers() {
+  using namespace apple_sound;
+  const auto &machine = speakers::kJ316;
+  check("the computer it is for", speakers::machineFor("dt:apple,j316s") == &machine);
+  check("and no other", !speakers::machineFor("dt:apple,j314s"));
+  uint32_t zeros[2] = {};
+  for (size_t speaker = 0; speaker < machine.speakers.size(); ++speaker) {
+    const auto &which = machine.speakers[speaker];
+    std::map<unsigned, uint8_t> chip;
+    auto settings = amplifier::vital(machine, speaker);
+    auto others = amplifier::others(machine, speaker);
+    settings.insert(settings.end(), others.begin(), others.end());
+    for (const auto &setting : settings) {
+      check("a value within its mask", !(setting.value & ~setting.mask));
+      check("no register twice", !chip.contains((setting.page << 8) | setting.address));
+      chip[(setting.page << 8) | setting.address] = setting.value;
+    }
+    check("it is off", (chip[0x02] & 3) == 2);
+
+    // 11 dB over a volt, and half of one for each step.
+    check("as loud as its protection thinks", 11 + (chip[0x03] >> 1) * 0.5 == machine.gain);
+    check("what it leaves out", chip[0x04] == ((which.range == speakers::Range::kHigh) ? 6 : 2));
+    check("its slot", chip[0x0c] == speaker * 0x11);
+    check("where it answers",
+          (chip[0x0e] == (0x40 | which.volts * 2)) && (chip[0x0f] == (0x40 | which.amps * 2)));
+    if (chip[0x145]) {
+      zeros[which.side] = chip[0x13d] | (chip[0x13e] << 8) | (chip[0x13f] << 16) |
+                          (static_cast<uint32_t>(chip[0x140]) << 24);
+    }
+  }
+  check("one of each side says nothing where the other side answers",
+        (zeros[0] == 0xf0f0f0) && (zeros[1] == 0x0f0f0f));
 }
 
 // A controller with one channel's queues.
@@ -356,6 +439,8 @@ void codecs() {
 int main() {
   desktop::clocks();
   desktop::ports();
+  desktop::speakerPorts();
+  desktop::amplifiers();
   desktop::channels();
   desktop::recordings();
   desktop::codecs();

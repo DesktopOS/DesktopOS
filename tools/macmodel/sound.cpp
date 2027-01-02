@@ -16,6 +16,7 @@
 #include "monitor.h"
 #include "phy.h"
 #include "power.h"
+#include "speakers.h"
 
 namespace desktop::macmodel {
 namespace {
@@ -138,7 +139,7 @@ uint8_t readCodec(uint32_t number) {
   }
 }
 
-void writeCodec(const uint8_t *bytes, uint32_t length) {
+void writeCodec(uint8_t, const uint8_t *bytes, uint32_t length) {
   if (length < 3) {
     return; // which register is read next
   }
@@ -156,7 +157,7 @@ void writeCodec(const uint8_t *bytes, uint32_t length) {
   }
 }
 
-void readCodec(const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wanted) {
+void readCodec(uint8_t, const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wanted) {
   if (count < 2) {
     fail("one of the codec's registers read without saying which,", count);
   }
@@ -168,7 +169,7 @@ void readCodec(const uint8_t *written, uint32_t count, uint8_t *into, uint32_t w
 
 constexpr uint64_t kI2c = 0x39b048000;
 constexpr uint64_t kI2cSize = 0x4000;
-constinit I2c Bus(0x461, 96, 0x4b, writeCodec, readCodec);
+constinit I2c Bus(0x461, 96, 0x4b, 1, writeCodec, readCodec);
 
 /**********************************************************
  *   The DMA controller
@@ -209,18 +210,31 @@ void makeVoice(uint32_t *samples, uint32_t frames, uint64_t frame) {
   }
 }
 
-constinit Admac Dma(0x45e, 1, reachFromPorts, {8, 8, 1, plays, nullptr},
-                    {11, 8, 1, records, makeVoice});
+constinit Admac
+    Dma(0x45e, 1, reachFromPorts, {.number = 8, .frameBytes = 8, .together = 1, .moves = plays},
+        {.number = 11, .frameBytes = 8, .together = 1, .moves = records, .make = makeVoice},
+        {.number = 0, .frameBytes = 24, .together = 2, .moves = speakersPlay, .take = playSpeakers},
+        {.number = 3,
+         .frameBytes = 24,
+         .together = 2,
+         .wordBytes = 2,
+         .moves = speakersMeasure,
+         .make = measureSpeakers});
 
 bool plays() { return moves(0x300, 0x4, 0xc, 0x0000) && (at(kOwnPort + 0x608) == 0x10); }
 bool records() { return moves(0x400, 0x8, 0x10, 0x4000) && (at(kOwnPort + 0x404) == 4); }
 
 // Stops the run unless a register is the jack's port's, or what it is connected to the DMA
-// controller or its clock with.
+// controller or its clock with, or the speakers', whose amplifiers then have to be there.
 void needOwn(uint64_t address) {
-  if (!within(address, kOwnPort, kPortSize) && !within(address, kOwnAdapter, kAdapterSize) &&
-      !within(address, kOwnClock, kClockSize)) {
-    fail("a sound port used that is the speakers', at", address);
+  if (within(address, kOwnPort, kPortSize) || within(address, kOwnAdapter, kAdapterSize) ||
+      within(address, kOwnClock, kClockSize)) {
+    return;
+  }
+  auto speakers = within(address, kPorts, 2 * kPortSize) ||
+                  within(address, kAdapters, kAdapterSize) || within(address, kClocks, kClockSize);
+  if (!speakers || !speakersWanted()) {
+    fail("a sound port used that is not to be, at", address);
   }
 }
 
@@ -241,8 +255,10 @@ Dart *unitAt(uint64_t address) {
 // Where the register of a device that needs power is, or nothing if it is another's.
 void needSoundPower(uint64_t address) {
   if (isPortRegister(address)) {
+    auto port =
+        (address >= kPorts) ? (address - kPorts) / kPortSize : (address - kAdapters) / kAdapterSize;
     needPower(kAudio, address);
-    needPower(kAudioPort2, address);
+    needPower(static_cast<DomainName>(kAudioPort0 + port), address);
   } else if (within(address, kDma, kDmaSize)) {
     needPower(kAudioDma, address);
   } else if (within(address, kI2c, kI2cSize)) {
@@ -255,8 +271,11 @@ void needSoundPower(uint64_t address) {
 
 bool isSound(uint64_t address) {
   return isPortRegister(address) || isClock(address) || within(address, kDma, kDmaSize) ||
-         within(address, kI2c, kI2cSize) || unitAt(address) || isAlwaysOn(address);
+         within(address, kI2c, kI2cSize) || unitAt(address) || isAlwaysOn(address) ||
+         isAmplifierBus(address);
 }
+
+uint32_t soundRegister(uint64_t address) { return at(address); }
 
 uint64_t readSound(uint64_t address, bool wide) {
   Region region(SoundLock);
@@ -265,6 +284,9 @@ uint64_t readSound(uint64_t address, bool wide) {
   }
   if (wide) {
     fail("a register read or written in another size than its own, at", address);
+  }
+  if (isAmplifierBus(address)) {
+    return readAmplifierBus(address);
   }
   needSoundPower(address);
   if (within(address, kI2c, kI2cSize)) {
@@ -290,8 +312,12 @@ void writeSound(uint64_t address, uint64_t value, bool wide) {
     if (wide) {
       fail("a register read or written in another size than its own, at", address);
     }
-    needSoundPower(address);
     auto word = static_cast<uint32_t>(value);
+    if (isAmplifierBus(address)) {
+      writeAmplifierBus(address, word);
+      return;
+    }
+    needSoundPower(address);
     if (within(address, kDma, kDmaSize)) {
       Dma.write(address - kDma, word);
       return;
@@ -318,14 +344,19 @@ uint64_t advanceSound() {
   return (!jack || (microphones && (microphones < jack))) ? microphones : jack;
 }
 
-// The clock is no part of what is reset.
+// The clocks are no part of what is reset.
 void resetSound() {
   Region region(SoundLock);
-  auto control = at(kOwnClock);
-  auto divider = at(kOwnClock + 4);
+  uint32_t clocks[4][2];
+  for (uint32_t i = 0; i < 4; ++i) {
+    clocks[i][0] = at(kClocks + i * kClockSize);
+    clocks[i][1] = at(kClocks + i * kClockSize + 4);
+  }
   clear(&Registers, sizeof(Registers));
-  Registers.set(kOwnClock, control);
-  Registers.set(kOwnClock + 4, divider);
+  for (uint32_t i = 0; i < 4; ++i) {
+    Registers.set(kClocks + i * kClockSize, clocks[i][0]);
+    Registers.set(kClocks + i * kClockSize + 4, clocks[i][1]);
+  }
   Dma.reset();
 }
 

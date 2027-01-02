@@ -74,6 +74,8 @@ Domain Domains[kDomainCount] = {
          (uint64_t{1} << kAudio),
      false},
     {0x28e5801b8, uint64_t{1} << kSio, false},
+    {0x28e5801b0, uint64_t{1} << kSio, false},
+    {0x28e5801c0, uint64_t{1} << kSio, false},
 };
 
 constexpr uint32_t kPowerOn = 0xf;

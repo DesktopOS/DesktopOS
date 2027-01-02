@@ -3,7 +3,7 @@
  *   Copyright (C) Andrew Harper
  *   SPDX-License-Identifier: MIT
  *
- *   Driver of a Mac's headphone jack
+ *   Driver of a Mac's headphone jack and speakers
  *   Desktop Drivers
  **********************************************************/
 #include "../admac/admac.h"
@@ -13,13 +13,16 @@
 #include "../registers/block.h"
 #include "../registers/companion.h"
 #include "../registers/memory.h"
+#include "../speakers/machines.h"
 #include "clock.h"
 #include "jack.h"
 #include "port.h"
+#include "speakers.h"
 
 #include <algorithm>
 #include <array>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/device.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -43,16 +46,25 @@
 #include <utility>
 #include <vector>
 
-// The headphone jack of a Mac: what is plugged into it plays, and records if it has a microphone.
-// Its codec is on one of the processor's sound ports, which has a DMA controller and a clock. The
-// other ports are the speakers', which nothing here uses. See drivers/audio.md#a-macs-sound.
+// The headphone jack of a Mac and its speakers: what is plugged into the jack plays, and records if
+// it has a microphone. Its codec is on one of the processor's sound ports, which have a DMA
+// controller and a clock each, and the speakers' amplifiers are on two others. See
+// drivers/audio.md#a-macs-sound.
 namespace desktop::apple_sound {
 namespace {
 // The devices it is made of, of which the first is the one that is opened.
 constexpr std::string_view kCodec = "dt:cirrus,cs42l84";
+constexpr std::string_view kAmplifier = "dt:ti,sn012776";
 
-// The port the codec is on, which only the description of the whole machine's sound says.
+// Nothing is sent to the speakers' amplifiers, and no port of theirs used, without this being 1.
+constexpr const char *kSpeakersOption = "macspeakers";
+constexpr const char *kSpeakers = "speakers";
+
+// The port the codec is on, which only the description of the whole machine's sound says, and what
+// goes by on its pins: a slot each for left and right.
 constexpr unsigned kPort = 2;
+constexpr Wire kJackWire{
+    .frameBits = 64, .play = {2, 32, 2}, .record = {2, 32, 2}, .pins = 1u << kPort};
 
 constexpr uint32_t kRate = 48000;
 constexpr uint32_t kChannels = 2;
@@ -102,6 +114,9 @@ public:
   // Takes the codec, and lists what is plugged into it once the port is there too.
   base::Task follow(std::string name, base::Channel transport);
 
+  // Takes an amplifier. Once every one is there, and the port, the speakers are listed.
+  void join(std::string name, base::Channel transport);
+
   base::Async<SystemCallError> preparePlayback(const std::string &output, uint32_t rate) override;
   base::Async<SystemCallError> startPlayback() override;
   base::Async<bool> stopPlayback() override;
@@ -133,6 +148,9 @@ private:
   };
 
   void publish();
+
+  // Makes the speakers once what they need is there.
+  base::Task gather();
 
   // Turns the converters of a direction on, and the clocks for the first, and off again.
   base::Async<bool> turn(Direction direction, bool on);
@@ -166,7 +184,7 @@ private:
     Hardware(Sound &sound, unsigned output, Division rate)
         : ports(sound.portRegisters_.base()), adapters(sound.adapterRegisters_.base()),
           dma(sound.dmaRegisters_.base()), clocks(sound.clockRegisters_.base()),
-          port(ports, adapters, kPort, standStill),
+          port(ports, adapters, kPort, kJackWire, standStill), output(output),
           toCodec(dma, port.channel(Direction::kPlay), output),
           fromCodec(dma, port.channel(Direction::kRecord), output),
           recording(fromCodec, admac::Frame::kTwo, kFrameBytes, kRate), rate(rate) {}
@@ -176,6 +194,7 @@ private:
     drivers::MappedBlock dma;
     drivers::MappedBlock clocks;
     Port port;
+    unsigned output;
     admac::Channel toCodec;
     admac::Channel fromCodec;
     admac::Recording recording;
@@ -183,6 +202,18 @@ private:
   };
   std::unique_ptr<Hardware> hardware_;
   std::unique_ptr<Jack> jack_;
+
+  // What the oscillators divide, in Hz, which computer's speakers these are, if they are known, and
+  // their amplifiers until every one is there.
+  uint64_t clockHertz_ = 0;
+  const speakers::Machine *machine_ = nullptr;
+  std::vector<std::unique_ptr<Amplifier>> waiting_;
+  std::unique_ptr<Speakers> speakers_;
+
+  // Whether what plays, or is ready to, does so through the speakers, and was turned off to sleep.
+  bool onSpeakers_ = false;
+  bool speakersAsleep_ = false;
+
   std::optional<drivers::Memory> playMemory_;
   std::optional<drivers::Memory> recordMemory_;
 
@@ -241,7 +272,8 @@ base::Async<bool> Sound::attach(base::Device device, rpc::DevicetreeNode::Client
   dmaTransport.stop();
   clockTransport.stop();
   auto output = wired ? admac::connectedOutput(*wired) : std::nullopt;
-  auto rate = source.ok() ? divide(source.results().getHertz(), kRate * kFrameBits) : std::nullopt;
+  auto rate =
+      source.ok() ? divide(source.results().getHertz(), kRate * kJackWire.frameBits) : std::nullopt;
   if (!output || !rate) {
     reason = "the devicetree does not say how it is wired";
     co_return false;
@@ -260,7 +292,56 @@ base::Async<bool> Sound::attach(base::Device device, rpc::DevicetreeNode::Client
       drivers::allocate(device_, size_t{admac::Recording::kPieces} * kMostFrames * kFrameBytes);
   executor_.spawn(pump());
   publish();
+
+  clockHertz_ = source.results().getHertz();
+  if (base::commandLineOption(kSpeakersOption) == "1") {
+    auto found = co_await node.machineRequest().send();
+    for (auto each :
+         found.ok() ? found.results().getIdentifiers() : capnp::List<capnp::Text>::Reader()) {
+      machine_ = machine_ ? machine_ : speakers::machineFor(each.cStr());
+    }
+    if (!machine_) {
+      base::logInfo("This computer's speakers are not known here, and stay off.");
+    }
+    executor_.spawn(gather());
+  }
   co_return true;
+}
+
+void Sound::join(std::string name, base::Channel transport) {
+  waiting_.push_back(std::make_unique<Amplifier>(executor_, std::move(name), std::move(transport)));
+  executor_.spawn(gather());
+}
+
+base::Task Sound::gather() {
+  if (!hardware_ || !machine_ || (waiting_.size() < machine_->speakers.size())) {
+    co_return;
+  }
+  auto found = std::exchange(waiting_, {});
+  std::vector<std::unique_ptr<Amplifier>> amplifiers(machine_->speakers.size());
+  for (auto &each : found) {
+    auto speaker = co_await each->speaker(*machine_);
+    if (!speaker || amplifiers[*speaker]) {
+      base::logError("%s does not drive a speaker known here. They all stay off.",
+                     each->name().c_str());
+      co_return;
+    }
+    amplifiers[*speaker] = std::move(each);
+  }
+  auto &hardware = *hardware_;
+  Speakers::Parts parts{hardware.ports,  hardware.adapters, hardware.dma, hardware.clocks,
+                        hardware.output, clockHertz_,       standStill};
+  Speakers::Source source{
+      [this](int16_t *frames, uint32_t count) { return output.take(frames, count); },
+      [this](uint32_t frames) { output.played(frames); }};
+  try {
+    speakers_ = std::make_unique<Speakers>(executor_, *machine_, parts, device_, std::move(source),
+                                           [this] { publish(); });
+  } catch (const std::exception &thrown) {
+    base::logError("The speakers cannot be used: %s.", thrown.what());
+    co_return;
+  }
+  (void)co_await speakers_->start(std::move(amplifiers));
 }
 
 base::Task Sound::follow(std::string name, base::Channel transport) {
@@ -277,6 +358,9 @@ void Sound::publish() {
   if (plug != Jack::Plug::kNone) {
     outputs.push_back({"headphones", "Headphones", "mac:headphones", audio_output::Kind::BUILT_IN});
   }
+  if (speakers_ && speakers_->usable()) {
+    outputs.push_back({kSpeakers, "Speakers", "mac:speakers", audio_output::Kind::BUILT_IN});
+  }
   if (plug == Jack::Plug::kHeadset) {
     inputs.push_back(
         {"headset", "Headset microphone", "mac:headset-microphone", audio_input::Kind::HEADSET});
@@ -286,25 +370,32 @@ void Sound::publish() {
 }
 
 base::Async<bool> Sound::turn(Direction direction, bool on) {
-  auto &other = (direction == Direction::kPlay) ? recording_ : playing_;
+  if ((direction == Direction::kPlay) && onSpeakers_) {
+    playing_.ready = on;
+    co_return on ? co_await speakers_->prepare() : co_await speakers_->finish();
+  }
+  auto other = (direction == Direction::kPlay) ? recording_.ready : playing_.ready && !onSpeakers_;
   auto &hardware = *hardware_;
-  if (on && !other.ready) {
+  if (on && !other) {
     startClock(hardware.clocks, kPort, hardware.rate);
     hardware.port.startClocks();
   }
   streamOf(direction).ready = on;
   auto done =
       (direction == Direction::kPlay) ? co_await jack_->play(on) : co_await jack_->record(on);
-  if (!on && !other.ready) {
+  if (!on && !other) {
     hardware.port.stopClocks();
     stopClock(hardware.clocks, kPort);
   }
   co_return done;
 }
 
-base::Async<SystemCallError> Sound::preparePlayback(const std::string &, uint32_t) {
+base::Async<SystemCallError> Sound::preparePlayback(const std::string &output, uint32_t) {
   auto lock = co_await changes_.lock();
-  if (!hardware_ || !jack_ || (jack_->plug() == Jack::Plug::kNone)) {
+  onSpeakers_ = output == kSpeakers;
+  auto there = onSpeakers_ ? speakers_ && speakers_->usable()
+                           : hardware_ && jack_ && (jack_->plug() != Jack::Plug::kNone);
+  if (!there) {
     co_return SystemCallError::kNotFound;
   }
   if (!co_await turn(Direction::kPlay, true)) {
@@ -355,6 +446,11 @@ void Sound::play() {
   playing_.running = true;
   playing_.next = 0;
   playing_.progressed = now();
+  if (onSpeakers_) {
+    speakers_->play();
+    executor_.spawn(watch(Direction::kPlay, ++playing_.run));
+    return;
+  }
   hardware.port.prepare(Direction::kPlay);
   hardware.toCodec.prepare(admac::Frame::kTwo);
   for (uint32_t piece = 0; piece < kPlayPieces; ++piece) {
@@ -383,6 +479,10 @@ void Sound::halt(Direction direction) {
     return;
   }
   ++stream.run;
+  if ((direction == Direction::kPlay) && onSpeakers_) {
+    speakers_->halt();
+    return;
+  }
   hardware_->port.stop(direction);
   if (direction == Direction::kRecord) {
     hardware_->recording.stop();
@@ -420,6 +520,9 @@ base::Task Sound::pump() {
     }
     auto toCodec = hardware_->toCodec.look();
     auto fromCodec = hardware_->fromCodec.look();
+    if (speakers_ && speakers_->look()) {
+      playing_.progressed = now();
+    }
     (void)interrupt_.acknowledge();
     if (toCodec.failed || fromCodec.failed) {
       base::logError("The DMA controller of the sound ports reports an error %s.",
@@ -481,14 +584,21 @@ base::Task Sound::watch(Direction direction, uint64_t run) {
       break;
     }
   }
-  base::logError("The headphone jack stopped %s.",
+  auto throughSpeakers = (direction == Direction::kPlay) && onSpeakers_;
+  base::logError("The %s stopped %s.", throughSpeakers ? "speakers" : "headphone jack",
                  (direction == Direction::kPlay) ? "playing" : "recording");
   auto lock = co_await changes_.lock();
   if (run != stream.run) {
     co_return;
   }
   halt(direction);
+  if (throughSpeakers) {
+    speakers_->giveUp("nothing moves");
+  }
   (void)co_await turn(direction, false);
+  if (throughSpeakers) {
+    co_return;
+  }
   if (direction == Direction::kPlay) {
     output.shutdown();
   } else {
@@ -502,11 +612,16 @@ base::Async<bool> Sound::suspend() {
     streamOf(direction).held = streamOf(direction).running;
     halt(direction);
   }
+  speakersAsleep_ = onSpeakers_ && playing_.ready;
+  if (speakersAsleep_) {
+    (void)co_await speakers_->finish();
+  }
   co_return true;
 }
 
 base::Async<bool> Sound::resume() {
-  if (std::exchange(playing_.held, false)) {
+  auto ready = !std::exchange(speakersAsleep_, false) || co_await speakers_->prepare();
+  if (std::exchange(playing_.held, false) && ready) {
     play();
   }
   if (std::exchange(recording_.held, false)) {
@@ -516,7 +631,7 @@ base::Async<bool> Sound::resume() {
   co_return true;
 }
 
-// Opens the port for its callers. The codec is never opened.
+// Opens the port for its callers. The codec and the amplifiers are never opened.
 class Provider final : public rpc::DeviceProvider::Service {
 public:
   Provider(base::Executor &executor, base::Channel channel, Sound *sound)
@@ -539,7 +654,7 @@ public:
     co_return;
   }
 
-  // Neither the port nor the codec keeps what it was told without power.
+  // Neither the port nor what is on it keeps what it was told without power.
   base::rpc::Handled suspend(SuspendContext context) override {
     if (!context.params().getIdle()) {
       context.fail(SystemCallError::kNotFound);
@@ -581,12 +696,22 @@ public:
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
     auto identifiers = description.getIdentifiers();
-    auto codec = std::any_of(identifiers.begin(), identifiers.end(),
-                             [](auto each) { return kCodec == each.cStr(); });
+    auto is = [&](std::string_view which) {
+      return std::any_of(identifiers.begin(), identifiers.end(),
+                         [&](auto each) { return which == each.cStr(); });
+    };
+    auto codec = is(kCodec);
+    auto amplifier = is(kAmplifier);
+    if (amplifier && (base::commandLineOption(kSpeakersOption) != "1")) {
+      base::logDebug("%s stays off without %s=1.", name.c_str(), kSpeakersOption);
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto part = codec || amplifier;
     std::string reason = "it arrived without what it needs";
     auto taken = false;
     try {
-      taken = codec ? takeCodec(context, name) : co_await takePort(context, reason);
+      taken = part ? takePart(context, name, amplifier) : co_await takePort(context, reason);
     } catch (const std::exception &thrown) {
       reason = thrown.what();
     }
@@ -598,10 +723,10 @@ public:
 
     auto pair = base::Channel::create();
     providers_.push_back(
-        std::make_unique<Provider>(executor_, std::move(pair.first), codec ? nullptr : &sound_));
+        std::make_unique<Provider>(executor_, std::move(pair.first), part ? nullptr : &sound_));
     context.handles.provider = std::move(pair.second);
-    context.results().setPart(codec);
-    if (!codec) {
+    context.results().setPart(part);
+    if (!part) {
       context.results().setReset(true);
       context.results().initPresents(1).set(0, "audio-input");
       base::logInfo("Took %s.", name.c_str());
@@ -610,12 +735,16 @@ public:
   }
 
 private:
-  bool takeCodec(BindContext &context, const std::string &name) {
+  bool takePart(BindContext &context, const std::string &name, bool amplifier) {
     auto transport = context.paramHandles.transport.take();
     if (!transport.valid()) {
       return false;
     }
-    executor_.spawn(sound_.follow(name, std::move(transport)));
+    if (amplifier) {
+      sound_.join(name, std::move(transport));
+    } else {
+      executor_.spawn(sound_.follow(name, std::move(transport)));
+    }
     return true;
   }
 
