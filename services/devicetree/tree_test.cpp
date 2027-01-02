@@ -60,16 +60,26 @@ enum : uint32_t {
   kScratch,
   kTables,
   kUnused,
-  kHandoff
+  kHandoff,
+  kSoundDma,
+  kSoundClock,
+  kSoundDart,
+  kSoundPower,
+  kDartPower,
+  kPortPower,
+  kMicrophoneDma
 };
 
 void domain(DevicetreeBuilder &tree, const char *name, uint32_t phandle, uint32_t offset,
-            const std::vector<uint32_t> &needs) {
+            const std::vector<uint32_t> &needs, bool externallyClocked = false) {
   tree.begin(name).text("compatible",
                         std::string("apple,t6000-pmgr-pwrstate\0apple,pmgr-pwrstate", 45));
   tree.cells("reg", {offset, 4}).cells("#power-domain-cells", {0}).cells("phandle", {phandle});
   tree.cells("#reset-cells", {0});
   tree.text("label", name);
+  if (externallyClocked) {
+    tree.flag("apple,externally-clocked");
+  }
   if (!needs.empty()) {
     tree.cells("power-domains", needs);
   }
@@ -107,6 +117,9 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   domain(tree, "loop", kLoop, 0x300, {kLoop});
   domain(tree, "disk", kDisk, 0x3b8, {});
   domain(tree, "usb", kUsbPower, 0x3c0, {});
+  domain(tree, "sound", kSoundPower, 0x3c8, {});
+  domain(tree, "sound-dart", kDartPower, 0x3d0, {kSoundPower});
+  domain(tree, "port", kPortPower, 0x3d8, {kSoundPower}, true);
   tree.end();
 
   for (auto [name, phandle] :
@@ -229,6 +242,31 @@ const FdtHeader *build(DevicetreeBuilder &tree) {
   tree.begin("mux@130304c000").text("compatible", "apple,t6000-display-crossbar");
   tree.cells("reg", {0x13, 0x304c000, 0, 0x4000}).cells("phandle", {kCrossbar}).end();
 
+  // The sound ports, whose DMA controller has one of its four interrupts connected, and the
+  // coprocessor the microphones are behind, whose sound names another.
+  tree.begin("dart@39b004000").text("compatible", "apple,t6000-dart").cells("#iommu-cells", {1});
+  tree.cells("reg", {3, 0x9b004000, 0, 0x4000}).cells("power-domains", {kDartPower});
+  tree.cells("phandle", {kSoundDart}).end();
+  tree.begin("nco@28e03c000").text("compatible", std::string("apple,t6000-nco\0apple,nco", 25));
+  tree.cells("reg", {2, 0x8e03c000, 0, 0x14000}).cells("clocks", {kClock});
+  tree.cells("#clock-cells", {1}).cells("phandle", {kSoundClock}).end();
+  tree.begin("dma@39b400000").text("compatible", std::string("apple,t6000-admac\0apple,admac", 29));
+  tree.cells("reg", {3, 0x9b400000, 0, 0x34000}).cells("phandle", {kSoundDma});
+  tree.cells("interrupts-extended", {0, kAic, 0, 0, 1118, 4, 0, 0}).cells("#dma-cells", {1});
+  tree.cells("power-domains", {kSoundPower}).cells("iommus", {kSoundDart, 2}).end();
+  tree.begin("mca@39b600000").text("compatible", std::string("apple,t6000-mca\0apple,mca", 25));
+  tree.cells("reg", {3, 0x9b600000, 0, 0x10000, 3, 0x9b500000, 0, 0x20000});
+  tree.cells("interrupts", {0, 0, 1111, 4, 0, 0, 1112, 4}).cells("power-domains", {kPortPower});
+  tree.cells("clocks", {kSoundClock, 0, kSoundClock, 1});
+  tree.cells("dmas", {kSoundDma, 0, kSoundDma, 1}).end();
+  tree.begin("dma@293980000").text("compatible", "apple,admac").cells("#dma-cells", {1});
+  tree.cells("reg", {2, 0x93980000, 0, 0x34000}).cells("phandle", {kMicrophoneDma});
+  tree.cells("interrupts-extended", {0, 0, kAic, 0, 0, 600, 4, 0}).end();
+  tree.begin("aop@293c00000").text("compatible", "apple,t6000-aop");
+  tree.cells("reg", {2, 0x93c00000, 0, 0x250000}).begin("light").cells("mboxes", {99}).end();
+  tree.begin("audio").text("compatible", "apple,aop-audio");
+  tree.cells("dmas", {kMicrophoneDma, 1}).end().end();
+
   tree.begin("looped@2").text("compatible", "test,looped").cells("reg", {0, 0x2000, 0, 4});
   tree.cells("power-domains", {kLoop}).end();
   tree.begin("dangling@3").text("compatible", "test,dangling").cells("reg", {0, 0x3000, 0, 4});
@@ -288,7 +326,8 @@ void devices(const Tree &tree) {
         !has("/chosen/framebuffer@0") && !has("/soc/dart@1") && !has("/soc/power@28e580000"));
   check("nor what only serves another device",
         !has("/soc/mbox@38f408000") && !has("/soc/sart@393c50000") && !has("/soc/phy@703000000") &&
-            !has("/soc/mux@130304c000"));
+            !has("/soc/mux@130304c000") && !has("/soc/dma@39b400000") &&
+            !has("/soc/nco@28e03c000"));
   check("the flash chip's controller is no device", !has("/soc/spi@39b104000"));
   check("nor the power chips' bus or the Secure Enclave",
         !has("/soc/spmi@2920a1300") && !has("/soc/sep@25e400000"));
@@ -338,6 +377,29 @@ void companions(const Tree &tree) {
         crossbar && (crossbar->registers == 3) && (crossbar->registerCount == 1));
   check("a device with no mailbox", !tree.companion("/soc/spi@39b10c000", "mboxes"));
   check("a property that names something else", !tree.companion(disk, "power-domains"));
+
+  std::string ports = "/soc/mca@39b600000";
+  auto dma = tree.companion(ports, "dmas");
+  auto clocks = tree.companion(ports, "clocks");
+  check("the first interrupt that is connected, of a part that names none",
+        dma && (dma->registers == 2) && (dma->interrupt == 2));
+  check("and one after it with none", clocks && (clocks->registers == 3) && !clocks->interrupt);
+  for (const auto &device : tree.devices()) {
+    if (device.path == ports) {
+      check("which of its device's that is",
+            (device.moreInterrupts.size() == 2) && (device.moreInterrupts[1].line == 32 + 1118));
+    }
+  }
+  auto sound = tree.companion("/soc/aop@293c00000", "dmas");
+  check("one that a part of the device names", sound && (sound->path == "/soc/dma@293980000") &&
+                                                   (sound->registers == 1) &&
+                                                   (sound->interrupt == 1));
+  auto powered = tree.powerDomains(ports);
+  check("the domains of a device's IOMMU, after the device's own",
+        powered && (powered->size() == 3) && ((*powered)[0].label == "sound") &&
+            ((*powered)[1].label == "port") && ((*powered)[2].label == "sound-dart"));
+  check("one that is clocked from outside",
+        powered && !(*powered)[0].externallyClocked && (*powered)[1].externallyClocked);
 
   auto domains = tree.powerDomains(disk);
   check("a device's domains and its companions'", domains && (domains->size() == 2) &&

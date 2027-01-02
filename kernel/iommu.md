@@ -1,9 +1,9 @@
 # A translation per device
 
 The kernel reports the IOMMUs it finds at boot and drives them, AMD-Vi or Intel's VT-d on the PC,
-QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports, USB controllers and displays,
-so each device behind one reaches only memory allocated for it and, on the PC, raises only the message
-interrupts created for it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
+QEMU's SMMUv3 on the virt board and the DARTs of a Mac's PCIe ports, USB controllers, displays and
+sound devices, so each device behind one reaches only memory allocated for it and, on the PC, raises only the
+message interrupts created for it ([translation.cpp](iommu/translation.cpp), [amd_vi.cpp](machine/pc/amd_vi.cpp),
 [vt_d.cpp](machine/pc/vt_d.cpp), [smmu_v3.cpp](machine/arm64/smmu_v3.cpp),
 [dart.cpp](machine/arm64/dart.cpp)). The Device
 Manager keeps an ended driver's memory until its device is reset, names the devices no IOMMU
@@ -57,9 +57,10 @@ device is left as firmware left it ([The kernel's part](#the-kernels-part)).
 A platform device, one ACPI or the devicetree names rather than PCI, has no requester of its own.
 The Device Manager passes where its registers are (`DeviceDescription::registers`), and the unit that
 knows a device there answers with the requester the kernel gave it, in PCI segment `kDeviceSegment`,
-which no PCI host has (`Unit::requesterAt`). A Mac's USB controllers and the coprocessors of its
-[displays](#a-device-that-is-running) are the ones it does this for, from their nodes'
-`iommus` properties. The HP's IVRS names a platform device too, an SD host controller
+which no PCI host has (`Unit::requesterAt`). A Mac's USB controllers, the coprocessors of its
+[displays](#a-device-that-is-running), its sound ports and the processor its microphones are behind are
+the ones it does this for, from the `iommus` properties of their nodes, or of the DMA controller that
+moves their samples. The HP's IVRS names a platform device too, an SD host controller
 no driver serves ([The HP](#what-the-hps-firmware-describes)); the XPS and the virt board have none.
 
 ### Device addresses
@@ -275,8 +276,10 @@ Discovery prints what it finds at boot in every build:
   through the direct map; one that is not is left as firmware left it, with a line saying why.
 - **A Mac.** The `apple,t6000-dart` nodes the PCIe node's `iommu-map` names, one in front of each
   port, those the `iommus` of each USB controller names, two to a controller, and those of the
-  built-in display's coprocessor, its `piodma` child and the display at the same DART. The DARTs of the
-  chip's other devices are not taken.
+  built-in display's coprocessor, its `piodma` child and the display at the same DART. Those of the DMA
+  controller the sound ports' node names in `dmas`, two that translate alike, and the one the always-on
+  processor and the microphones' DMA controller share are taken too. The DARTs of the chip's other
+  devices are not.
 
 Each unit's report says whether firmware left it translating (`AMD-Vi:   off at the hand-off` or
 `translating at the hand-off`, and the same for `VT-d:` and `SMMUv3:`).

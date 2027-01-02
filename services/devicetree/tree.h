@@ -29,7 +29,7 @@ struct Window {
 // the mailbox a coprocessor is spoken to through: where its registers, which follow one another,
 // and its interrupt are among that device's.
 struct Companion {
-  // The device's property that names it, and its own path.
+  // The property that names it, the device's or that of a part of the device, and its own path.
   std::string property;
   std::string path;
   uint32_t registers = 0;
@@ -72,10 +72,12 @@ struct Child {
   uint32_t address = 0;
 };
 
-// The register that turns a power domain on, and what to call it.
+// The register that turns a power domain on, and what to call it. One that is clocked from outside
+// the chip's own clocks is on, but without its clock, until whatever drives that does.
 struct PowerDomain {
   uint64_t address = 0;
   std::string label;
+  bool externallyClocked = false;
 };
 
 // A value in the power chip of a Mac: the registers of the bus the chip is on, the chip's place on
@@ -111,8 +113,9 @@ public:
   // A property's bytes, or nothing if the node does not have it.
   std::optional<std::vector<uint8_t>> property(const std::string &path, const char *name) const;
 
-  // The power domains a node and its companions need, in the order to turn them on: each after the
-  // ones it depends on. Nothing if one is of a kind the service does not drive.
+  // The power domains a node, its companions and the IOMMUs in front of them need, in the order to
+  // turn them on: each after the ones it depends on. Nothing if one is of a kind the service does
+  // not drive.
   std::optional<std::vector<PowerDomain>> powerDomains(const std::string &path) const;
 
   // The power domains whose registers reset a node (`resets`). Nothing if it names none, or one of

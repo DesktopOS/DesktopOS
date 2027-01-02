@@ -657,6 +657,56 @@ void describeUsb(const FdtHeader *fdt, const DevicetreeNode &node, IommuDescript
   }
 }
 
+// Adds to `device` the streams of the DMA controller `node` names first in its `dmas`. The device's
+// driver has the controller too, since nothing else uses it (services/devicetree/tree.cpp). False
+// if there are none.
+bool describeDma(const FdtHeader *fdt, const DevicetreeNode &node, IommuDescription &description,
+                 IommuDevice &device) {
+  auto phandle = node.cell("dmas", 0);
+  auto complete = false;
+  forEachNode(fdt, [&](const DevicetreeNode &controller) {
+    if (!phandle || (controller.phandle() != phandle)) {
+      return false;
+    }
+    complete = controller.enabled() && describeStreams(fdt, controller, description, device);
+    return true;
+  });
+  return complete;
+}
+
+// A Mac's sound ports, whose DMA controller has a stream at each of two units.
+void describeSoundPorts(const FdtHeader *fdt, const DevicetreeNode &node,
+                        IommuDescription &description) {
+  IommuDevice device;
+  uint64_t size = 0;
+  if (node.registers(0, device.registers, size) && describeDma(fdt, node, description, device)) {
+    addDevice(description, device);
+  }
+}
+
+// A Mac's always-on processor, the coprocessor its microphones are behind, and the DMA controller
+// that takes what they hear to memory, which its child for sound names.
+void describeMicrophones(const FdtHeader *fdt, const DevicetreeNode &node,
+                         IommuDescription &description) {
+  IommuDevice device;
+  uint64_t size = 0;
+  if (!node.registers(0, device.registers, size) ||
+      !describeStreams(fdt, node, description, device)) {
+    return;
+  }
+  forEachNode(fdt, [&](const DevicetreeNode &child) {
+    uint64_t parent = 0;
+    if (!child.compatible("apple,aop-audio") || !child.parent()->registers(0, parent, size) ||
+        (parent != device.registers)) {
+      return false;
+    }
+    if (describeDma(fdt, child, description, device)) {
+      addDevice(description, device);
+    }
+    return true;
+  });
+}
+
 // A Mac's display coprocessor, which the boot loader leaves running: the built-in display's with
 // the screen lit, and the HDMI port's with nothing to show. What one is given to show is read by
 // three streams: its own, and two of the display's unit, which are its DMA's, named by its child,
@@ -722,8 +772,8 @@ void describeDisplay(const FdtHeader *fdt, const DevicetreeNode &node,
 }
 } // namespace
 
-// Only what is in front of PCIe, and of a Mac's USB controllers and displays. QEMU's virt board has
-// no other unit, and the many others of a Mac belong to devices whose drivers, if there
+// Only what is in front of PCIe, and of a Mac's USB controllers, displays and sound. QEMU's virt
+// board has no other unit, and the many others of a Mac belong to devices whose drivers, if there
 // are any, have no memory of their own to give away.
 bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
   // iommu-map entries: requester base, unit phandle, one cell of stream base (both kinds'
@@ -767,6 +817,10 @@ bool devicetreeIommus(const FdtHeader *fdt, IommuDescription &description) {
     } else if ((node.compatible("apple,t6000-dcp") || node.compatible("apple,t6000-dcpext")) &&
                node.enabled()) {
       describeDisplay(fdt, node, description);
+    } else if (node.compatible("apple,t6000-mca") && node.enabled()) {
+      describeSoundPorts(fdt, node, description);
+    } else if (node.compatible("apple,t6000-aop") && node.enabled()) {
+      describeMicrophones(fdt, node, description);
     }
     return false;
   });

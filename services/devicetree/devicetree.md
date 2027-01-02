@@ -71,6 +71,8 @@ part's own node for its properties:
 | `apple,sart` | `apple,t6000-sart` | the filter that says which memory the SSD's coprocessor may reach |
 | `phys` | `apple,t8103-atcphy` | the PHY of the USB-C port a USB controller is behind, or of the HDMI port |
 | `mux-controls` | `apple,t6000-display-crossbar` | what connects the HDMI port's PHY to a display |
+| `dmas` | `apple,admac` | the DMA controller of the sound ports or the microphones, with the one of its interrupts that is connected. A child may name it too |
+| `clocks` | `apple,nco` | the oscillators the sound ports make their clocks of |
 | `apple,bw-scratch` | any | the registers in which a display's coprocessor says how much of memory's bandwidth it needs |
 
 ### Memory set aside for a device
@@ -86,9 +88,11 @@ and the kernel keeps it from every driver.
 
 On Apple's processors every device is in a power domain, a register of the power manager, and most
 domains need others. A processor that reads the registers of a device without power stops, so a
-driver calls `powerOn` before it touches its device. The service turns on the domains the node and
-its companions name, those each needs before it, and replies once all are on. It writes nothing to a
-domain that is already on.
+driver calls `powerOn` before it touches its device. The service turns on the domains the node, its
+companions and the IOMMUs in front of them name, those each needs before it, and replies once all are
+on. It writes nothing to a domain that is already on. One that runs on a clock from outside it
+(`apple,externally-clocked`), as a sound port's does, is on as far as it can be before that clock runs,
+which is enough.
 
 Nothing turns a domain off. The boot loader leaves on those it used, and a domain may have users no
 driver here knows of.

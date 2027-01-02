@@ -52,6 +52,9 @@ constexpr uint32_t kLostPower = 1u << 8;
 constexpr uint32_t kAutomatic = 1u << 28;
 constexpr uint32_t kOn = 0xf;
 
+// The state of a domain that has power but no clock.
+constexpr uint32_t kNoClock = 0x4;
+
 // Two more of its bits reset the device: one keeps others from reaching it and the other is the
 // reset, held this long, in nanoseconds.
 constexpr uint32_t kDisabled = 1u << 10;
@@ -107,20 +110,27 @@ class Power {
 public:
   explicit Power(Registers &registers) : registers_(registers) {}
 
-  // Turns on each domain in turn. Nothing is written to one that is on.
+  // Turns on each domain in turn. Nothing is written to one that is on, which one clocked from
+  // outside is without its clock too.
   SystemCallError turnOn(const std::vector<PowerDomain> &domains) {
     for (const auto &domain : domains) {
       auto state = registers_.at(domain.address);
       if (!state) {
         return SystemCallError::kAccessDenied;
       }
-      if (((*state & kActualMask) >> kActualShift) == kOn) {
+      auto on = [&] {
+        auto value = *state;
+        auto actual = (value & kActualMask) >> kActualShift;
+        return (actual == kOn) ||
+               (domain.externallyClocked && (actual >= kNoClock) && ((value & kTargetMask) == kOn));
+      };
+      if (on()) {
         continue;
       }
 
       *state = (*state & ~(kTargetMask | kLostClock | kLostPower | kAutomatic)) | kOn;
       auto deadline = now() + kPowerPatience;
-      while (((*state & kActualMask) >> kActualShift) != kOn) {
+      while (!on()) {
         if (now() > deadline) {
           base::logError("Power domain %s did not turn on: %08x.", domain.label.c_str(), *state);
           return SystemCallError::kTimedOut;

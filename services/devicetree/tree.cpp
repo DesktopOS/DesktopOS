@@ -103,11 +103,15 @@ bool taken(const DevicetreeNode &node) {
 // (kernel/machine/arm64/main.cpp): a Mac's GPU. What others name is their firmware's.
 constexpr char kOwnsMemory[] = "apple,agx-g13x";
 
+// Stands for the first interrupt that is connected, of a part that names none.
+constexpr char kFirstInterrupt[] = "";
+
 // The parts that go to the device they serve rather than being devices themselves: the mailbox of
 // one of Apple's coprocessors, the filter that says which memory the SSD's may reach, the PHY of a
 // port, which goes to the USB-C port's USB controller or the HDMI port's display, what connects
-// that PHY to the display, and the registers in which a display says how much of memory's bandwidth
-// it needs. A device has at most one of each.
+// that PHY to the display, the registers in which a display says how much of memory's bandwidth it
+// needs, and the DMA controller and the clocks of the sound ports, of which the first also goes to
+// the coprocessor behind which the microphones are. A device has at most one of each.
 struct CompanionKind {
   // The property naming it, in its first cell.
   const char *property;
@@ -124,6 +128,8 @@ constexpr CompanionKind kCompanions[] = {
     {"phys", "apple,t8103-atcphy", nullptr},
     {"mux-controls", "apple,t6000-display-crossbar", nullptr},
     {"apple,bw-scratch", nullptr, nullptr},
+    {"dmas", "apple,admac", kFirstInterrupt},
+    {"clocks", "apple,nco", nullptr},
 };
 
 bool isCompanion(const DevicetreeNode &node) {
@@ -133,11 +139,31 @@ bool isCompanion(const DevicetreeNode &node) {
                      });
 }
 
-// Calls `visit` with each companion of a device and its kind.
+// Calls `visit` with each companion of a device and its kind. A part of the device that has a node
+// but no registers, as a coprocessor's sound has, may name one for it.
 template <typename Visit>
 void forEachCompanion(const FdtHeader *fdt, const DevicetreeNode &node, Visit &&visit) {
-  for (const auto &kind : kCompanions) {
-    withPhandle(fdt, node.cell(kind.property, 0), [&](const DevicetreeNode &companion) {
+  constexpr size_t kKinds = std::size(kCompanions);
+  uint32_t phandles[kKinds];
+  auto name = [&](const DevicetreeNode &from) {
+    for (size_t i = 0; i < kKinds; ++i) {
+      phandles[i] = phandles[i] ? phandles[i] : from.cell(kCompanions[i].property, 0);
+    }
+  };
+  std::fill(std::begin(phandles), std::end(phandles), 0);
+  name(node);
+  auto path = pathOf(node);
+  forEachNode(fdt, [&](const DevicetreeNode &part) {
+    if (part.parent() && part.parent()->isAt(path.c_str(), path.size()) && !part.property("reg") &&
+        part.enabled()) {
+      name(part);
+    }
+    return false;
+  });
+
+  for (size_t i = 0; i < kKinds; ++i) {
+    const auto &kind = kCompanions[i];
+    withPhandle(fdt, phandles[i], [&](const DevicetreeNode &companion) {
       if (!kind.compatible || companion.compatible(kind.compatible)) {
         visit(kind, companion);
       }
@@ -169,7 +195,8 @@ std::optional<PowerDomain> domainAt(const DevicetreeNode &domain) {
       (size != kDomainSize) || (offset % kDomainSize) || (offset >= blockSize)) {
     return std::nullopt;
   }
-  return PowerDomain{block + offset, domain.property("label").text()};
+  return PowerDomain{block + offset, domain.property("label").text(),
+                     static_cast<bool>(domain.property("apple,externally-clocked"))};
 }
 
 // Calls `visit` with each device a processor reaches the registers of.
@@ -223,11 +250,13 @@ Description Tree::describe(const DevicetreeNode &node) const {
       return;
     }
 
-    auto wanted = kind.interrupt ? placeOf(companion.property("interrupt-names"), kind.interrupt)
-                                 : std::nullopt;
-    if (wanted) {
+    auto first = kind.interrupt == kFirstInterrupt;
+    auto wanted = (kind.interrupt && !first)
+                      ? placeOf(companion.property("interrupt-names"), kind.interrupt)
+                      : std::nullopt;
+    if (wanted || first) {
       interrupts.forEach(companion, [&](uint32_t place, const DevicetreeInterrupt &interrupt) {
-        if (place == *wanted) {
+        if (first ? !each.interrupt : (place == *wanted)) {
           device.moreInterrupts.push_back(interrupt);
           each.interrupt = static_cast<uint32_t>(device.moreInterrupts.size());
         }
@@ -349,10 +378,20 @@ std::optional<std::vector<PowerDomain>> Tree::powerDomains(const std::string &pa
     }
   };
 
-  auto found = withPath(fdt_, path, [&](const DevicetreeNode &node) {
+  // What reaches memory has to have its IOMMU on too, whose registers the kernel writes once there
+  // is memory to reach.
+  auto visitAll = [&](const DevicetreeNode &node) {
     visit(visit, node);
+    forEachReference(fdt_, node.property("iommus"), "#iommu-cells",
+                     [&](uint32_t, uint32_t phandle, uint32_t, uint32_t) {
+                       withPhandle(fdt_, phandle,
+                                   [&](const DevicetreeNode &unit) { visit(visit, unit); });
+                     });
+  };
+  auto found = withPath(fdt_, path, [&](const DevicetreeNode &node) {
+    visitAll(node);
     forEachCompanion(fdt_, node, [&](const CompanionKind &, const DevicetreeNode &companion) {
-      visit(visit, companion);
+      visitAll(companion);
     });
   });
   if (!found || !usable) {

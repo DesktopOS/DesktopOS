@@ -65,9 +65,10 @@ interface DevicetreeNode {
   # that names it: the mailbox of its coprocessor (`mboxes`), or the filter that says which memory
   # the coprocessor may reach (`apple,sart`), or the PHY of a port (`phys`), or what connects a
   # display's signals to one (`mux-controls`), or where a display says what it needs of memory
-  # (`apple,bw-scratch`). Its registers are `regions` windows of this device's from `region` on, and
-  # its interrupt, if it has one a driver needs, is number `interrupt`, all to ask the device manager
-  # for (DeviceManager.region and interrupt). `node` is its own node. kNotFound if there is none.
+  # (`apple,bw-scratch`), or the DMA controller (`dmas`) or clock (`clocks`) of a sound device. Its
+  # registers are `regions` windows of this device's from `region` on, and its interrupt, if it has
+  # one a driver needs, is number `interrupt`, all to ask the device manager for
+  # (DeviceManager.region and interrupt). `node` is its own node. kNotFound if there is none.
   companion @8 (property :Text) -> (region :UInt32, hasInterrupt :Bool, interrupt :UInt32,
                                     regions :UInt32, node :UInt32 $Rpc.handle(channel));
 

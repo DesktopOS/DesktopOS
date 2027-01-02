@@ -193,7 +193,7 @@ struct IommuDevice {
 };
 
 struct IommuDescription {
-  static constexpr size_t kMaxUnits = 16;
+  static constexpr size_t kMaxUnits = 24;
   static constexpr size_t kMaxStreams = 8;
   static constexpr size_t kMaxDevices = 8;
   static constexpr size_t kMaxWindows = 4;
