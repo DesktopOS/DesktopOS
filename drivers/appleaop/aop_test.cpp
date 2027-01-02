@@ -273,7 +273,7 @@ double heard(double hertz, float constant) {
 
 void mixing() {
   auto usual = heard(1000, 0);
-  check("a voice", (usual > 25) && (usual < 40));
+  check("a voice", (usual > 50) && (usual < 80));
   check("with a constant", std::abs(heard(1000, 0.2f) / usual - 1) < 0.01);
   check("a rumble", heard(10, 0) / usual < 0.2);
   check("nothing", heard(0, 0.5f) < 0.1);

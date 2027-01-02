@@ -200,8 +200,9 @@ Filter filter() {
   return filter;
 }
 
-// How much louder they are made, which is 30 dB: a voice half a meter away arrives at about -57 dB.
-constexpr float kGain = 31.6f;
+// How much louder they are made, which is 36 dB: someone speaking near the laptop arrives at about
+// -62 dB, and -26 dB is usual for speech.
+constexpr float kGain = 63.1f;
 
 // What is below 60 Hz is taken out: the constant part of their samples, and rumble.
 constexpr float kKept = 0.992207f; // 1 / (1 + 2 pi 60 / 48000)

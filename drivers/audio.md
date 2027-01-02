@@ -266,8 +266,8 @@ controller of its own. The driver:
 - turns the microphones on as a recording starts, and off as it ends. The DMA controller has power only
   in between, and the machine stops if its registers are used without.
 
-The three become one, `Microphone`: their mean, without what is below 60 Hz and 30 dB louder, since a
-voice at the keyboard's distance is near -57 dB as they give it.
+The three become one, `Microphone`: their mean, without what is below 60 Hz and 36 dB louder, since
+someone speaking near the laptop is at about -62 dB as they give it.
 
 The processor starts once. Were the driver to end, there would be no built-in microphones until the
 machine restarts: the processor can be woken again, but its endpoints keep the ended driver's rings and
