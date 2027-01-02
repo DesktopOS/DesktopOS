@@ -78,6 +78,9 @@ uint64_t now() {
   return nanoseconds / 1000;
 }
 
+// The time as the coprocessor counts it, at 24 MHz.
+uint64_t ticks() { return now() * 24; }
+
 template <typename Value> std::optional<Value> read(std::span<const uint8_t> bytes) {
   if (bytes.size() < sizeof(Value)) {
     return std::nullopt;
@@ -226,12 +229,6 @@ base::Async<bool> Engine::turnOn(const Mode &mode) {
   auto on =
       (co_await call("A410", bytesOf(description_.external ? kPluggedIn : kBuiltIn), 4, kPatience))
           .has_value();
-  if (on && description_.external) {
-    on = (co_await call("A441",
-                        bytesOf(SetParameter{.parameter = kOwnPace, .values = {}, .count = 3}), 4,
-                        kPatience))
-             .has_value();
-  }
   on = on &&
        co_await command(
            "A472", bytesOf(SetPower{.on = 1, .reserved0 = 0, .outputNull = 0, .reserved1 = {}}),
@@ -259,6 +256,12 @@ base::Async<bool> Engine::choose(const Mode &mode) {
     if (!description_.external) {
       fail("its display no longer has its mode");
     }
+    co_return false;
+  }
+  SetParameter slowest{
+      .parameter = kVariableRefresh, .values = {}, .count = kVariableRefreshValues};
+  slowest.values[0] = static_cast<uint32_t>((uint64_t{mode.minimumRefreshMillihertz} << 16) / 1000);
+  if (!co_await call("A441", bytesOf(slowest), 4, kPatience)) {
     co_return false;
   }
   co_return co_await command("A412",
@@ -290,14 +293,6 @@ base::Async<bool> Engine::turnOff() {
 base::Async<bool> Engine::show(const std::optional<Picture> &picture,
                                std::optional<uint32_t> light) {
   auto swap = std::make_unique<SubmitSwap>();
-
-  // Any time other than none has a panel that can show 120 pictures a second do so.
-  constexpr uint64_t kSoon = 120;
-  if (!description_.external) {
-    swap->swap.time1 = kSoon;
-    swap->swap.time2 = kSoon;
-    swap->swap.time3 = kSoon;
-  }
   if (picture) {
     // The boot loader's picture is a surface too, which the first picture takes the place of.
     swap->swap.enabled = cleared_ ? 1 : (kBackground | 7);
@@ -361,13 +356,21 @@ base::Async<bool> Engine::show(const std::optional<Picture> &picture,
   co_return failure_.empty();
 }
 
+// The built-in panel is given times, of when the swap began and of now. With them it shows each
+// picture from the next 240th of a second, 120 a second at most, and without them it shows 60.
 base::Async<bool> Engine::submit(SubmitSwap &swap) {
+  auto begun = ticks();
   auto started = co_await call("A407", bytesOf(StartSwap{}), sizeof(StartedSwap), kPatience);
   auto start = started ? read<StartedSwap>(*started) : std::nullopt;
   if (!start || start->failure) {
     co_return false;
   }
   swap.swap.identifier = start->identifier;
+  if (!description_.external) {
+    swap.swap.time1 = ticks();
+    swap.swap.time2 = begun;
+    swap.swap.time3 = swap.swap.time1;
+  }
   swap.swap.completed = swap.swap.enabled;
   for (size_t i = 0; i < kSurfaces; ++i) {
     swap.surfaceNull[i] = !swap.addresses[i];

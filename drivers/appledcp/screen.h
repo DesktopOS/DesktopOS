@@ -64,8 +64,9 @@ public:
   // The mode it is lit in, if it is.
   const std::optional<Mode> &lit() const { return lit_; }
 
-  // The mode a setting asks for, if there is one.
-  std::optional<Mode> find(uint32_t width, uint32_t height, uint32_t refresh) const;
+  // The mode a setting asks for, if there is one, with variable refresh if it asks for that.
+  std::optional<Mode> find(uint32_t width, uint32_t height, uint32_t refresh,
+                           uint32_t minimumRefresh) const;
 
   // Lights it in one of its modes, with the frame as it is, or puts it out. The first time, what
   // the boot loader shows can be kept until the first frame, as the mode is `alreadyOn`.

@@ -18663,7 +18663,13 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
   refused("an output named twice",
           (co_await configure({{0, true, width, height}, {0, true, width, height}})).status());
   refused("a mode it does not offer", (co_await configure({{0, true, 1, 1}})).status());
-  auto same = co_await configure({{0, true, width, height}});
+  auto same = co_await [&] {
+    auto request = engine.configureRequest();
+    auto setting = request.initOutputs(1)[0];
+    setting.setLit(true);
+    setting.setMode(mode);
+    return request.send();
+  }();
   if (!same.ok()) {
     debugf("  configuring the first output as it is failed with %ld.\n",
            static_cast<long>(same.status()));

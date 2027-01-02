@@ -42,6 +42,11 @@ struct Mode {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t refreshMillihertz = 0;
+
+  // With variable refresh, how seldom the display shows a picture where no other comes, and
+  // otherwise zero. What a display offers has it where it can do so.
+  uint32_t minimumRefreshMillihertz = 0;
+
   uint32_t timing = 0;
   uint32_t color = 0;
   int64_t score = 0;

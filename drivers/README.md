@@ -1544,6 +1544,12 @@ size, which is 3456×2234 at 120 Hz on the 16-inch model. The second output is t
   (`apple,notch-height`). The driver says where it is in the output (`OutputInfo.camera`), for
   [the bar to be beside it](../services/windows.md#beside-a-camera) and end where it does. A buffer without
   those rows is shown below them, and they are black.
+- **Variable refresh** is offered from 120 Hz down to 24. The coprocessor is told the slowest rate before the
+  mode is set, and when each picture was made with the picture. It shows a picture from the next 240th of a
+  second that is at least two after the one before, so those asked for 11 ms apart are two or three of them
+  apart. On the 16-inch model it does so without a slowest rate as well, and takes as much power while nothing
+  changes, 8.1 W with the panel's light at 31% (2027-01-02, the SMC's reading over 9 s in each case). What
+  turning variable refresh off changes is when the compositor draws.
 - **What the GPU drew** is shown where it is, without a copy. The [GPU](applegpu/README.md) is another
   device with another driver, so `Display.accelerator` gives a [`Gpu`](gpu.capnp) of this driver's own
   ([accelerator.h](appledcp/accelerator.h)), which only adopts and presents the other's buffers
@@ -1589,7 +1595,7 @@ frame ─> coprocessor ─> crossbar ─> PHY ─DisplayPort─> converter ─HD
   coprocessor announces by name on other endpoints, each with two rings in memory it shares with the
   driver ([services.h](appledcp/services.h)).
 - **Modes** are those the coprocessor says the display and the link can do, up to 5120×2160, with the one
-  the display prefers first. There is no variable refresh rate, no HDR and no sound.
+  the display prefers first. There is no variable refresh, no HDR and no sound.
 - **Pictures, color, memory and blanking** are as the [built-in display's](#a-macs-built-in-display), which
   [screen.h](appledcp/screen.h) has for both.
 

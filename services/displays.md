@@ -73,8 +73,8 @@ pageset cannot be revoked.
   with each display's modes from its EDID, in [HDR](../drivers/amdgpu/README.md#hdr) where the
   display takes it.
 
-- **AppleDcp** serves the panel of a MacBook Pro with an M1 Pro as output 0
-  ([A Mac's built-in display](../drivers/README.md#a-macs-built-in-display)) and its HDMI port as output 1
+- **AppleDcp** serves the panel of a MacBook Pro with an M1 Pro as output 0, which offers variable refresh
+  ([A Mac's built-in display](../drivers/README.md#a-macs-built-in-display)), and its HDMI port as output 1
   ([A Mac's HDMI port](../drivers/README.md#a-macs-hdmi-port)), each through a coprocessor of its own.
 
 `GpuResource.present` names the output it shows a blob on. libgpu's `desktop_gpu_display_outputs`

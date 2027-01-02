@@ -96,8 +96,9 @@ xHCI's, before it is a host. A controller put into reset loses what it held.
 For the display it covers a change to its locked IOMMUs or to what they held, a function called that the
 coprocessor does not have, out of turn or with input or output of another size, and an answer that is not
 what it asked for. It covers a picture that is not whole, not as its description says or not where the
-display reaches, one begun before the last was, a mode chosen before the panel says it is there, and a
-light it does not have.
+display reaches, one begun before the last was, one for the panel that does not say when it was made, a
+mode chosen before the panel says it is there or without the slowest rate to refresh at, and a light it
+does not have.
 
 For the HDMI port it covers an entry in a ring that is not as the coprocessor expects, a display asked for
 at another PHY or twice, a question about the lanes answered wrongly, and a mode or a picture before the

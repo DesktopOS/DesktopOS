@@ -262,20 +262,24 @@ private:
       reason = "it has no mode";
       co_return false;
     }
-    if (!started || !co_await running.turnOn(Mode(running.modes().front()))) {
+    auto mode = started ? running.modes().front() : Mode();
+    if (mode.refreshMillihertz == kFastestRefresh) {
+      mode.minimumRefreshMillihertz = kSlowestRefresh;
+    }
+    if (!started || !co_await running.turnOn(mode)) {
       reason = running.failure();
       co_return false;
     }
-    auto mode = running.modes().front();
     Rectangle camera;
     if (beside && !beside->empty() && beside->front() && (mode.height > kCameraHeight) &&
         (mode.width > kCameraWidth)) {
       camera = {(mode.width - kCameraWidth) / 2, 0, kCameraWidth, kCameraHeight};
     }
-    base::logInfo("Took %s: %ux%u at %u mHz, of %zu modes, with %u rows beside its camera, at %u "
-                  "cd/m2.",
+    base::logInfo("Took %s: %ux%u at %u mHz and down to %u, of %zu modes, with %u rows beside its "
+                  "camera, at %u cd/m2.",
                   name.c_str(), mode.width, mode.height, mode.refreshMillihertz,
-                  running.modes().size(), camera.height, running.nits().value_or(0));
+                  mode.minimumRefreshMillihertz, running.modes().size(), camera.height,
+                  running.nits().value_or(0));
     kept.screen = std::make_unique<Screen>(executor_, running, kept.device.duplicate(),
                                            Connector{.identifier = 0,
                                                      .name = "eDP",

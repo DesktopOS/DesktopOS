@@ -21,6 +21,11 @@ namespace desktop::apple_dcp {
 constexpr uint32_t kCameraWidth = 384;
 constexpr uint32_t kCameraHeight = 64;
 
+// How often the panel shows a picture at most, in thousandths of a Hz, and how seldom with variable
+// refresh, which the mode that is as fast has. The coprocessor does not say so of a built-in panel.
+constexpr uint32_t kFastestRefresh = 120000;
+constexpr uint32_t kSlowestRefresh = 24000;
+
 // An EDID for the panel, which has none of its own: its size, that it takes ten bits a component
 // and that it shows Display P3, as the panels of these machines do. Without a name or a serial
 // number, and without a timing, since none an EDID can hold is as fast as the panel's.

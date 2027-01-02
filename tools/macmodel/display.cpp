@@ -135,9 +135,11 @@ struct Unit {
   Dart display;
   Coprocessor processor;
 
-  // Whether the display is on, whether the driver knows that one is there, and its mode.
+  // Whether the display is on, whether the driver knows that one is there, whether it said how
+  // seldom it may show a picture since it last chose a mode, and its mode.
   bool on = false;
   bool announced = false;
+  bool paced = false;
   const Mode *mode = nullptr;
 
   bool started = false;
@@ -153,6 +155,7 @@ struct Unit {
   uint32_t noticeCount = 0;
   MemoryAllocated given[2] = {};
   uint32_t swapNumber = 0;
+  uint64_t lastTime = 0;
   Picture shown = {};
   bool taken = false;
 };
@@ -700,6 +703,12 @@ void takeSwap() {
   if ((swap.identifier != It->swapNumber) || (swap.enabled != swap.completed)) {
     fail("a picture that was not begun,", swap.identifier);
   }
+  if (It->builtIn ? (!swap.time2 || (swap.time2 > swap.time1) || (swap.time3 != swap.time1) ||
+                     (swap.time1 <= It->lastTime))
+                  : (swap.time1 || swap.time2 || swap.time3)) {
+    fail("a picture at a time it cannot be from,", swap.time1);
+  }
+  It->lastTime = swap.time1;
   if (!It->on || !It->mode) {
     if (It->builtIn) {
       fail("a picture for a display that is off,", swap.identifier);
@@ -743,10 +752,24 @@ void setPower(bool on) {
   }
 }
 
+// Only the panel has variable refresh, down to 24 Hz.
+void setPace(const SetParameter &chosen) {
+  constexpr uint32_t kSlowest = 24 << 16;
+  if ((chosen.parameter != kVariableRefresh) || (chosen.count != kVariableRefreshValues) ||
+      (chosen.values[0] && (!It->builtIn || (chosen.values[0] != kSlowest)))) {
+    fail("a display's coprocessor told what it is not to be,", chosen.parameter);
+  }
+  It->paced = true;
+}
+
 uint32_t setMode(const SetMode &chosen) {
   if (!It->on || !It->announced) {
     fail("a mode chosen before the display said what it has,", chosen.timing);
   }
+  if (!It->paced) {
+    fail("a mode chosen without how seldom it may show a picture,", chosen.timing);
+  }
+  It->paced = false;
   It->mode = nullptr;
   for (uint32_t i = 0; i < It->modeCount; ++i) {
     if (It->modes[i].identifier == chosen.timing) {
@@ -793,9 +816,7 @@ void hearCommand(uint32_t name, uint32_t outputSize) {
     setPower(as<SetPower>(Input).on);
     break;
   case named("A441"):
-    if (It->builtIn || (as<SetParameter>(Input).parameter != kOwnPace)) {
-      fail("a display's coprocessor told what it is not to be,", as<SetParameter>(Input).parameter);
-    }
+    setPace(as<SetParameter>(Input));
     break;
   case named("A410"):
     if (as<uint32_t>(Input) != (It->builtIn ? 0 : 2)) {

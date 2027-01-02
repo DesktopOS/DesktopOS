@@ -226,8 +226,11 @@ struct PowerSet {
   uint32_t failure;
 };
 
-// A441, a setting by number, of which only the display's own pace is known: on or off.
-constexpr uint32_t kOwnPace = 14;
+// A441, a setting by number, of which only variable refresh is known: the slowest rate, in parts of
+// 65536 of a Hz, or zero for none, and two values that are left zero. It counts from the next mode
+// that is set.
+constexpr uint32_t kVariableRefresh = 14;
+constexpr uint32_t kVariableRefreshValues = 3;
 struct SetParameter {
   uint32_t parameter;
   uint32_t values[8];

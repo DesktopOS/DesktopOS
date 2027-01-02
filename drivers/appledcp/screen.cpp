@@ -70,12 +70,19 @@ void Screen::disconnect() {
   edid_.clear();
 }
 
-std::optional<Mode> Screen::find(uint32_t width, uint32_t height, uint32_t refresh) const {
+std::optional<Mode> Screen::find(uint32_t width, uint32_t height, uint32_t refresh,
+                                 uint32_t minimumRefresh) const {
   auto found = std::find_if(modes_.begin(), modes_.end(), [&](const Mode &mode) {
     return (mode.width == width) && (mode.height == height) &&
-           (!refresh || (mode.refreshMillihertz == refresh));
+           (!refresh || (mode.refreshMillihertz == refresh)) &&
+           (!minimumRefresh || (mode.minimumRefreshMillihertz == minimumRefresh));
   });
-  return (found != modes_.end()) ? std::optional(*found) : std::nullopt;
+  if (found == modes_.end()) {
+    return std::nullopt;
+  }
+  auto mode = *found;
+  mode.minimumRefreshMillihertz = minimumRefresh;
+  return mode;
 }
 
 // Says what the mode is now to those who wait to hear.
@@ -435,7 +442,7 @@ template <typename Context> void Displays::describe(Context &context) {
     for (size_t at = 0; at < screen.modes().size(); ++at) {
       const auto &mode = screen.modes()[at];
       display::setMode(modes[static_cast<unsigned>(at)], mode.width, mode.height,
-                       mode.refreshMillihertz);
+                       mode.refreshMillihertz, false, mode.minimumRefreshMillihertz);
     }
     if (const auto &camera = screen.connector().camera; camera.height) {
       auto place = output.initCamera();
@@ -446,7 +453,8 @@ template <typename Context> void Displays::describe(Context &context) {
     }
     output.setLit(screen.lit().has_value());
     auto mode = screen.lit().value_or(Mode{});
-    display::setMode(output.initMode(), mode.width, mode.height, mode.refreshMillihertz);
+    display::setMode(output.initMode(), mode.width, mode.height, mode.refreshMillihertz, false,
+                     mode.minimumRefreshMillihertz);
   }
   context.reply();
 }
@@ -499,9 +507,9 @@ base::rpc::Handled Displays::configure(ConfigureContext context) {
     }
     if (known && asked.getLit()) {
       auto mode = asked.getMode();
-      setting.mode = screen->find(mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz());
-      known = setting.mode && !mode.getMinimumRefreshMillihertz() && !mode.getHdr() &&
-              !asked.hasTransform();
+      setting.mode = screen->find(mode.getWidth(), mode.getHeight(), mode.getRefreshMillihertz(),
+                                  mode.getMinimumRefreshMillihertz());
+      known = setting.mode && !mode.getHdr() && !asked.hasTransform();
     }
     if (!known) {
       context.fail(SystemCallError::kInvalid);
