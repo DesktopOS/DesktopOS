@@ -54,7 +54,8 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   configure.setLatency(interactive ? ::Audio::Latency::INTERACTIVE : ::Audio::Latency::PLAYBACK);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
-    finish("cannot configure playback; attach a sound device with tools/run.py --audio coreaudio");
+    finish((configured.status() == SystemCallError::kNotFound) ? "there is nothing to play through"
+                                                               : "cannot configure playback");
     co_return;
   }
   // Two of the service's periods stay queued, a buffer holding one where it is long enough.
