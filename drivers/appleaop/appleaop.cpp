@@ -158,6 +158,10 @@ private:
   bool running_ = false;
   bool held_ = false;
 
+  // Whether the microphones are on. The processor takes the DMA controller's power away with
+  // theirs, and the machine stops if its registers are used without.
+  bool on_ = false;
+
   // Tells one recording from the next, for what watches it.
   uint64_t run_ = 0;
 
@@ -217,6 +221,7 @@ base::Async<bool> Microphones::attach(rpc::DevicetreeNode::Client &node,
     }
   }
   coprocessor_->onFailure([this] {
+    on_ = false;
     told_.notify();
     input.shutdown();
   });
@@ -401,6 +406,8 @@ base::Async<bool> Microphones::record() {
     (void)co_await halt();
     co_return false;
   }
+  on_ = true;
+  told_.notify();
   path_->recording.start(samples_->bytes, samples_->address, pieceFrames_, now());
   executor_.spawn(watch(++run_));
   co_return true;
@@ -412,7 +419,9 @@ base::Async<bool> Microphones::halt() {
   }
   ++run_;
   auto ready = co_await turn(Power::kReadyAgain);
-  path_->recording.stop();
+  if (std::exchange(on_, false) && ready) {
+    path_->recording.stop();
+  }
   auto off = co_await turn(Power::kOff);
   co_return (ready && off);
 }
@@ -423,6 +432,11 @@ base::Task Microphones::pump() {
       base::logError("Waiting for the microphones' interrupt failed.");
       input.shutdown();
       co_return;
+    }
+
+    // What came too late waits for the next recording, which starts with the controller cleared.
+    while (!on_) {
+      co_await told_;
     }
     auto progress = path_->channel.look();
     (void)interrupt_.acknowledge();

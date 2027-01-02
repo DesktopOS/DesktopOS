@@ -112,8 +112,8 @@ crossbar is connected and the lanes have the rate they were given.
 For sound it covers a port used that is the speakers', a port or a DMA channel that runs without its clock
 or set up another way than the codec or the microphones need, the codec used before it has started or its
 clock on with neither converter, and a DMA controller given more than it holds. It covers the always-on
-processor started with other arguments than it takes, told something out of turn, and the microphones
-recorded from while they are off.
+processor started with other arguments than it takes, told something out of turn, and its DMA
+controller used while the microphones are off, when it has no power.
 
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space

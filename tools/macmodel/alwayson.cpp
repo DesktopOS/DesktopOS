@@ -333,6 +333,14 @@ void makeVoice(uint32_t *samples, uint32_t frames, uint64_t frame) {
 
 constinit Admac Dma(0x258, 2, reachFromDma, {1, 12, 2, hears, makeVoice});
 
+// It has power from when they are on until they are off, and a machine whose processor uses a
+// register without power stops.
+void checkPower(uint64_t address) {
+  if ((Turn != kOn) && (Turn != kOn + 1)) {
+    fail("the microphones' DMA controller used while they are off, at", address);
+  }
+}
+
 /**********************************************************
  *   Registers
  **********************************************************/
@@ -358,6 +366,7 @@ uint64_t readAlwaysOn(uint64_t address, bool wide) {
     return Unit.read(address - kUnit);
   }
   if (within(address, kDma, kDmaSize)) {
+    checkPower(address);
     return Dma.read(address - kDma);
   }
   if (address == kControl) {
@@ -381,6 +390,7 @@ void writeAlwaysOn(uint64_t address, uint64_t value, bool wide) {
   } else if (within(address, kUnit, kUnitSize)) {
     Unit.write(address - kUnit, word);
   } else if (within(address, kDma, kDmaSize)) {
+    checkPower(address);
     Dma.write(address - kDma, word);
   } else if (address == kControl) {
     if (word != kRun) {

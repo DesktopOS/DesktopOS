@@ -231,13 +231,15 @@ controller of its own. The driver:
   others, such as the motion sensors', are not used;
 - tells that service the microphones' clocks and the filter, which is the one Asahi Linux uses
   ([microphones.h](appleaop/microphones.h));
-- turns the microphones on as a recording starts, and off as it ends.
+- turns the microphones on as a recording starts, and off as it ends. The DMA controller has power only
+  in between, and the machine stops if its registers are used without.
 
 The three become one, `Microphone`: their mean, without what is below 60 Hz and 30 dB louder, since a
 voice at the keyboard's distance is near -57 dB as they give it.
 
 The processor starts once. Were the driver to end, there would be no built-in microphones until the
-machine restarts.
+machine restarts: the processor can be woken again, but its endpoints keep the ended driver's rings and
+answer no other.
 
 What needs no hardware is tested on the build machine (`meson test "Apple sound" "Apple always-on
 processor"`), and the rest on [the Mac model](../tools/macmodel/README.md) with `--hardware`, where
