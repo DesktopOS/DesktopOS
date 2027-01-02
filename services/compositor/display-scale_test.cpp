@@ -69,6 +69,9 @@ int main() {
   check("2560x1600 is offered 160% and 166 2/3% but not 150% or 175%",
         offeredScales(2560, 1600) == Scales{120, 150, 160, 192, 200, 240, 300, 320, 384, 400, 480});
   check("3456x2234 divides only at 100% and 200%", offeredScales(3456, 2234) == Scales{120, 240});
+  check("but for the 74 rows beside its camera at any that divides the rest",
+        offeredScales(3456, 2234, 74) == offeredScales(3456, 2160) &&
+            offeredScales(3456, 2160).size() > 2);
   check("1366x768 too", offeredScales(1366, 768) == Scales{120, 240});
   check("a display with no size is offered nothing", offeredScales(0, 0).empty());
   check("a display's density comes from its diagonal",

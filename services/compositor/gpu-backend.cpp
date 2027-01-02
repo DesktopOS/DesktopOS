@@ -708,7 +708,9 @@ void *GpuBackend::wait(void *argument) {
       };
       uint32_t timeline = 0;
       uint64_t completion = 0;
-      refused = (scanout.width != backend.width_) || (scanout.height != backend.height_) ||
+      refused = (scanout.width != backend.width_) ||
+                ((scanout.height != backend.height_) &&
+                 (scanout.height + backend.cameraRows_ != backend.height_)) ||
                 (desktop_gpu_resource_present(scanout.resource, &presentation, &timeline,
                                               &completion) != 0);
       result = drawing::VulkanDisplay::Wait::kShown;

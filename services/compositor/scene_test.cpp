@@ -1857,6 +1857,34 @@ void soleBuffer() {
   check("nor a buffer stretched over the output", scene.sole() == nullptr);
   scene.show(1, whole.asBuffer(kUnitScale));
   check("and a buffer the output's size is alone again", scene.sole() != nullptr);
+
+  Picture below(32, 12, kRed);
+  scene.blacken(4);
+  check("nor is it over rows that are to be black", scene.sole() == nullptr);
+  scene.place(1, {0, 4, 32, 12}, {0, 4, 32, 12});
+  scene.show(1, below.asBuffer(kUnitScale));
+  check("one that leaves them out is", scene.sole() != nullptr);
+}
+
+// The rows beside a camera, above a window that leaves them out.
+void blackRows() {
+  using desktop::compositor::kUnitScale;
+  Picture screen(32, 16, kNothing);
+  Picture below(32, 12, kRed);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {0, 4, 32, 12}, {0, 4, 32, 12});
+  scene.show(1, below.asBuffer(kUnitScale));
+  scene.composite();
+  auto desktop = screen.at(5, 1);
+  scene.blacken(4);
+  scene.composite();
+  check("the rows a window leaves out are black",
+        (screen.at(5, 1) & 0xffffff) == 0 && (screen.at(31, 3) & 0xffffff) == 0);
+  check("and the window is as it was", screen.at(5, 4) == kRed);
+  scene.blacken(0);
+  scene.composite();
+  check("until they are the desktop's again", screen.at(5, 1) == desktop && desktop != 0);
 }
 
 // What a screenshot shows: everything but the windows it leaves out, or only the windows it is of,
@@ -1961,6 +1989,7 @@ void selecting() {
 
 int main() {
   soleBuffer();
+  blackRows();
   stills();
   selecting();
   wallpaperPlacements();

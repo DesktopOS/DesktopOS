@@ -81,6 +81,12 @@ struct OutputInfo {
 
   # Whether its display engine converts what it shows, so Output.setColor takes a transform.
   colorTransform @9 :Bool;
+
+  # Where a camera in the display is, in the pixels of its modes, from the first row down: nothing
+  # drawn there is seen. Empty for a display without one. The rows beside it are part of the modes.
+  # A GPU image presented without them (GpuResource.present) is shown below them, and they are
+  # black.
+  camera @10 :DisplayRectangle;
 }
 
 # A transfer function a display engine applies: none, sRGB's (IEC 61966-2-1), decoding it to linear

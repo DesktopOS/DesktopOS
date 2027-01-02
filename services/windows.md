@@ -473,18 +473,18 @@ compositor converts to the 120ths everything below it counts in
   `Settings set system.display.scale 1.5` changes it.
 
 A display's size is not known where its EDID gives none, where it has no EDID, as the
-firmware's framebuffer and a Mac's panel have none, and where the output is a window on a host
+firmware's framebuffer has none, and where the output is a window on a host
 (`OutputInfo.emulated` in [display.capnp](../drivers/display.capnp)), as a virtual
 machine's is. QEMU gives such a window an EDID, but with nothing from the host to go by it
 makes the size up, at 100 pixels per inch whatever the host's screen.
 
-The scales offered a display, which Settings' Display page lists and a size picks from,
-depend on its mode (`offeredScales` in [display-scale.h](compositor/display-scale.h)):
-from 100% to 400%, those that make its logical size whole units both ways, and whose
-units meet whole pixels at least every 5 units, which a scale of p/q in lowest terms does
-every q. A 2560x1600 panel is offered 160% and 166⅔% but not 150% or 175%, and a
-3456x2234 one only 100% and 200%. A scale set by hand or saved at another mode is still
-drawn at; `Compositor.outputs` reports the scales offered with the size the EDID gives.
+The scales offered a display, which Settings' Display page lists and a size picks from, depend
+on its mode (`offeredScales` in [display-scale.h](compositor/display-scale.h)): from 100% to
+400%, those that make its logical size whole units both ways, and whose units meet whole pixels
+at least every 5 units, which a scale of p/q in lowest terms does every q. A 2560x1600 panel is
+offered 160% and 166⅔% but not 150% or 175%. Rows [beside a camera](#beside-a-camera) do not
+count. A scale set by hand or saved at another mode is still drawn at; `Compositor.outputs`
+reports the scales offered with the size the EDID gives.
 
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the
@@ -494,6 +494,19 @@ mode. Where the mode offers variable refresh, the display is lit with it unless 
 refresh rate when nothing changes ([display.capnp](../drivers/display.capnp)'s
 `OutputMode`). `Compositor.outputs` lists the modes each display offers, and whether each has
 variable refresh.
+
+### Beside a camera
+
+A display may have a camera in the middle of its first rows, as a MacBook Pro's has in 74 of its 2234,
+which its driver says (`OutputInfo.camera` in [display.capnp](../drivers/display.capnp)). The
+panel takes those rows, as tall as they are where they are taller than it is, and
+`Compositor.outputs` says which part of their width the camera takes, which the Shell
+[leaves empty](../apps/shell/README.md#compositor-integration). Nothing else is placed there: tiles,
+floating windows, menus, popups and HUD surfaces are below, on an output without a panel as well. A
+fullscreen window is as tall as the rest, and the rows are black above it (`Scene::blacken`). The
+pointer goes everywhere, behind the camera included.
+
+### One space for every output
 
 The space every output shares counts in pixels at the system scale: the seat keeps
 the pointer there, and windows' frames and content are placed there for input. An
@@ -906,14 +919,14 @@ client's own drawing. It applies to [buffers drawn on a GPU](#buffers-drawn-on-a
 since the display can read only the GPU's memory.
 
 The Scene says which buffer, if any, makes up the screen alone (`Scene::sole`, tested on the
-build machine): the topmost window's, drawn pixel for pixel over the whole output, without a
-frame, opaque, fully faded in and neither dimmed nor emphasized, with nothing over it, the cursor
-included, and nothing animating. A fullscreen video qualifies once its player hides the cursor;
-moving the pointer brings the cursor back and composition with it. A buffer is offered to the
-display only if it is opaque and the size of an output composing on the GPU; the compositor
-imports it then through a connection of its own to the display's GPU, since only a resource
-reached that way may be presented ([drivers/gpu.md](../drivers/gpu.md)), and the output's
-backend presents it on that output.
+build machine): the topmost window's, drawn pixel for pixel over the whole output, or all of it
+below its [camera](#beside-a-camera), without a frame, opaque, fully faded in and neither dimmed
+nor emphasized, with nothing over it, the cursor included, and nothing animating. A fullscreen
+video qualifies once its player hides the cursor; moving the pointer brings the cursor back and
+composition with it. A buffer is offered to the display only if it is opaque and the size that
+covers an output composing on the GPU; the compositor imports it then through a connection of
+its own to the display's GPU, since only a resource reached that way may be presented
+([drivers/gpu.md](../drivers/gpu.md)), and the output's backend presents it on that output.
 
 A pass that finds such a buffer takes the Scene's damage and presents the buffer instead of a
 swapchain image, through the same queue: the backend's thread presents it and waits until it is
@@ -1122,14 +1135,14 @@ workspace would focus, or to nothing on an empty workspace, and that output beco
 Moving takes the window, with its dialogs, to the workspace shown there: a tiled one into the
 stack along the facing edge as its last tab, a floating one floating where it was, held inside.
 
-Fullscreen presents one tiled or floating window over the entire display, without
-its caption, borders or tab strip. The panel, other windows and independent overlays
-are hidden from drawing and pointer input. The app's owned dialogs and popups remain
-available. The fullscreen button beside Close enters fullscreen for its own window or tab,
-using the same command as Super+Enter. A dialog has none.
-Super+Enter toggles once per press; holding the keys does not toggle again.
-Since fullscreen hides the caption buttons, Super+Enter restores the normal placement.
-The panel, overlays and modal dialogs cannot enter fullscreen on their own.
+Fullscreen presents one tiled or floating window over the entire display, or all of it below
+[its camera](#beside-a-camera), without its caption, borders or tab strip. The panel, other
+windows and independent overlays are hidden from drawing and pointer input. The app's owned
+dialogs and popups remain available. The fullscreen button beside Close enters fullscreen for
+its own window or tab, using the same command as Super+Enter. A dialog has none. Super+Enter
+toggles once per press; holding the keys does not toggle again. Since fullscreen hides the
+caption buttons, Super+Enter restores the normal placement. The panel, overlays and modal
+dialogs cannot enter fullscreen on their own.
 
 A program can ask for a window to open fullscreen with `Compositor.createWindow`'s
 `presentation` (`window::Presentation::kFullscreen` in the window library). It opens in its

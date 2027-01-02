@@ -202,6 +202,10 @@ public:
                                           uint32_t height, std::string &why,
                                           sk_sp<SkColorSpace> space = nullptr, bool wide = false);
 
+  // How many of the output's first rows a buffer shown as it is may leave out, which the display
+  // then has black: those beside its camera. Before start().
+  void setCameraRows(uint32_t rows) { cameraRows_ = rows; }
+
   // The space it composes in, and whether in ten bits a channel.
   const sk_sp<SkColorSpace> &space() const;
   bool tenBits() const;
@@ -317,6 +321,7 @@ private:
   uint64_t framesFinished_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
+  uint32_t cameraRows_ = 0;
 
   // A present the thread sees to: a swapchain image's, by the display's present ID, or a buffer
   // shown as it is. `id` is this backend's, in one sequence for both.

@@ -12,6 +12,12 @@
 
 namespace desktop::shell {
 
+// What a camera beside the bar takes of its row, across: nothing where there is none.
+struct Camera {
+  float left = 0;
+  float width = 0;
+};
+
 // What the bar and the surfaces it opens are made of, apart from the items services publish
 // (items.h): the workspace buttons and their menu with its rename dialog, Quick Launch, the current
 // window and the clock. The launcher is apart; see launcher.md.
@@ -262,9 +268,10 @@ public:
 
   // The bar of `output`: its workspaces, the launcher, Quick Launch and, where it is on that
   // output, the current window at the left, and at the right the statuses' mark, if any has
-  // something to show, `items`, the icons of the items services publish, then the clock.
+  // something to show, `items`, the icons of the items services publish, then the clock. With a
+  // camera, the one part is before it and the other after.
   ui::Element view(std::vector<ui::Element> items = {}, uint32_t output = 0,
-                   bool showCurrent = true) {
+                   bool showCurrent = true, const Camera &camera = {}) {
     auto time = ui::label("clock", clockNow(), ui::LabelStyle::Tabular);
     time.tooltip = clockNow(true);
     time.width = clockWidth();
@@ -306,7 +313,23 @@ public:
     // Everything after this is at the right edge, since a row divides leftover width among
     // zero-width children and this is the only one.
     children.push_back(ui::spacer("gap"));
+    if (camera.width > 0) {
+      auto before = ui::row("before-camera", std::move(children));
+      before.width = std::max(0.0f, camera.left - ui::Arrangement{}.gap);
+      auto beside = ui::spacer("camera");
+      beside.width = camera.width;
+      children.clear();
+      children.push_back(ui::spacer("after-gap"));
+      return ui::row("bar", {std::move(before), std::move(beside),
+                             ui::row("after-camera", rightOf(std::move(children), std::move(items),
+                                                             std::move(time)))});
+    }
+    return ui::row("bar", rightOf(std::move(children), std::move(items), std::move(time)));
+  }
 
+  // `children` and then what is at the right of the bar.
+  std::vector<ui::Element> rightOf(std::vector<ui::Element> children,
+                                   std::vector<ui::Element> items, ui::Element time) {
     if (auto mark = statusMark(statuses, call(showStatuses))) {
       children.push_back(std::move(*mark));
     }
@@ -314,8 +337,7 @@ public:
       children.push_back(std::move(item));
     }
     children.push_back(std::move(time));
-
-    return ui::row("bar", std::move(children));
+    return children;
   }
 
   // The menu a shown workspace's button opens: what its context menu offers, on that workspace.

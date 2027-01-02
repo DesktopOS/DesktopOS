@@ -2627,9 +2627,14 @@ private:
   // The output the shared pixel at (x, y) is on, or else the current output.
   uint32_t outputUnder(int32_t x, int32_t y) const;
 
-  // How much of an output the panel takes, in logical units: its height on the primary output while
-  // there is a panel, and nothing on the others.
+  // How much of an output is above its windows, in logical units: its panel, and without one the
+  // rows beside the camera in its display, if it has one.
   uint32_t reservedOn(uint32_t key) const;
+
+  // How tall a panel is on an output: panelHeight_, or as tall as the rows beside a camera, in
+  // which it is. And those rows, which are none on an output without a camera.
+  uint32_t panelHeightOn(const Output &output) const;
+  static uint32_t cameraRowsOn(const Output &output);
 
   // The primary output: where the panel is and where an output going away gives its workspaces. The
   // built-in display while it is in use, and otherwise the first in use.
@@ -2649,6 +2654,9 @@ private:
   // An output's rectangle in the logical units of the space every output shares, which overlays are
   // placed and held in.
   Rectangle logicalArea(uint32_t key) const;
+
+  // The same without the rows beside a camera, where menus and popups do not go.
+  Rectangle clearArea(uint32_t key) const;
 
   // The space every output shares counts in pixels at the system scale, scale_: the seat keeps the
   // pointer in it, and windows' frames and content are placed in it for input. An output at its own
@@ -3227,6 +3235,9 @@ private:
     bool hdrOffered;
     bool hdrOn;
     desktop::display::color::HdrRange hdrRange;
+    // What a camera takes of it, across.
+    uint32_t cameraLeft;
+    uint32_t cameraWidth;
     bool operator==(const OutputUse &) const = default;
   };
   std::vector<OutputUse> outputUses_;
@@ -3692,6 +3703,8 @@ private:
     std::string identity;
     std::string connector;
     bool builtIn = false;
+    // Where the camera in its display is, in its pixels, from the first row down; empty for none.
+    Rectangle camera;
     // The name its EDID gives the display, such as "DELL U2515H", or empty.
     std::string name;
     // What its EDID says of its colors, where it gave an EDID, whether it is a window on a host,
@@ -3868,13 +3881,18 @@ bool Screen::inUse(uint32_t key) const {
   return output.active && output.surface && !(output.builtIn && lidAway_);
 }
 
-uint32_t Screen::reservedOn(uint32_t key) const {
-  if (!panelOn(key)) {
-    return 0;
-  }
-  const auto &output = outputAt(key);
-  return std::min(panelHeight_,
+uint32_t Screen::cameraRowsOn(const Output &output) {
+  return desktop::compositor::logicalCovering(output.camera.height, output.scale);
+}
+
+uint32_t Screen::panelHeightOn(const Output &output) const {
+  return std::min(std::max(panelHeight_, cameraRowsOn(output)),
                   desktop::compositor::logicalFor(output.scene.output().height, output.scale));
+}
+
+uint32_t Screen::reservedOn(uint32_t key) const {
+  const auto &output = outputAt(key);
+  return panelOn(key) ? panelHeightOn(output) : cameraRowsOn(output);
 }
 
 Rectangle Screen::logicalArea(uint32_t key) const {
@@ -3884,6 +3902,14 @@ Rectangle Screen::logicalArea(uint32_t key) const {
           static_cast<int32_t>(logicalFor(output.y, scale_)),
           logicalFor(output.scene.output().width, output.scale),
           logicalFor(output.scene.output().height, output.scale)};
+}
+
+Rectangle Screen::clearArea(uint32_t key) const {
+  auto area = logicalArea(key);
+  auto rows = std::min(cameraRowsOn(outputAt(key)), area.height);
+  area.y += static_cast<int32_t>(rows);
+  area.height -= rows;
+  return area;
 }
 
 // Rounded toward negative infinity, so a rectangle's edges keep their order on either side of zero.
@@ -4130,7 +4156,7 @@ std::shared_ptr<const desktop::drawing::Icon> Screen::iconFor(const std::string 
 // moved first, and shrunk only if it still does not fit. Moving keeps a menu at the size its
 // content was laid out for; shrinking is only for a screen smaller than the menu.
 Rectangle Screen::hold(uint32_t key, int32_t x, int32_t y, uint32_t width, uint32_t height) const {
-  auto screen = logicalArea(key);
+  auto screen = clearArea(key);
   width = std::min(width, screen.width);
   height = std::min(height, screen.height);
 
@@ -4612,7 +4638,7 @@ std::optional<Rectangle> Screen::popupAreaFor(uint32_t key, const Rectangle &con
     return std::nullopt;
   }
   // Placed in the output's own logical units, then moved to where it is among the others.
-  auto screen = logicalArea(key);
+  auto screen = clearArea(key);
   auto x = desktop::compositor::logicalAt(content.x, scale_) + request.x - int32_t(screen.x);
   auto y = desktop::compositor::logicalAt(content.y, scale_) + request.y - int32_t(screen.y);
   Rectangle output{0, 0, screen.width, screen.height};
@@ -4739,7 +4765,7 @@ Rectangle Screen::hudArea(const Hud &hud, uint32_t key) {
   const auto *shown = workspaces_.shownOn(key);
   auto bare =
       (shown && shown->fullScreen()) || hud.place == desktop::compositor::HudPlace::kLockedToast;
-  auto top = bare ? 0u : reservedOn(key);
+  auto top = bare ? cameraRowsOn(outputAt(key)) : reservedOn(key);
   Rectangle output{0, 0, screen.width, screen.height};
   Rectangle area;
   if (hud.place == desktop::compositor::HudPlace::kCaret) {
@@ -4862,7 +4888,7 @@ bool Screen::resizeHud(uint32_t window, uint32_t &width, uint32_t &height) {
 Rectangle Screen::menuArea(uint32_t key, const Rectangle &anchor, uint32_t width,
                            uint32_t height) const {
   using desktop::compositor::logicalAt;
-  auto screen = logicalArea(key);
+  auto screen = clearArea(key);
   auto top = logicalAt(anchor.y, scale_);
   auto bottom = logicalAt(anchor.bottom(), scale_);
   auto area = desktop::compositor::popupArea({0, 0, screen.width, screen.height},
@@ -7183,6 +7209,8 @@ void Screen::outputs(desktop::rpc::Compositor::OutputsContext context) {
       list[index].setRefreshMillihertz(use.refreshMillihertz);
       list[index].setSlowestRefreshMillihertz(use.slowestRefreshMillihertz);
       list[index].setVariableRefresh(use.variableRefresh);
+      list[index].setCameraLeft(use.cameraLeft);
+      list[index].setCameraWidth(use.cameraWidth);
       auto modes = list[index].initModes(static_cast<unsigned>(use.modes.size()));
       for (unsigned at = 0; at < modes.size(); ++at) {
         modes[at].setWidth(use.modes[at].width);
@@ -7259,6 +7287,8 @@ void Screen::pointers(desktop::rpc::Compositor::PointersContext context) {
 }
 
 void Screen::noticeOutputs() {
+  using desktop::compositor::logicalCovering;
+  using desktop::compositor::logicalFor;
   followGpu();
   std::vector<OutputUse> uses;
   for (uint32_t key = 0; key < outputs_.size(); ++key) {
@@ -7276,28 +7306,31 @@ void Screen::noticeOutputs() {
     auto range = output.hdr ? output.hdr->range
                  : lights   ? hdrFor(factsOf(output)).range
                             : desktop::display::color::HdrRange{0, 0};
-    uses.push_back({output.identifier,
-                    output.connector,
-                    output.identity,
-                    output.name,
-                    output.builtIn,
-                    used,
-                    used ? logicalArea(key) : Rectangle{},
-                    output.scale,
-                    used ? size.width : 0,
-                    used ? size.height : 0,
-                    used ? output.mode.refreshMillihertz : 0,
-                    offered ? offered->minimumRefreshMillihertz : 0,
-                    used && (output.mode.minimumRefreshMillihertz != 0),
-                    output.modes,
-                    shownAs(output),
-                    output.widthMillimeters,
-                    output.heightMillimeters,
-                    used ? desktop::compositor::offeredScales(size.width, size.height)
-                         : std::vector<uint32_t>{},
-                    lights || raises,
-                    (output.hdr && !output.relighting) || (raises && panelOf(output).allowed),
-                    range});
+    uses.push_back(
+        {output.identifier,
+         output.connector,
+         output.identity,
+         output.name,
+         output.builtIn,
+         used,
+         used ? logicalArea(key) : Rectangle{},
+         output.scale,
+         used ? size.width : 0,
+         used ? size.height : 0,
+         used ? output.mode.refreshMillihertz : 0,
+         offered ? offered->minimumRefreshMillihertz : 0,
+         used && (output.mode.minimumRefreshMillihertz != 0),
+         output.modes,
+         shownAs(output),
+         output.widthMillimeters,
+         output.heightMillimeters,
+         used ? desktop::compositor::offeredScales(size.width, size.height, output.camera.height)
+              : std::vector<uint32_t>{},
+         lights || raises,
+         (output.hdr && !output.relighting) || (raises && panelOf(output).allowed),
+         range,
+         used ? logicalFor(static_cast<uint32_t>(output.camera.x), output.scale) : 0,
+         used ? logicalCovering(output.camera.width, output.scale) : 0});
   }
   if (uses == outputUses_) {
     return;
@@ -8924,8 +8957,7 @@ bool Screen::currentMenu(int32_t left, uint32_t width) {
   }
   using desktop::compositor::pixelsFor;
   const auto &output = outputAt(key);
-  auto height = std::min(
-      panelHeight_, desktop::compositor::logicalFor(output.scene.output().height, output.scale));
+  auto height = panelHeightOn(output);
   entry->barAnchor = toShared(
       output,
       {static_cast<int32_t>(pixelsFor(static_cast<uint32_t>(std::max(left, 0)), output.scale)), 0,
@@ -9760,7 +9792,8 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
     // Keep the normal rectangle and preferred size while the client adapts to fullscreen.
     const auto &output = outputAt(workspace->output);
     width = desktop::compositor::logicalFor(output.scene.output().width, output.scale);
-    height = desktop::compositor::logicalFor(output.scene.output().height, output.scale);
+    height = desktop::compositor::logicalFor(output.scene.output().height - output.camera.height,
+                                             output.scale);
     return true;
   }
 
@@ -9856,7 +9889,9 @@ const desktop::compositor::WorkspaceTarget *
 Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle &shown) {
   auto panel = panelOn(key);
   const auto *entry = panel ? entryFor(panel) : nullptr;
-  if (!entry || workspaces_.shownOn(key)->fullScreen() || y >= static_cast<int32_t>(panelHeight_) ||
+  const auto &output = outputAt(key);
+  auto height = panelHeightOn(output);
+  if (!entry || workspaces_.shownOn(key)->fullScreen() || y >= static_cast<int32_t>(height) ||
       rootOf(window) == panel) {
     return nullptr;
   }
@@ -9868,11 +9903,9 @@ Screen::targetAt(uint32_t key, uint32_t window, int32_t x, int32_t y, Rectangle 
   // Held inside the panel, and converted by its edges, so the target lines up with what the panel
   // drew there whatever the scale.
   using desktop::compositor::pixelsAt;
-  const auto &output = outputAt(key);
   auto scale = output.scale;
   auto area = target->area.meet(
-      {0, 0, desktop::compositor::logicalCovering(output.scene.output().width, scale),
-       panelHeight_});
+      {0, 0, desktop::compositor::logicalCovering(output.scene.output().width, scale), height});
   auto left = pixelsAt(area.x, scale);
   auto top = pixelsAt(area.y, scale);
   shown = {left, top, static_cast<uint32_t>(pixelsAt(area.right(), scale) - left),
@@ -10026,6 +10059,7 @@ void Screen::arrange(uint32_t successor, Motion motion) {
     const auto &output = outputAt(key);
     workspaces_.resize(key, logicalFor(output.scene.output().width, output.scale),
                        logicalFor(output.scene.output().height, output.scale) - reservedOn(key));
+    outputAt(key).scene.blacken(workspaces_.shownOn(key)->fullScreen() ? output.camera.height : 0);
   }
   // A display that just joined a set recorded with places goes where it was placed, as the
   // displays a machine starts with do, which were arranged before they joined.
@@ -10141,8 +10175,10 @@ void Screen::arrange(uint32_t successor, Motion motion) {
         shared};
     auto fullscreen = workspace && workspace->fullScreen() == identifier;
     if (fullscreen) {
-      // Use the physical output extent so fractional density cannot leave an uncovered edge.
-      sceneFrame = Rectangle{0, 0, scene.output().width, scene.output().height};
+      // Use the physical output extent so fractional density cannot leave an uncovered edge. The
+      // rows beside a camera are left black.
+      sceneFrame = Rectangle{0, static_cast<int32_t>(output.camera.height), scene.output().width,
+                             scene.output().height - output.camera.height};
     }
     // Equal rectangles give drawing and input the same undecorated content area.
     auto sceneContent = (fullscreen || entry.panelOutput || inShared)
@@ -10835,9 +10871,9 @@ bool Screen::rescale(uint32_t scale) {
 
 uint32_t Screen::scaleFor(const Output &output) const {
   desktop::compositor::DisplayFacts facts;
-  facts.fromSize = desktop::compositor::scaleFromSize(output.mode.width, output.mode.height,
-                                                      output.widthMillimeters,
-                                                      output.heightMillimeters, output.builtIn);
+  facts.fromSize = desktop::compositor::scaleFromSize(
+      output.mode.width, output.mode.height, output.widthMillimeters, output.heightMillimeters,
+      output.builtIn, output.camera.height);
   if (chosenScale_ && !output.identity.empty()) {
     facts.chosen = chosenScale_(output.identity);
   }
@@ -11673,6 +11709,7 @@ bool Screen::openGpu(Output &output, uint32_t width, uint32_t height, std::strin
   if (!backend) {
     return false;
   }
+  backend->setCameraRows(output.camera.height);
   if (!backend->start(executor_)) {
     why = "no thread could wait for presents";
     backend->close();
@@ -11847,8 +11884,9 @@ Screen::attach(desktop::base::Channel resource, desktop::base::Channel chroma,
   std::vector<SkISize> showable;
   for (const auto &output : outputs_) {
     if (onGpu(*output)) {
-      showable.push_back(SkISize::Make(static_cast<int>(output->gpu->width()),
-                                       static_cast<int>(output->gpu->height())));
+      showable.push_back(
+          SkISize::Make(static_cast<int>(output->gpu->width()),
+                        static_cast<int>(output->gpu->height() - output->camera.height)));
     }
   }
   return gpuDevice_->attach(std::move(resource), std::move(chroma), layout, showable, why, error);
@@ -15625,6 +15663,18 @@ std::pair<uint32_t, uint32_t> sizeOf(::OutputInfo::Reader described) {
   return edid ? std::pair(edid->widthMillimeters, edid->heightMillimeters) : std::pair(0u, 0u);
 }
 
+// Where a display's camera is in the mode it is lit at, or empty where it has none or that mode is
+// too small to have it.
+Rectangle cameraOf(::OutputInfo::Reader described) {
+  auto camera = described.getCamera();
+  auto lit = described.getMode();
+  if ((uint64_t{camera.getX()} + camera.getWidth() > lit.getWidth()) ||
+      (camera.getHeight() >= lit.getHeight())) {
+    return {};
+  }
+  return {static_cast<int32_t>(camera.getX()), 0, camera.getWidth(), camera.getHeight()};
+}
+
 void Screen::followOutputs(desktop::rpc::Display::Client &engine) {
   engine_ = &engine;
   executor_.spawn(follow(engine));
@@ -15681,6 +15731,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
         std::tie(known->widthMillimeters, known->heightMillimeters) = sizeOf(described);
         known->edidColor = display.edidColor;
         known->emulated = display.emulated;
+        known->camera = cameraOf(described);
         known->colorTransform = described.getColorTransform();
         known->modes = std::move(offered);
         known->mode = mode;
@@ -15724,6 +15775,7 @@ desktop::base::Task Screen::follow(desktop::rpc::Display::Client &engine) {
       std::tie(output.widthMillimeters, output.heightMillimeters) = sizeOf(described);
       output.edidColor = display.edidColor;
       output.emulated = display.emulated;
+      output.camera = cameraOf(described);
       output.colorTransform = described.getColorTransform();
       output.modes = std::move(offered);
       output.mode = mode;

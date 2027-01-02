@@ -642,8 +642,13 @@ private:
       generation = answered.results().getGeneration();
       std::vector<uint32_t> wanted;
       inUse_.clear();
+      cameras_.clear();
       for (auto output : answered.results().getOutputs()) {
         auto identifier = output.getIdentifier();
+        if (output.getCameraWidth()) {
+          cameras_[identifier] = {static_cast<float>(output.getCameraLeft()) - kBarPadding,
+                                  static_cast<float>(output.getCameraWidth())};
+        }
         if (output.getInUse()) {
           inUse_.insert(identifier);
           if (!barOn(identifier)) {
@@ -3405,7 +3410,9 @@ private:
   ui::Element view(uint32_t output) {
     const auto *own = barOn(output);
     measuringScale_ = own ? own->host->window().configuration().scale : 0;
-    auto bar = model_.view(itemIcons(), output, barFor(currentOutput_) == output);
+    auto camera = cameras_.find(output);
+    auto bar = model_.view(itemIcons(), output, barFor(currentOutput_) == output,
+                           camera != cameras_.end() ? camera->second : Camera{});
     auto notice = noticeContent(output);
     if (!toasts_.empty() && barFor(toastOutput_) == output) {
       bar.popups.push_back(toastPopup(output, std::move(notice)));
@@ -3423,11 +3430,7 @@ private:
     }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_ && launcherOutput_ == output) {
-      for (auto &child : bar.children) {
-        if (child.key == "launcher") {
-          child.popups.push_back(launcherPopup(hostOf(output)));
-        }
-      }
+      attach(bar, "launcher", launcherPopup(hostOf(output)));
     }
     if (!shown_ || surfaceOutput_ != output) {
       return bar;
@@ -3436,21 +3439,19 @@ private:
     if (!shown) {
       return bar;
     }
-    auto &[anchor, popup] = *shown;
-    auto attach = [&](auto &&self, ui::Element &element) -> bool {
-      if (element.key == anchor) {
-        element.popups.push_back(std::move(popup));
-        return true;
-      }
-      for (auto &child : element.children) {
-        if (self(self, child)) {
-          return true;
-        }
-      }
-      return false;
-    };
-    attach(attach, bar);
+    attach(bar, shown->first, std::move(shown->second));
     return bar;
+  }
+
+  // Declares a popup on the element of `within` whose key is `anchor`, if there is one.
+  static bool attach(ui::Element &within, std::string_view anchor, ui::Popup &&popup) {
+    if (within.key == anchor) {
+      within.popups.push_back(std::move(popup));
+      return true;
+    }
+    return std::ranges::any_of(within.children, [&](ui::Element &child) {
+      return attach(child, anchor, std::move(popup));
+    });
   }
 
   // A surface's popup, and the element it is declared on, or nothing for an item's surface whose
@@ -3606,6 +3607,9 @@ private:
     bool busy = false;
   };
   std::map<uint32_t, Targets> targets_;
+
+  // What a camera takes of the bar on each output whose display has one.
+  std::map<uint32_t, Camera> cameras_;
 
   // The outputs in use; the output whose bar was used last, which the surfaces it opens hang from;
   // the output the current window is on, whose bar shows it; and the bar each popup is on.

@@ -329,7 +329,9 @@ alike, the first included: the Shell runs while any of them does, and a bar endi
 others as they are. The compositor
 reserves 29 logical units above tiled applications on that output: the bar's 22-unit controls
 with 3 above and below, and the one-unit rule the shell draws along its bottom edge. A larger UI
-font makes it taller by the growth the controls take ([type](../../library/ui/style.md#type)).
+font makes it taller by the growth the controls take ([type](../../library/ui/style.md#type)). On a
+display with [a camera in it](../../services/windows.md#beside-a-camera), the bar is at least as tall
+as the rows beside that, with what is at its left and at its right on either side.
 Closing the panel releases the reservation.
 
 Each bar shows the workspaces on its output, its shown one pressed, and tells the compositor where

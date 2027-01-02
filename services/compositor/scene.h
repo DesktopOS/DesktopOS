@@ -117,6 +117,10 @@ public:
   // the GPU the image is uploaded once and must not change afterwards.
   void setWallpaper(sk_sp<SkImage> wallpaper);
 
+  // Has the first `rows` of the output black in place of the wallpaper: those beside a camera,
+  // above a fullscreen window that leaves them out. Damages them.
+  void blacken(uint32_t rows);
+
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
   // is the whole window including chrome, with the sides it shares with neighboring tiles, and
   // `content` is where the client's buffer goes. Identical rectangles mean an undecorated window.
@@ -270,7 +274,7 @@ public:
   // drawn pixel for pixel over all of it, without chrome, opaque, fully faded in and neither dimmed
   // nor emphasized, with nothing drawn over it (no other window, closing image, hint, drop outline,
   // tip, selection or cursor) and nothing animating. Showing that buffer as it is shows what
-  // composite() would draw. Null for none.
+  // composite() would draw. Below the rows that are black, if any are (blacken). Null for none.
   const Buffer *sole(uint32_t *window = nullptr) const;
 
   // Consumes the damage as composite() does, for a pass that shows sole()'s buffer instead.
@@ -530,7 +534,7 @@ private:
   sk_sp<SkImage> glassOf(size_t index, SkCanvas &canvas);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   // The wallpaper, and the desktop color where it does not reach.
-  void drawBackground(SkCanvas &canvas, const SkRegion &where);
+  void drawBackground(SkCanvas &canvas, const SkRegion &everywhere);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   // The window's buffer over its embedded surfaces, into `part` of its content.
   void drawBuffer(SkCanvas &canvas, const Window &window, Rectangle part);
@@ -603,6 +607,7 @@ private:
   // Shown where no window covers: the wallpaper, and the color where it does not reach.
   uint32_t background_ = ui::Colors{}.desktop;
   sk_sp<SkImage> wallpaper_;
+  uint32_t black_ = 0;
 
   // The window face, shown beside an outdated opaque buffer. See show().
   uint32_t face_ = ui::Colors{}.face;

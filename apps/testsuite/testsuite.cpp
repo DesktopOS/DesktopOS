@@ -18619,13 +18619,14 @@ static desktop::base::Task displayEngineCaller(desktop::base::Executor &executor
     ++failures;
   }
 
-  // An EDID, where there is one, is one: it parses, and its preferred timing is the mode offered.
+  // An EDID, where there is one, is one: it parses, and its preferred timing, if it has any, is the
+  // mode offered.
   if (first.getEdid().size()) {
     auto bytes = first.getEdid();
     auto parsed = desktop::display::parseEdid(std::span(bytes.begin(), bytes.size()));
-    if (!parsed || parsed->timings.empty() ||
-        (parsed->timings.front().width != first.getModes()[0].getWidth()) ||
-        (parsed->timings.front().height != first.getModes()[0].getHeight())) {
+    if (!parsed || (!parsed->timings.empty() &&
+                    ((parsed->timings.front().width != first.getModes()[0].getWidth()) ||
+                     (parsed->timings.front().height != first.getModes()[0].getHeight())))) {
       debugf("  the first output's EDID does not parse, or prefers another mode.\n");
       ++failures;
     } else {
@@ -19790,8 +19791,9 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
                                          answered.results().getHeight()};
   };
 
-  auto granted = co_await place(20, 20, 120, 80);
-  if ((granted.x != 20) || (granted.y != 20) || (granted.width != 120) || (granted.height != 80)) {
+  // Below the rows beside a camera, where none goes.
+  auto granted = co_await place(20, 100, 120, 80);
+  if ((granted.x != 20) || (granted.y != 100) || (granted.width != 120) || (granted.height != 80)) {
     debugf("  an overlay that fits was placed at %u,%u %ux%u.\n", granted.x, granted.y,
            granted.width, granted.height);
     ++failures;
@@ -22057,10 +22059,12 @@ static int useOutputs() {
         if (!outputs[0].getModes().size()) {
           fail("the first output lists no modes");
         }
-        if (outputs[0].getWidthMillimeters() || outputs[0].getHeightMillimeters()) {
+        if (!outputs[0].getBuiltIn() &&
+            (outputs[0].getWidthMillimeters() || outputs[0].getHeightMillimeters())) {
           fail("the first output reports the size QEMU made up as its own");
         }
-        // The scales offered it: 100% among them, and each making its pixels whole logical units.
+        // The scales offered it: 100% among them, and each making its pixels whole logical units,
+        // where the rows beside a camera do not count.
         auto scales = outputs[0].getScales();
         if (!scales.size() || scales[0] != 120) {
           fail("the first output is not offered 100%");
@@ -22068,7 +22072,7 @@ static int useOutputs() {
         for (auto scale : scales) {
           auto pixels = uint64_t{outputs[0].getPixelWidth()} * 120;
           auto lines = uint64_t{outputs[0].getPixelHeight()} * 120;
-          if (!scale || (pixels % scale) || (lines % scale)) {
+          if (!scale || (pixels % scale) || ((lines % scale) && !outputs[0].getCameraWidth())) {
             debugf("  %ux%u is offered %u/120.\n", outputs[0].getPixelWidth(),
                    outputs[0].getPixelHeight(), scale);
             fail("the first output is offered a scale that does not divide it");

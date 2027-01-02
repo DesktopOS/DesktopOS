@@ -308,6 +308,7 @@ void Scene::prepareShadows() {
 void Scene::attach(const Output &output, drawing::Text *title, const drawing::Icons *window,
                    const ui::Colors &colors) {
   output_ = output;
+  black_ = std::min(black_, output_.height);
   title_ = title;
   frame_ = Frame(output_.scale, title_, window, colors);
   background_ = colors.desktop;
@@ -758,7 +759,25 @@ void Scene::setWallpaper(sk_sp<SkImage> wallpaper) {
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
 
-void Scene::drawBackground(SkCanvas &canvas, const SkRegion &where) {
+void Scene::blacken(uint32_t rows) {
+  rows = std::min(rows, output_.height);
+  if (rows != black_) {
+    damage(Rectangle{0, 0, output_.width, std::max(rows, black_)});
+    black_ = rows;
+  }
+}
+
+void Scene::drawBackground(SkCanvas &canvas, const SkRegion &everywhere) {
+  auto black = SkIRect::MakeWH(static_cast<int>(output_.width), static_cast<int>(black_));
+  auto where = everywhere;
+  if (black_ && where.op(black, SkRegion::kIntersect_Op)) {
+    canvas.drawRegion(where, SkPaint());
+  }
+  where = everywhere;
+  if (!where.op(black, SkRegion::kDifference_Op)) {
+    return;
+  }
+
   auto reach = wallpaper_ ? SkIRect::MakeSize(wallpaper_->dimensions()) : SkIRect::MakeEmpty();
   if (!reach.contains(where.getBounds())) {
     SkPaint paint;
@@ -1706,7 +1725,7 @@ const Buffer *Scene::sole(uint32_t *identifier) const {
   // The topmost window drawn, which must cover everything beneath it pixel for pixel, as the
   // client drew it. Nothing composed over it, not even a shadow, which a window covering the
   // output casts off it.
-  Rectangle whole{0, 0, output_.width, output_.height};
+  Rectangle whole{0, static_cast<int32_t>(black_), output_.width, output_.height - black_};
   for (auto index = windows_.size(); index > 0; --index) {
     const auto &window = windows_[index - 1];
     if (!window.shown() || window.opacity.value == 0) {

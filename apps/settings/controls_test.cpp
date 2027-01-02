@@ -8199,6 +8199,22 @@ int tests(const char *output) {
     check(tree.find("power") == nullptr, "the power menu is the launcher's now");
     check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
 
+    // A camera beside the bar: what was at the left ends before it, and the rest, still at the
+    // right edge, starts after it. It is given without the bar's padding.
+    constexpr float kCameraLeft = 500, kCameraWidth = 200;
+    tree.update(model.view({}, 0, true, {kCameraLeft - 3, kCameraWidth}));
+    tree.layout(kBarWidth, 37, 3);
+    auto before = tree.find("before-camera")->bounds;
+    auto after = tree.find("after-camera")->bounds;
+    clock = tree.find("clock");
+    check(before.x + before.width <= kCameraLeft && after.x >= kCameraLeft + kCameraWidth,
+          "the bar leaves the camera's place empty");
+    check(tree.find("launcher")->bounds.x < 10 &&
+              clock->bounds.x + clock->bounds.width >= kBarWidth - 5,
+          "a bar beside a camera keeps its parts at both edges");
+    tree.update(model.view());
+    tree.layout(kBarWidth, 28, 3);
+
     // Items at the right, in the order system.panel.items gives, then by name, before the clock.
     std::vector<std::unique_ptr<shell::Item>> items;
     for (const char *service : {"bar.volume", "bar.battery", "bar.another", "bar.brightness"}) {

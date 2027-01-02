@@ -735,6 +735,11 @@ struct OutputUse {
   # while it is not in use, and whether it is lit with it, which system.display.displays turns off.
   slowestRefreshMillihertz @20 :UInt32;
   variableRefresh @21 :Bool;
+
+  # What its panel has to leave clear for the camera in its display, in logical units across the
+  # output: where that begins and how wide it is. Zero where there is none beside the panel.
+  cameraLeft @22 :UInt32;
+  cameraWidth @23 :UInt32;
 }
 
 # An output's HDR: whether its display offers it at its mode, and whether it is lit in it; then what
