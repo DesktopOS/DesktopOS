@@ -16,8 +16,10 @@
 #include <cstdio>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <random>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace desktop {
@@ -28,10 +30,16 @@ constexpr auto kRate = Protection::kRate;
 constexpr size_t kPeriod = kRate / 100;
 constexpr size_t kSpeakers = kJ316Speakers.size();
 constexpr size_t kTweeter = 2;
-int failures = 0;
 
+// A sine of 15 dB over a volt, at its peak.
+constexpr double kFullVolts = 7.9527;
+int failures = 0;
+std::mutex reporting;
+
+// May be called by several threads.
 void check(const std::string &what, bool passed) {
   if (!passed) {
+    std::scoped_lock lock(reporting);
     std::printf("FAILED: %s\n", what.c_str());
     ++failures;
   }
@@ -86,6 +94,9 @@ struct Model {
   double ohms = 3.6;
   bool copper = true;
 
+  // Whether the amplifiers leave out what they are told to.
+  bool leavesOut = true;
+
   // How long after a sample was played its measurement is there.
   size_t delay = 20;
 
@@ -95,11 +106,21 @@ struct Model {
 
 class Room {
 public:
-  explicit Room(Model model, bool cold = true) : protection(kJ316, cold), model_(std::move(model)) {
+  // The speakers have just been played to their limit, or have been off for a while.
+  explicit Room(Model model, bool cold = true) : protection(kJ316), model_(std::move(model)) {
     for (const auto &speaker : kJ316Speakers) {
-      // Where the protection has to think they may be.
-      auto start = speaker.coil.limit - (cold ? 21 : 0);
-      heat.emplace_back(speaker.coil, kJ316.room, start);
+      heat.emplace_back(speaker.coil, kJ316.room, speaker.coil.limit);
+    }
+    if (cold) {
+      rest(600);
+    }
+  }
+
+  // The amplifiers were off for so long.
+  void rest(double seconds) {
+    protection.begin(seconds);
+    for (auto &each : heat) {
+      each.rest(seconds);
     }
   }
 
@@ -141,7 +162,10 @@ private:
     for (size_t i = 0; i < kSpeakers; ++i) {
       auto sample = samples[i] / static_cast<double>(INT32_MAX);
       peak[i] = std::max(peak[i], std::abs(sample));
-      auto volts = sample * kJ316.fullVolts * model_.amplifier + model_.stuck;
+      auto wanted = sample * kFullVolts * model_.amplifier;
+      auto corner = 2 * M_PI * kJ316Speakers[i].lowest / kRate;
+      below_[i] += (wanted - below_[i]) * corner;
+      auto volts = wanted - (model_.leavesOut ? below_[i] : 0) + model_.stuck;
       auto ohms = model_.ohms * (model_.copper ? 1 + 0.00375 * (heat[i].coil() - 20) : 1);
       auto amps = volts / ohms;
       heat[i].step(volts * amps, 1.0 / kRate);
@@ -166,6 +190,7 @@ private:
   }
 
   Model model_;
+  std::array<double, kSpeakers> below_{};
   std::vector<std::array<int16_t, kSpeakers * 2>> line_;
   size_t frame_ = 0;
 };
@@ -193,7 +218,8 @@ void cooling() {
 
 // How much louder a speaker plays a tone than it came in, in decibels.
 double response(size_t speaker, double hertz) {
-  Protection protection(kJ316, true);
+  Protection protection(kJ316);
+  protection.begin(600);
   constexpr double kPeak = 0.05;
   auto tone = sine(hertz, kPeak);
   auto squares = 0.0;
@@ -248,6 +274,7 @@ void worst() {
       {"a sine for the woofers", sine(150)},
       {"a sine for the tweeters", sine(3000)},
       {"where they meet", square(1000)},
+      {"below what a tweeter's amplifier lets through", sine(400)},
       {"bass", square(40)},
       {"a tone above hearing", sine(20'000)},
       {"clipped music", music(4)},
@@ -255,25 +282,30 @@ void worst() {
       {"a knock each second",
        both([](double time) { return (std::fmod(time, 1) < 0.1) ? std::sin(time * 9000) : 0; })},
   };
-  for (const auto &[name, sound] : sounds) {
-    // At their limit, the magnets are as hot as they would be after playing it for long.
-    for (bool cold : {true, false}) {
-      Room room({.copper = false}, cold);
-      room.play(sound, 15);
-      check(std::string(name) + ": " + room.protection.reason(), room.protection.on());
-      check(std::string(name) + " is too hot: " + std::to_string(room.hottest),
-            room.hottest <= 140.01);
-    }
+  std::vector<std::jthread> playing;
+  for (const auto &worst : sounds) {
+    playing.emplace_back([&worst] {
+      const auto &[name, sound] = worst;
+
+      // At their limit, the magnets are as hot as they would be after playing it for long.
+      for (bool cold : {true, false}) {
+        Room room({.copper = false, .leavesOut = false}, cold);
+        room.play(sound, 15);
+        check(std::string(name) + ": " + room.protection.reason(), room.protection.on());
+        check(std::string(name) + " is too hot: " + std::to_string(room.hottest),
+              room.hottest <= 140.01);
+      }
+    });
   }
 
   // A coil that takes more than it should is known from its measurements, and ends up hotter than
   // one that does not, but by less than what there is to spare.
-  Room thirsty({.ohms = 2.6, .copper = false}, false);
+  Room thirsty({.ohms = 2.6, .copper = false, .leavesOut = false}, false);
   thirsty.play(square(4000), 60);
   check("a coil that takes more: " + std::to_string(thirsty.hottest), thirsty.hottest <= 145);
 
   // Measurements that are believed but show half of the power are made up for by what was sent.
-  Room understated({.copper = false, .spoil = [](size_t, auto frame) {
+  Room understated({.copper = false, .leavesOut = false, .spoil = [](size_t, auto frame) {
                       for (auto &sample : frame) {
                         sample = static_cast<int16_t>(sample * 0.75);
                       }
@@ -299,6 +331,11 @@ void ordinary() {
   check("music stays as loud as it was", room.protection.status(0).gain > 0.999);
   check("and a tweeter", room.protection.status(kTweeter).gain > 0.999);
 
+  // What the tweeters' amplifiers leave out is not missed in what they measure.
+  Room low({});
+  low.play(sine(400), 5);
+  check("a loud tone a tweeter hardly gets: " + low.protection.reason(), low.protection.on());
+
   // Silence is no reason to doubt or to stop.
   room.play(sine(1000, 0), 20);
   check("silence", room.protection.on() && room.protection.status(0).verified);
@@ -307,7 +344,7 @@ void ordinary() {
   // After a break it is careful again, and as hot as it was.
   room.play(square(4000), 10);
   auto before = room.protection.status(kTweeter).predicted;
-  room.protection.begin(0.001);
+  room.rest(0.001);
   check("a break is no excuse", room.protection.status(kTweeter).predicted > before - 1);
   check("a break brings doubt", !room.protection.status(kTweeter).verified);
 }
@@ -402,18 +439,8 @@ void unmeasured() {
   gone.play(square(1000), 0.3);
   quiet("measurements that stop", gone);
 
-  // Some that were lost, and said to be, count as if the worst had been measured.
-  Room lost({.spoil = [](size_t at, auto) { return (at < 2 * kRate) || (at >= 3 * kRate); }});
-  lost.play(square(1000), 2);
-  lost.play(square(1000), 1);
-  lost.protection.lost(kRate);
-  auto status = lost.protection.status(0);
-  check("lost measurements", !status.verified && (status.measured >= status.predicted));
-  lost.play(square(1000), 2);
-  check("are got over: " + lost.protection.reason(), lost.protection.status(0).verified);
-
   // A period that is not whole milliseconds would put the two out of step.
-  Protection part(kJ316, true);
+  Protection part(kJ316);
   std::vector<int16_t> stereo(100);
   std::vector<int32_t> samples(50 * kSpeakers);
   part.play(stereo, samples);
@@ -423,11 +450,12 @@ void unmeasured() {
 } // namespace desktop
 
 int main() {
-  desktop::cooling();
-  desktop::filters();
-  desktop::worst();
-  desktop::ordinary();
-  desktop::faults();
-  desktop::unmeasured();
+  {
+    std::vector<std::jthread> tests;
+    for (auto test : {desktop::cooling, desktop::filters, desktop::worst, desktop::ordinary,
+                      desktop::faults, desktop::unmeasured}) {
+      tests.emplace_back(test);
+    }
+  }
   return desktop::failures ? 1 : 0;
 }

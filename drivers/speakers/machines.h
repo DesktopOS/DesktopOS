@@ -32,11 +32,13 @@
 #include "protection.h"
 
 #include <array>
+#include <string_view>
 
 // What is known of a computer's speakers and amplifiers, which their protection rests on. Only a
 // computer that is here may have its speakers driven.
 namespace desktop::speakers {
-// Two woofers and a tweeter on each side, with an SN012776 each at 15 dB over a volt.
+// Two woofers and a tweeter on each side, with an SN012776 each. Asahi Linux has those at 18.5 dB
+// over a volt.
 constexpr Coil kJ316Woofer{.ohms = 3.6,
                            .coilRise = 23,
                            .magnetRise = 40,
@@ -50,19 +52,24 @@ constexpr Coil kJ316Tweeter{.ohms = 3.6,
                             .magnetTime = 73.26,
                             .limit = 140};
 constexpr std::array kJ316Speakers{
-    Speaker{"Left Woofer 1", Range::kLow, 0, kJ316Woofer, 0, 1},
-    Speaker{"Right Woofer 1", Range::kLow, 1, kJ316Woofer, 2, 3},
-    Speaker{"Left Tweeter", Range::kHigh, 0, kJ316Tweeter, 4, 5},
-    Speaker{"Right Tweeter", Range::kHigh, 1, kJ316Tweeter, 6, 7},
-    Speaker{"Left Woofer 2", Range::kLow, 0, kJ316Woofer, 8, 9},
-    Speaker{"Right Woofer 2", Range::kLow, 1, kJ316Woofer, 10, 11},
+    Speaker{"Left Woofer 1", Range::kLow, 0, kJ316Woofer, 0, 1, 50},
+    Speaker{"Right Woofer 1", Range::kLow, 1, kJ316Woofer, 2, 3, 50},
+    Speaker{"Left Tweeter", Range::kHigh, 0, kJ316Tweeter, 4, 5, 800},
+    Speaker{"Right Tweeter", Range::kHigh, 1, kJ316Tweeter, 6, 7, 800},
+    Speaker{"Left Woofer 2", Range::kLow, 0, kJ316Woofer, 8, 9, 50},
+    Speaker{"Right Woofer 2", Range::kLow, 1, kJ316Woofer, 10, 11, 50},
 };
 
 // The 16-inch MacBook Pro with an M1 Pro.
 constexpr Machine kJ316{.speakers = kJ316Speakers,
                         .room = 50,
-                        .fullVolts = 7.953,
+                        .gain = 15,
                         .measuredVolts = 14,
                         .measuredAmps = 3.75,
                         .measuredChannels = 12};
+
+// By what its devicetree calls a computer, or nothing for one whose speakers are not known.
+constexpr const Machine *machineFor(std::string_view identifier) {
+  return (identifier == "dt:apple,j316s") ? &kJ316 : nullptr;
+}
 } // namespace desktop::speakers

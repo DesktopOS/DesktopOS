@@ -62,6 +62,10 @@ constexpr unsigned kMissing = 250;
 // Less power than this on average is not what a speaker does.
 constexpr double kNegative = -0.01;
 
+double voltsAtFullScale(const Machine &machine) {
+  return std::sqrt(2) * std::pow(10, machine.gain / 20);
+}
+
 // What a coil stands for good.
 double lastingWatts(const Coil &coil, double room) {
   return (coil.limit - room) / (coil.coilRise + coil.magnetRise);
@@ -69,7 +73,7 @@ double lastingWatts(const Coil &coil, double room) {
 
 // The factor at which a speaker at its limit stays there with the loudest sound there is.
 double lastingGain(const Machine &machine, const Coil &coil) {
-  auto most = machine.fullVolts * machine.fullVolts / coil.ohms;
+  auto most = std::pow(voltsAtFullScale(machine), 2) / coil.ohms;
   return std::min(1.0, std::sqrt(lastingWatts(coil, machine.room) / most));
 }
 
@@ -125,16 +129,15 @@ double Section::take(double sample) {
   return result;
 }
 
-Protection::State::State(const Machine &machine, const Speaker &speaker, double start)
-    : filter(filterFor(speaker.range)), predicted(speaker.coil, machine.room, start),
-      measured(speaker.coil, machine.room, start) {}
+Protection::State::State(const Machine &machine, const Speaker &speaker)
+    : filter(filterFor(speaker.range)), predicted(speaker.coil, machine.room, speaker.coil.limit),
+      measured(speaker.coil, machine.room, speaker.coil.limit),
+      belowPart(1 - std::exp(-2 * M_PI * speaker.lowest * kFrame)) {}
 
-// A computer that has just been turned on may have been off for a moment, so a cold speaker is one
-// that is as hot as it can be without being played more quietly.
-Protection::Protection(const Machine &machine, bool cold) : machine_(machine) {
+Protection::Protection(const Machine &machine)
+    : machine_(machine), fullVolts_(voltsAtFullScale(machine)) {
   for (const auto &speaker : machine.speakers) {
-    auto limit = speaker.coil.limit;
-    states_.emplace_back(machine, speaker, cold ? limit - kWindow - 1 : limit);
+    states_.emplace_back(machine, speaker);
   }
   begin(0);
 }
@@ -151,7 +154,8 @@ void Protection::begin(double secondsOff) {
     state.measured.rest(secondsOff);
     state.limiter = 1;
     state.gain = 0;
-    state.sent = state.volts = state.amps = state.watts = {};
+    state.below = 0;
+    state.whole = state.left = state.volts = state.amps = state.watts = {};
     state.kept = {};
   }
   doubt();
@@ -159,11 +163,6 @@ void Protection::begin(double secondsOff) {
 
 // Measurements that far behind what is played say nothing of what is played now.
 bool Protection::behind() const { return played_ > heard_ + kMissing * uint64_t{kStep}; }
-
-// The mean of what was sent, when what was measured last was played.
-double Protection::sentBy(const State &state) const {
-  return state.kept[(heard_ / kStep + kKept - 1) % kKept];
-}
 
 // Nothing measured counts until it has shown to be right again.
 void Protection::doubt() {
@@ -240,12 +239,15 @@ void Protection::playStep(const int16_t *stereo, int32_t *samples) {
       auto gain = from + (to - from) * static_cast<double>(frame + 1) / kStep;
       auto sample = std::clamp(filtered[frame] * gain, -ceiling, ceiling);
       samples[frame * states_.size() + i] = static_cast<int32_t>(sample * INT32_MAX);
-      auto volts = sample * machine_.fullVolts;
+      auto volts = sample * fullVolts_;
       state.predicted.step(volts * volts / speaker.coil.ohms, kFrame);
-      state.sent.take(volts * volts, kPart);
+      state.below += (volts - state.below) * state.belowPart;
+      auto left = volts - state.below;
+      state.whole.take(volts * volts, kPart);
+      state.left.take(left * left, kPart);
     }
     state.gain = to;
-    state.kept[played_ / kStep % kKept] = state.sent.value;
+    state.kept[played_ / kStep % kKept] = {state.whole.value, state.left.value};
   }
   played_ += kStep;
 }
@@ -271,21 +273,6 @@ void Protection::measured(std::span<const int16_t> samples) {
   }
 }
 
-void Protection::lost(size_t frames) {
-  heard_ += frames;
-  for (size_t i = 0; i < states_.size(); ++i) {
-    auto &state = states_[i];
-    auto ohms = machine_.speakers[i].coil.ohms;
-    state.measured.raise(state.predicted);
-
-    // The means go on from what was sent, as those from before are of something else.
-    state.volts.value = sentBy(state);
-    state.amps.value = state.volts.value / (ohms * ohms);
-    state.watts.value = state.volts.value / ohms;
-  }
-  doubt();
-}
-
 void Protection::compare(size_t speaker) {
   auto &state = states_[speaker];
   const auto &coil = machine_.speakers[speaker].coil;
@@ -300,16 +287,16 @@ void Protection::compare(size_t speaker) {
     doubt();
     return;
   }
-  auto sent = sentBy(state);
+  auto [most, least] = state.kept[(heard_ / kStep - 1) % kKept];
   auto volts = state.volts.value;
   auto ohms = std::sqrt(volts / std::max(state.amps.value, 1e-12));
   auto likely = (ohms > coil.ohms * kLeastOhms) && (ohms < coil.ohms * kMostOhms);
-  auto heard = sent > kQuiet;
+  auto heard = least > kQuiet;
 
-  auto tooMuch = volts > kTooMuch * std::max(sent, kNoise);
+  auto tooMuch = volts > kTooMuch * std::max(most, kNoise);
   state.tooMuch = tooMuch ? state.tooMuch + 1 : 0;
   auto tooLittle =
-      (heard && ((volts < sent / kTooLittle) || !likely)) || (state.watts.value < kNegative);
+      (heard && ((volts < least / kTooLittle) || !likely)) || (state.watts.value < kNegative);
   state.tooLittle = tooLittle ? state.tooLittle + 1 : 0;
   if (state.tooMuch >= kTooMuchFor) {
     stop(speaker, "its amplifier gives it more than it was sent");
@@ -318,7 +305,7 @@ void Protection::compare(size_t speaker) {
   }
 
   if (heard) {
-    auto fits = likely && (volts < sent * kFits) && (volts > sent / kFits);
+    auto fits = likely && (volts < most * kFits) && (volts > least / kFits);
     state.fits = fits ? state.fits + 1 : 0;
     state.verified = state.verified || (state.fits >= kFitsFor);
   }

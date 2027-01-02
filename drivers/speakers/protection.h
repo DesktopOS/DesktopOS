@@ -35,6 +35,9 @@ struct Speaker {
   // Where in a frame of measurements its current and its voltage are.
   unsigned amps;
   unsigned volts;
+
+  // What its amplifier is told to leave out, which is what is below this many Hz.
+  double lowest;
 };
 
 struct Machine {
@@ -43,8 +46,9 @@ struct Machine {
   // How hot it is around them at most, in degrees Celsius.
   double room;
 
-  // What the amplifiers make of a sample at full scale, and what a measurement at full scale is.
-  double fullVolts;
+  // What the amplifiers are told to make of a sine at full scale, in decibels over a volt, and what
+  // a measurement at full scale is.
+  double gain;
   double measuredVolts;
   double measuredAmps;
   unsigned measuredChannels;
@@ -70,8 +74,8 @@ public:
   // How many frames a second are played and measured.
   static constexpr uint32_t kRate = 48'000;
 
-  // The speakers may just have been played to their limit, unless `cold`.
-  Protection(const Machine &machine, bool cold);
+  // The speakers may just have been played to their limit.
+  explicit Protection(const Machine &machine);
 
   // Begins, with everything quiet, after the amplifiers have been off for this long. What was
   // learned of the measurements is forgotten.
@@ -82,11 +86,9 @@ public:
   // all of it.
   void play(std::span<const int16_t> stereo, std::span<int32_t> samples);
 
-  // Takes frames of measurements, which begin where playing did and leave none out.
+  // Takes frames of measurements, which begin where playing did and leave none out. It has to begin
+  // again after any that were lost.
   void measured(std::span<const int16_t> samples);
-
-  // So many frames of measurements were lost in between.
-  void lost(size_t frames);
 
   // Whether the amplifiers may be on. Once it is false it stays so, with why in reason().
   bool on() const { return reason_.empty(); }
@@ -116,7 +118,7 @@ private:
   };
 
   struct State {
-    State(const Machine &machine, const Speaker &speaker, double start);
+    State(const Machine &machine, const Speaker &speaker);
 
     std::vector<Section> filter;
     Heat predicted;
@@ -126,8 +128,17 @@ private:
     double limiter = 1;
     double gain = 0;
 
-    Mean sent;
-    std::array<double, kKept> kept{};
+    // The mean square of the volts it was sent, and of what its amplifier leaves of them, between
+    // which those measured should be.
+    struct Sent {
+      double whole = 0;
+      double left = 0;
+    };
+    double below = 0;
+    double belowPart;
+    Mean whole;
+    Mean left;
+    std::array<Sent, kKept> kept{};
     Mean volts;
     Mean amps;
     Mean watts;
@@ -142,11 +153,11 @@ private:
   void playStep(const int16_t *stereo, int32_t *samples);
   void compare(size_t speaker);
   bool behind() const;
-  double sentBy(const State &state) const;
   void doubt();
   void stop(size_t speaker, const char *why);
 
   Machine machine_;
+  double fullVolts_;
   std::vector<State> states_;
   std::array<double, kRanges> level_{};
 
