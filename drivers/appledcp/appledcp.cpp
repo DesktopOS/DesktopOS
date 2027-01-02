@@ -268,9 +268,9 @@ private:
     }
     auto mode = running.modes().front();
     Rectangle camera;
-    if (beside && !beside->empty() && beside->front() && (beside->front() < mode.height) &&
+    if (beside && !beside->empty() && beside->front() && (mode.height > kCameraHeight) &&
         (mode.width > kCameraWidth)) {
-      camera = {(mode.width - kCameraWidth) / 2, 0, kCameraWidth, beside->front()};
+      camera = {(mode.width - kCameraWidth) / 2, 0, kCameraWidth, kCameraHeight};
     }
     base::logInfo("Took %s: %ux%u at %u mHz, of %zu modes, with %u rows beside its camera, at %u "
                   "cd/m2.",

@@ -33,12 +33,13 @@ inline constexpr uint32_t kAlignedEvery = 5;
 // The scales worth offering a display of `width` x `height` pixels, in 120ths, smallest first:
 // those above that also make its logical size whole units both ways, so no pixels are left past
 // its last unit. 100% always is, and only 100% and 200% may be, as for 1366x768; none for a
-// display with no size. Of a display with a camera, only the rows below it count, `beside` being
-// those that do not, since the panel is there and takes up what is left of a unit. See
+// display with no size. Of a display with a camera, `besideCamera`, only the width has to be whole:
+// the rows the camera adds to an ordinary panel leave few scales that divide its height. See
 // services/windows.md, Coordinates and scaling.
-inline std::vector<uint32_t> offeredScales(uint32_t width, uint32_t height, uint32_t beside = 0) {
+inline std::vector<uint32_t> offeredScales(uint32_t width, uint32_t height,
+                                           bool besideCamera = false) {
   std::vector<uint32_t> offered;
-  if (!width || (height <= beside)) {
+  if (!width || !height) {
     return offered;
   }
   for (auto scale = kFewestScale; scale <= kMostScale; ++scale) {
@@ -46,7 +47,7 @@ inline std::vector<uint32_t> offeredScales(uint32_t width, uint32_t height, uint
     auto whole = [scale](uint32_t pixels) {
       return (static_cast<uint64_t>(pixels) * window::kUnitScale) % scale == 0;
     };
-    if (every <= kAlignedEvery && whole(width) && whole(height - beside)) {
+    if (every <= kAlignedEvery && whole(width) && (besideCamera || whole(height))) {
       offered.push_back(scale);
     }
   }
@@ -78,7 +79,7 @@ inline std::optional<double> pixelsPerInch(uint32_t widthPixels, uint32_t height
 // None when the EDID gives no size.
 inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heightPixels,
                                              uint32_t widthMillimeters, uint32_t heightMillimeters,
-                                             bool builtIn, uint32_t beside = 0) {
+                                             bool builtIn, bool besideCamera = false) {
   auto density = pixelsPerInch(widthPixels, heightPixels, widthMillimeters, heightMillimeters);
   if (!density) {
     return std::nullopt;
@@ -88,7 +89,7 @@ inline std::optional<uint32_t> scaleFromSize(uint32_t widthPixels, uint32_t heig
     return std::fabs(*density * window::kUnitScale / scale - wanted);
   };
   auto best = kFewestScale;
-  for (auto offered : offeredScales(widthPixels, heightPixels, beside)) {
+  for (auto offered : offeredScales(widthPixels, heightPixels, besideCamera)) {
     if (away(offered) < away(best)) {
       best = offered;
     }

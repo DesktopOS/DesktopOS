@@ -7306,31 +7306,31 @@ void Screen::noticeOutputs() {
     auto range = output.hdr ? output.hdr->range
                  : lights   ? hdrFor(factsOf(output)).range
                             : desktop::display::color::HdrRange{0, 0};
-    uses.push_back(
-        {output.identifier,
-         output.connector,
-         output.identity,
-         output.name,
-         output.builtIn,
-         used,
-         used ? logicalArea(key) : Rectangle{},
-         output.scale,
-         used ? size.width : 0,
-         used ? size.height : 0,
-         used ? output.mode.refreshMillihertz : 0,
-         offered ? offered->minimumRefreshMillihertz : 0,
-         used && (output.mode.minimumRefreshMillihertz != 0),
-         output.modes,
-         shownAs(output),
-         output.widthMillimeters,
-         output.heightMillimeters,
-         used ? desktop::compositor::offeredScales(size.width, size.height, output.camera.height)
-              : std::vector<uint32_t>{},
-         lights || raises,
-         (output.hdr && !output.relighting) || (raises && panelOf(output).allowed),
-         range,
-         used ? logicalFor(static_cast<uint32_t>(output.camera.x), output.scale) : 0,
-         used ? logicalCovering(output.camera.width, output.scale) : 0});
+    auto camera = output.camera.height != 0;
+    uses.push_back({output.identifier,
+                    output.connector,
+                    output.identity,
+                    output.name,
+                    output.builtIn,
+                    used,
+                    used ? logicalArea(key) : Rectangle{},
+                    output.scale,
+                    used ? size.width : 0,
+                    used ? size.height : 0,
+                    used ? output.mode.refreshMillihertz : 0,
+                    offered ? offered->minimumRefreshMillihertz : 0,
+                    used && (output.mode.minimumRefreshMillihertz != 0),
+                    output.modes,
+                    shownAs(output),
+                    output.widthMillimeters,
+                    output.heightMillimeters,
+                    used ? desktop::compositor::offeredScales(size.width, size.height, camera)
+                         : std::vector<uint32_t>{},
+                    lights || raises,
+                    (output.hdr && !output.relighting) || (raises && panelOf(output).allowed),
+                    range,
+                    used ? logicalFor(static_cast<uint32_t>(output.camera.x), output.scale) : 0,
+                    used ? logicalCovering(output.camera.width, output.scale) : 0});
   }
   if (uses == outputUses_) {
     return;
@@ -10873,7 +10873,7 @@ uint32_t Screen::scaleFor(const Output &output) const {
   desktop::compositor::DisplayFacts facts;
   facts.fromSize = desktop::compositor::scaleFromSize(
       output.mode.width, output.mode.height, output.widthMillimeters, output.heightMillimeters,
-      output.builtIn, output.camera.height);
+      output.builtIn, output.camera.height != 0);
   if (chosenScale_ && !output.identity.empty()) {
     facts.chosen = chosenScale_(output.identity);
   }

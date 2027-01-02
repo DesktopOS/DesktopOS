@@ -15,10 +15,11 @@
 #include <iterator>
 
 namespace desktop::apple_dcp {
-// How wide what holds the camera is, in pixels, in the middle of the first rows of the panel. The
-// 14-inch and the 16-inch model have the same, which is about 370 wide. How high it is the
-// devicetree says.
+// How large what holds the camera is, in pixels, in the middle of the first rows of the panel. The
+// 14-inch and the 16-inch model have the same, which is about 370 wide and 64 high. The devicetree
+// says that there is one, and how many rows macOS's menu bar takes beside it, which is ten more.
 constexpr uint32_t kCameraWidth = 384;
+constexpr uint32_t kCameraHeight = 64;
 
 // An EDID for the panel, which has none of its own: its size, that it takes ten bits a component
 // and that it shows Display P3, as the panels of these machines do. Without a name or a serial

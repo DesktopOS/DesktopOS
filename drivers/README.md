@@ -1540,10 +1540,10 @@ size, which is 3456×2234 at 120 Hz on the 16-inch model. The second output is t
   that draws a frame after each answer draws one for each update. On the 16-inch model a copy of the whole
   screen takes about 6.7 ms of the 8.3 there are, and frames that change all of it come at about 80 a
   second (2027-01-01, 120 of them timed in the driver).
-- **The camera** takes the middle of the first rows. The boot loader counts them (`apple,notch-height`), and
-  the driver says where the camera is in the output (`OutputInfo.camera`), for
-  [the bar to be beside it](../services/windows.md#beside-a-camera). A buffer without those rows is shown
-  below them, and they are black.
+- **The camera** takes the middle of the first 64 rows, where the devicetree says that there is one
+  (`apple,notch-height`). The driver says where it is in the output (`OutputInfo.camera`), for
+  [the bar to be beside it](../services/windows.md#beside-a-camera) and end where it does. A buffer without
+  those rows is shown below them, and they are black.
 - **What the GPU drew** is shown where it is, without a copy. The [GPU](applegpu/README.md) is another
   device with another driver, so `Display.accelerator` gives a [`Gpu`](gpu.capnp) of this driver's own
   ([accelerator.h](appledcp/accelerator.h)), which only adopts and presents the other's buffers

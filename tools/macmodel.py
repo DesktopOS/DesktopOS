@@ -57,7 +57,7 @@ SCREEN_MEMORY = 0x2000000
 # display's IOMMUs are too (tools/macmodel/display.cpp).
 SCREEN_DRAWN = SCREEN_MEMORY - 8
 
-# How many of the panel's first rows are beside its camera, which nothing is shown in.
+# How many of the panel's first rows the devicetree says are beside its camera, which has ten fewer.
 NOTCH_HEIGHT = 74
 
 # An M1 Pro's processors: affinity, core name, what each does per cycle against the others, and cluster.

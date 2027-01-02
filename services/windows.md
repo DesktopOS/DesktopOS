@@ -482,9 +482,10 @@ The scales offered a display, which Settings' Display page lists and a size pick
 on its mode (`offeredScales` in [display-scale.h](compositor/display-scale.h)): from 100% to
 400%, those that make its logical size whole units both ways, and whose units meet whole pixels
 at least every 5 units, which a scale of p/q in lowest terms does every q. A 2560x1600 panel is
-offered 160% and 166⅔% but not 150% or 175%. Rows [beside a camera](#beside-a-camera) do not
-count. A scale set by hand or saved at another mode is still drawn at; `Compositor.outputs`
-reports the scales offered with the size the EDID gives.
+offered 160% and 166⅔% but not 150% or 175%. Of a display with [a camera](#beside-a-camera) only
+the width has to be whole, since few scales divide its height. A scale set by hand or saved at
+another mode is still drawn at; `Compositor.outputs` reports the scales offered with the size the
+EDID gives.
 
 Each entry in `system.display.displays` may also name a mode, its width, height and
 refresh rate, which the display is lit at when it offers it: of that size, at the
@@ -497,7 +498,7 @@ variable refresh.
 
 ### Beside a camera
 
-A display may have a camera in the middle of its first rows, as a MacBook Pro's has in 74 of its 2234,
+A display may have a camera in the middle of its first rows, as a MacBook Pro's has in 64 of its 2234,
 which its driver says (`OutputInfo.camera` in [display.capnp](../drivers/display.capnp)). The
 panel takes those rows, as tall as they are where they are taller than it is, and
 `Compositor.outputs` says which part of their width the camera takes, which the Shell
