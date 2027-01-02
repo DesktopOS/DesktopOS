@@ -18,7 +18,6 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
-#include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <devicetree.capnp.h>
@@ -144,24 +143,6 @@ private:
     std::unique_ptr<HdmiPort> port;
   };
 
-  static base::Async<std::optional<std::vector<uint32_t>>> cells(rpc::DevicetreeNode::Client &node,
-                                                                 const char *name) {
-    auto request = node.propertyRequest();
-    request.setName(name);
-    auto answer = co_await request.send();
-    if (!answer.ok() || !answer.results().getPresent()) {
-      co_return std::nullopt;
-    }
-    std::vector<uint32_t> found;
-    auto bytes = answer.results().getValue();
-    for (size_t at = 0; at + sizeof(uint32_t) <= bytes.size(); at += sizeof(uint32_t)) {
-      uint32_t cell = 0;
-      std::memcpy(&cell, bytes.begin() + at, sizeof(cell));
-      found.push_back(__builtin_bswap32(cell));
-    }
-    co_return found;
-  }
-
   base::Async<std::unique_ptr<Engine>> attach(BindContext &context, Attached &kept, bool external,
                                               std::string &reason) {
     auto device = context.params().getDevice();
@@ -181,7 +162,7 @@ private:
     kept.nodeTransport->start();
     kept.managerTransport->start();
 
-    auto firmware = co_await cells(node, "apple,firmware-compat");
+    auto firmware = co_await drivers::cells(node, "apple,firmware-compat");
     if (!firmware || !std::equal(firmware->begin(), firmware->end(), std::begin(kFirmware),
                                  std::end(kFirmware))) {
       reason = "its firmware is not one this knows";
@@ -200,7 +181,7 @@ private:
     auto scratchRequest = node.companionRequest();
     scratchRequest.setProperty("apple,bw-scratch");
     auto scratchAt = co_await scratchRequest.send();
-    auto scratch = co_await cells(node, "apple,bw-scratch");
+    auto scratch = co_await drivers::cells(node, "apple,bw-scratch");
     auto registers = device.getRegisters();
     if (!mailboxAt.ok() || !scratchAt.ok() || !scratch || (scratch->size() != 4) ||
         (mailboxAt.results().getRegion() > registers.size()) ||
@@ -218,7 +199,7 @@ private:
     clock.setIndex(0);
     auto rate = co_await clock.send();
     auto powered = co_await node.powerOnRequest().send();
-    auto mailbox = co_await rtkit::companion(node, *kept.manager, "mboxes");
+    auto mailbox = co_await drivers::companion(node, *kept.manager, "mboxes");
     if (!rate.ok() || !powered.ok() || !mailbox) {
       co_return nullptr;
     }
@@ -241,8 +222,8 @@ private:
                                 rpc::DevicetreeNode::kInterfaceId);
     transport.start();
     rpc::DevicetreeNode::Client panel(transport);
-    auto width = co_await cells(panel, "width-mm");
-    auto height = co_await cells(panel, "height-mm");
+    auto width = co_await drivers::cells(panel, "width-mm");
+    auto height = co_await drivers::cells(panel, "height-mm");
     if (!width || width->empty() || !height || height->empty()) {
       co_return {};
     }
@@ -255,7 +236,7 @@ private:
   base::Async<bool> startPanel(const std::string &name, Attached &kept,
                                std::unique_ptr<Engine> engine, std::string &reason) {
     auto &running = *(kept.engine = std::move(engine));
-    auto beside = co_await cells(*kept.node, "apple,notch-height");
+    auto beside = co_await drivers::cells(*kept.node, "apple,notch-height");
     auto edid = co_await describePanel(name, *kept.node);
     auto started = co_await running.wake() && co_await running.start();
     if (started && running.modes().empty()) {

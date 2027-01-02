@@ -7,6 +7,8 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../rtkit/letters.h"
+
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,11 +18,7 @@
 // driver so it can be tested on the build machine. See drivers/README.md#a-macs-smc.
 namespace desktop::apple_smc {
 // A key, or the type of its value, which are four letters each.
-constexpr uint32_t letters(const char (&name)[5]) {
-  return (uint32_t{static_cast<uint8_t>(name[0])} << 24) |
-         (uint32_t{static_cast<uint8_t>(name[1])} << 16) |
-         (uint32_t{static_cast<uint8_t>(name[2])} << 8) | static_cast<uint8_t>(name[3]);
-}
+using rtkit::letters;
 std::optional<uint32_t> letters(const std::string &name);
 
 // A key's value as the SMC gives it: the least significant byte of a number first.

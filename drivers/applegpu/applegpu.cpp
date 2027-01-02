@@ -131,23 +131,6 @@ public:
   }
 
 private:
-  static base::Async<std::vector<uint32_t>> cells(rpc::DevicetreeNode::Client &node,
-                                                  const char *name) {
-    auto request = node.propertyRequest();
-    request.setName(name);
-    auto answer = co_await request.send();
-    std::vector<uint32_t> found;
-    if (answer.ok() && answer.results().getPresent()) {
-      auto bytes = answer.results().getValue();
-      for (size_t at = 0; at + sizeof(uint32_t) <= bytes.size(); at += sizeof(uint32_t)) {
-        uint32_t cell = 0;
-        std::memcpy(&cell, bytes.begin() + at, sizeof(cell));
-        found.push_back(__builtin_bswap32(cell));
-      }
-    }
-    co_return found;
-  }
-
   // Memory the boot loader set aside for the GPU, by what the node calls it.
   static base::Async<Mmu::Region> region(const BindContext &context, Attached &kept,
                                          const char *name) {
@@ -166,11 +149,12 @@ private:
   static base::Async<std::vector<uint8_t>> table(const BindContext &context, Attached &kept,
                                                  const char *name, const char *sizeName) {
     auto found = co_await region(context, kept, name);
-    auto size = co_await cells(*kept.node, sizeName);
+    auto size = co_await drivers::cells(*kept.node, sizeName);
     std::vector<uint8_t> bytes;
-    if (found.memory.base() && (size.size() == 1) && (size[0] <= found.memory.size())) {
+    if (found.memory.base() && size && (size->size() == 1) &&
+        (size->front() <= found.memory.size())) {
       auto *from = const_cast<const uint8_t *>(found.memory.base());
-      bytes.assign(from, from + size[0]);
+      bytes.assign(from, from + size->front());
     }
     co_return bytes;
   }
@@ -191,8 +175,9 @@ private:
     kept.nodeTransport->start();
     kept.managerTransport->start();
 
-    auto firmware = co_await cells(*kept.node, "apple,firmware-compat");
-    if (!std::equal(firmware.begin(), firmware.end(), std::begin(kFirmware), std::end(kFirmware))) {
+    auto firmware = co_await drivers::cells(*kept.node, "apple,firmware-compat");
+    if (!firmware || !std::equal(firmware->begin(), firmware->end(), std::begin(kFirmware),
+                                 std::end(kFirmware))) {
       reason = "its firmware is not one this knows";
       co_return false;
     }
@@ -211,7 +196,7 @@ private:
     }
     parts.processor = co_await drivers::window(*kept.manager, 0);
     parts.registers = co_await drivers::window(*kept.manager, 1);
-    auto mailbox = co_await rtkit::companion(*kept.node, *kept.manager, "mboxes");
+    auto mailbox = co_await drivers::companion(*kept.node, *kept.manager, "mboxes");
     if (!parts.processor.base() || !parts.registers.base() || !mailbox) {
       co_return false;
     }

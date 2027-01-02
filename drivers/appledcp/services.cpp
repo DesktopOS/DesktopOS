@@ -40,34 +40,6 @@
 
 namespace desktop::apple_dcp {
 namespace {
-// A message's kind is its highest 16 bits. The driver says that it is there, is asked for memory,
-// is told where in it each ring is, and says to start.
-constexpr unsigned kKindShift = 48;
-constexpr uint64_t kHello = 0x80;
-constexpr uint64_t kHelloBack = 0xa0;
-constexpr uint64_t kWantMemory = 0x89;
-constexpr uint64_t kMemory = 0xa1;
-constexpr uint64_t kSendingRing = 0x8a;
-constexpr uint64_t kReceivingRing = 0x8b;
-constexpr uint64_t kStart = 0xa3;
-constexpr uint64_t kStarted = 0x86;
-constexpr uint64_t kSent = 0xa2;
-constexpr uint64_t kReceived = 0x85;
-
-// What its other bits are, where sizes and places are in units of 64 bytes.
-constexpr uint64_t kField = 0xffff;
-constexpr unsigned kSizeShift = 16;
-constexpr unsigned kPlaceShift = 32;
-constexpr size_t kUnit = 64;
-
-// A ring's header: the size of what follows it, and how far its reader and its writer are.
-constexpr size_t kRingSize = 0x00;
-constexpr size_t kRingRead = 0x40;
-constexpr size_t kRingWritten = 0x80;
-constexpr size_t kRingHeader = 0xc0;
-
-constexpr uint32_t kEntryMagic = 0x20504f49; // "IOP "
-
 // What an entry is: a notice or a call of a service's, a call of the driver's, or the answer to
 // either.
 constexpr uint32_t kNotice = 0;
@@ -87,14 +59,7 @@ constexpr uint16_t kFunction = 0xc0;
 constexpr uint32_t kCallMagic = 0x69706378; // "xcpi"
 
 #pragma pack(push, 1)
-struct EntryHeader {
-  uint32_t magic;
-  uint32_t size;
-  uint32_t channel;
-  uint32_t kind;
-};
-
-// What every entry begins with after that: which one it is, and what it is about.
+// What every entry begins with: which one it is, and what it is about.
 struct Header {
   uint8_t version;
   uint16_t sequence;
@@ -167,135 +132,20 @@ template <typename Value> std::span<const uint8_t> bytesOf(const Value &value) {
   return {reinterpret_cast<const uint8_t *>(&value), sizeof(value)};
 }
 
-constexpr uint64_t message(uint64_t kind, uint64_t rest = 0) { return (kind << kKindShift) | rest; }
-constexpr size_t units(size_t size) { return (size + kUnit - 1) & ~(kUnit - 1); }
 } // namespace
 
-bool Services::fail(const char *why) {
-  failure_ = why;
-  return false;
-}
-
-void Services::start() { host_.send(message(kHello)); }
-
-bool Services::take(uint64_t given) {
-  switch (given >> kKindShift) {
-  case kHelloBack:
-    return true;
-  case kWantMemory:
-    return give(given);
-  case kSendingRing:
-    return place(given, sending_);
-  case kReceivingRing:
-    return place(given, receiving_);
-  case kStarted:
-    ready_ = true;
-    return true;
-  case kReceived:
-    return receive();
-  default:
-    return fail("a message of no kind there is");
-  }
-}
-
-bool Services::give(uint64_t given) {
-  if (memory_) {
-    return fail("for memory twice");
-  }
-  memorySize_ = ((given >> kSizeShift) & kField) * kUnit;
-  memoryTag_ = static_cast<uint16_t>(given & kField);
-  memory_ = host_.allocate(memorySize_);
-  if (!memory_) {
-    return fail("for memory there is none of");
-  }
-  host_.send(message(kMemory, memory_->address));
-  return true;
-}
-
-bool Services::place(uint64_t given, Ring &ring) {
-  auto at = ((given >> kPlaceShift) & kField) * kUnit;
-  auto size = ((given >> kSizeShift) & kField) * kUnit;
-  if (!memory_ || ((given & kField) != memoryTag_) || ring.size || (size <= kRingHeader) ||
-      (size > memorySize_) || (at > memorySize_ - size)) {
-    return fail("a ring where there is no memory");
-  }
-  host_.fence();
-  ring.header = memory_->bytes + at;
-  if (read<uint32_t>(ring.header + kRingSize) != size - kRingHeader) {
-    return fail("a ring of two sizes");
-  }
-  ring.entries = ring.header + kRingHeader;
-  ring.size = static_cast<uint32_t>(size - kRingHeader);
-  if (sending_.size && receiving_.size) {
-    host_.send(message(kStart));
-  }
-  return true;
-}
-
-bool Services::receive() {
-  if (!receiving_.size) {
-    return fail("an entry before there was a ring");
-  }
-  for (;;) {
-    std::optional<Entry> entry;
-    if (!next(entry)) {
-      return false;
-    }
-    if (!entry) {
-      return true;
-    }
-    if (!handle(*entry)) {
-      return false;
-    }
-  }
-}
-
-// Takes the next entry out of the ring, if there is one. One that did not fit before the ring's end
-// has its header there and is at the ring's start, whole.
-bool Services::next(std::optional<Entry> &entry) {
-  auto at = read<uint32_t>(receiving_.header + kRingRead);
-  if (at == read<uint32_t>(receiving_.header + kRingWritten)) {
-    return true;
-  }
-  host_.fence();
-
-  EntryHeader header{};
-  auto fits = [&] {
-    if ((receiving_.size < sizeof(header)) || (at > receiving_.size - sizeof(header))) {
-      return false;
-    }
-    header = read<EntryHeader>(receiving_.entries + at);
-    return (header.magic == kEntryMagic) && (header.size <= receiving_.size - sizeof(header) - at);
-  };
-  if (!fits()) {
-    if (header.magic != kEntryMagic) {
-      return fail("something that is no entry");
-    }
-    at = 0;
-    if (!fits()) {
-      return fail("an entry larger than the ring");
-    }
-  }
-  entry.emplace();
-  entry->channel = header.channel;
-  entry->kind = header.kind;
-  auto bytes = receiving_.entries + at + sizeof(header);
-  entry->bytes.assign(bytes, bytes + header.size);
-
-  auto after = static_cast<uint32_t>(units(at + sizeof(header) + header.size));
-  if (after >= receiving_.size) {
-    after = 0;
-  }
-  host_.fence();
-  std::memcpy(receiving_.header + kRingRead, &after, sizeof(after));
-  return true;
-}
+Services::Services(Host host)
+    : host_(std::move(host)),
+      rings_({.allocate = host_.allocate,
+              .send = host_.send,
+              .fence = host_.fence,
+              .take = [this](const Entry &entry) { return handle(entry); }}) {}
 
 // What is not for anything here, as a report of how a service does is not, is left be.
 bool Services::handle(const Entry &entry) {
   auto header = read<Header>(std::span(entry.bytes));
   if (!header) {
-    return fail("an entry with nothing in it");
+    return rings_.fail("an entry with nothing in it");
   }
   auto payload = std::span(entry.bytes).subspan(sizeof(Header));
   if ((entry.kind == kReply) && (header->category == kAnswers)) {
@@ -344,7 +194,7 @@ void Services::announce(uint32_t channel, std::span<const uint8_t> payload) {
 bool Services::finish(uint16_t tag, std::span<const uint8_t> payload) {
   auto answered = read<Command>(payload);
   if (!answered || !call_ || (call_->tag != tag)) {
-    return fail("the answer to a call nobody made");
+    return rings_.fail("the answer to a call nobody made");
   }
   host_.fence();
   auto call = std::move(*call_);
@@ -364,7 +214,7 @@ bool Services::finish(uint16_t tag, std::span<const uint8_t> payload) {
 bool Services::answer(const Entry &entry, uint16_t tag, std::span<const uint8_t> payload) {
   auto asked = read<Asked>(payload);
   if (!asked || (asked->size > payload.size() - sizeof(Asked))) {
-    return fail("a call that is not whole");
+    return rings_.fail("a call that is not whole");
   }
   std::vector<uint8_t> output(payload.size());
   std::memcpy(output.data(), payload.data(), sizeof(Asked));
@@ -378,13 +228,13 @@ bool Services::answer(const Entry &entry, uint16_t tag, std::span<const uint8_t>
     return true;
   }
   return put(entry.channel, kNoticeAnswer, kAnswers, kFunction, tag, output) ||
-         fail("more than there is room to answer");
+         rings_.fail("more than there is room to answer");
 }
 
 bool Services::call(uint32_t channel, uint16_t group, uint32_t command,
                     std::span<const uint8_t> input, size_t size, Done done) {
   constexpr size_t kMemorySize = sizeof(CallHeader) + kLargestCall;
-  if (!ready_ || call_ || (size > kLargestCall) || (input.size() > size)) {
+  if (!ready() || call_ || (size > kLargestCall) || (input.size() > size)) {
     return false;
   }
   if (!input_) {
@@ -424,31 +274,9 @@ bool Services::call(uint32_t channel, uint16_t group, uint32_t command,
   return true;
 }
 
-// Puts an entry in the ring and says so. False if there is no room for it. An entry that does not
-// fit before the ring's end goes to its start, and its header is where it would have been too.
+// Puts an entry in the ring. False if there is no room for it.
 bool Services::put(uint32_t channel, uint32_t kind, uint8_t category, uint16_t subject,
                    uint16_t tag, std::span<const uint8_t> payload) {
-  auto read_ = read<uint32_t>(sending_.header + kRingRead);
-  auto at = read<uint32_t>(sending_.header + kRingWritten);
-  EntryHeader entry{kEntryMagic, static_cast<uint32_t>(sizeof(Header) + payload.size()), channel,
-                    kind};
-  auto whole = units(sizeof(entry) + entry.size);
-  if ((at > sending_.size - sizeof(entry)) || (read_ >= sending_.size)) {
-    return false;
-  }
-
-  // The writer never catches up with the reader, which would read as a ring with nothing in it.
-  auto wraps = (at >= read_) && (whole > sending_.size - at);
-  auto room = (at < read_) ? read_ - at - 1 : wraps ? (read_ ? read_ - 1 : 0) : sending_.size - at;
-  auto after = (wraps ? 0 : at) + whole;
-  if ((whole > room) || ((after == sending_.size) && !read_)) {
-    return false;
-  }
-  if (wraps) {
-    std::memcpy(sending_.entries + at, &entry, sizeof(entry));
-    at = 0;
-  }
-
   Header header{};
   header.version = kVersion;
   header.sequence = sequence_++;
@@ -460,15 +288,6 @@ bool Services::put(uint32_t channel, uint32_t kind, uint8_t category, uint16_t s
   if (category == kAnswers) {
     header.inlineLength = static_cast<uint32_t>(payload.size() - sizeof(uint32_t));
   }
-  auto place = sending_.entries + at;
-  std::memcpy(place, &entry, sizeof(entry));
-  std::memcpy(place + sizeof(entry), &header, sizeof(header));
-  std::memcpy(place + sizeof(entry) + sizeof(header), payload.data(), payload.size());
-
-  auto written = static_cast<uint32_t>((after == sending_.size) ? 0 : after);
-  host_.fence();
-  std::memcpy(sending_.header + kRingWritten, &written, sizeof(written));
-  host_.send(message(kSent, written));
-  return true;
+  return rings_.put(channel, kind, bytesOf(header), payload);
 }
 } // namespace desktop::apple_dcp

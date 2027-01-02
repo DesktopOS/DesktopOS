@@ -106,7 +106,7 @@ base::Async<bool> Controller::start(rpc::DeviceManager::Client &manager, uint64_
                                     const char *&reason) {
   memory_ = co_await drivers::window(manager, 1);
   memoryAddress_ = memoryAddress;
-  auto mailbox = co_await rtkit::companion(node_, manager, "mboxes");
+  auto mailbox = co_await drivers::companion(node_, manager, "mboxes");
   if (!memory_.base() || !mailbox) {
     reason = "its registers are not all there";
     co_return false;

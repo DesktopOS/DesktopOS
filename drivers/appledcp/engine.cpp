@@ -120,19 +120,8 @@ constexpr Step kSetUp[] = {
 };
 } // namespace
 
-Memory allocate(const base::Device &device, size_t size) {
-  Memory memory;
-  memory.size = wholePages(size);
-  memory.pages = device.allocateContiguous(memory.size, 0, memory.address);
-  memory.mapping = base::Vmar::reserve(kCurrentAddressSpace, memory.size);
-  memory.bytes = reinterpret_cast<uint8_t *>(
-      memory.mapping.map(memory.pages, memory.size, MemoryPermissions::kReadWrite,
-                         MemoryCache::kWriteBack, 0, memory.mapping.start()));
-  return memory;
-}
-
 Engine::Engine(base::Executor &executor, Description description, base::Device device,
-               rtkit::Companion mailbox)
+               drivers::Companion mailbox)
     : executor_(executor), description_(std::move(description)), device_(std::move(device)),
       shared_(allocate(device_, kSharedSize)),
       coprocessor_(executor, description_.name, std::move(mailbox), host()),
@@ -149,7 +138,7 @@ rtkit::Host Engine::host() {
   rtkit::Host host;
   host.allocate = [this](size_t size) -> std::optional<uint64_t> {
     try {
-      logs_.push_back(apple_dcp::allocate(device_, size));
+      logs_.push_back(drivers::allocate(device_, size));
     } catch (const std::exception &) {
       return std::nullopt;
     }

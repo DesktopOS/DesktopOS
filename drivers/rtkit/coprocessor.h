@@ -7,7 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "../registers/registers.h"
+#include "../registers/companion.h"
 #include "protocol.h"
 
 #include <base/async.h>
@@ -27,22 +27,12 @@
 // One of an Apple processor's coprocessors, through its mailbox: what a driver whose device is
 // behind one shares. See drivers/rtkit/README.md.
 namespace desktop::rtkit {
-// The registers of what the device's `property` names, and its interrupt if it has one. See
-// services/devicetree/devicetree.md#companions.
-struct Companion {
-  drivers::Registers registers;
-  base::Interrupt interrupt;
-};
-base::Async<std::optional<Companion>> companion(rpc::DevicetreeNode::Client &node,
-                                                rpc::DeviceManager::Client &manager,
-                                                const char *property);
-
 // Everything runs on the executor's thread. It is made once for a device and never destroyed, since
 // what waits for its messages refers to it.
 class Coprocessor {
 public:
   // `mailbox` is the device's `mboxes`. `name` is the device's, for the log.
-  Coprocessor(base::Executor &executor, std::string name, Companion mailbox, Host host);
+  Coprocessor(base::Executor &executor, std::string name, drivers::Companion mailbox, Host host);
 
   // Wakes it, once whatever runs it has been turned on, and returns when it is ready for its own
   // endpoints. False if it does not wake, for the reason failure() gives.
@@ -70,7 +60,7 @@ private:
 
   base::Executor &executor_;
   std::string name_;
-  Companion mailbox_;
+  drivers::Companion mailbox_;
   Protocol protocol_;
   std::string failure_;
   std::function<void()> failed_;

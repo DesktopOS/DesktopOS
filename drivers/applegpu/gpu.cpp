@@ -170,7 +170,7 @@ std::string Fault::describe() const {
   return text;
 }
 
-Gpu::Gpu(base::Executor &executor, base::DeviceRef device, Parts parts, rtkit::Companion mailbox)
+Gpu::Gpu(base::Executor &executor, base::DeviceRef device, Parts parts, drivers::Companion mailbox)
     : executor_(executor), device_(device), parts_(std::move(parts)),
       coprocessor_(executor, parts_.name, std::move(mailbox), host()) {
   coprocessor_.onFailure([this] { fail(coprocessor_.failure()); });

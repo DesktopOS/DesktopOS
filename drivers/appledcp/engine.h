@@ -7,6 +7,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "../registers/memory.h"
 #include "../rtkit/coprocessor.h"
 #include "attributes.h"
 #include "calls.h"
@@ -15,8 +16,6 @@
 #include <base/async.h>
 #include <base/device.h>
 #include <base/executor.h>
-#include <base/pageset.h>
-#include <base/vmar.h>
 #include <base/waiters.h>
 #include <cstddef>
 #include <cstdint>
@@ -30,17 +29,8 @@
 #include <vector>
 
 namespace desktop::apple_dcp {
-// Memory the coprocessor reaches, mapped here while this lasts.
-struct Memory {
-  base::Pageset pages;
-  base::Vmar mapping;
-  uint8_t *bytes = nullptr;
-  uint64_t address = 0;
-  size_t size = 0;
-};
-
-// Throws if there is none. The coprocessor and the display see what the processors' caches hold.
-Memory allocate(const base::Device &device, size_t size);
+using drivers::allocate;
+using drivers::Memory;
 
 // A window of registers, by its physical address.
 struct Window {
@@ -63,13 +53,12 @@ struct Description {
 };
 
 // The coprocessor that runs a display, the built-in one or the HDMI port's, and what it is asked to
-// do. Everything runs on
-// the executor's thread. It is made once for a device and never destroyed, since what waits for its
-// messages refers to it. See drivers/README.md#a-macs-built-in-display.
+// do. Everything runs on the executor's thread. It is made once for a device and never destroyed,
+// since what waits for its messages refers to it. See drivers/README.md#a-macs-built-in-display.
 class Engine {
 public:
   Engine(base::Executor &executor, Description description, base::Device device,
-         rtkit::Companion mailbox);
+         drivers::Companion mailbox);
 
   // Takes the coprocessor from the boot loader, which leaves it running and the built-in display
   // lit: first the coprocessor, after which its other endpoints can be opened, and then the

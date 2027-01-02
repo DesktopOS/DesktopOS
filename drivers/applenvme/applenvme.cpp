@@ -132,8 +132,8 @@ public:
         drivers::Registers(std::move(bound.registers), bound.description.getRegisterOffset(),
                            bound.description.getRegisterSize());
     processor_ = co_await drivers::window(manager, 1);
-    auto mailbox = co_await rtkit::companion(*node_, manager, "mboxes");
-    auto filter = co_await rtkit::companion(*node_, manager, "apple,sart");
+    auto mailbox = co_await drivers::companion(*node_, manager, "mboxes");
+    auto filter = co_await drivers::companion(*node_, manager, "apple,sart");
     if ((controller_.size() < kRegistersSize) || (processor_.size() < kProcessorSize) || !mailbox ||
         !filter || (filter->registers.size() < kRangesSize)) {
       reason = "its registers are not all there";
@@ -369,7 +369,7 @@ private:
   std::unique_ptr<rpc::DevicetreeNode::Client> node_;
   drivers::Registers controller_;
   drivers::Registers processor_;
-  rtkit::Companion filter_;
+  drivers::Companion filter_;
   std::unique_ptr<rtkit::Coprocessor> coprocessor_;
 
   WriteGuard guard_;

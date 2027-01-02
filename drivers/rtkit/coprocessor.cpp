@@ -43,34 +43,8 @@ template <typename Value> volatile Value &at(const drivers::Registers &registers
 }
 } // namespace
 
-base::Async<std::optional<Companion>> companion(rpc::DevicetreeNode::Client &node,
-                                                rpc::DeviceManager::Client &manager,
-                                                const char *property) {
-  auto request = node.companionRequest();
-  request.setProperty(property);
-  auto found = co_await request.send();
-  if (!found.ok()) {
-    co_return std::nullopt;
-  }
-
-  Companion parts;
-  parts.registers = co_await drivers::window(manager, found.results().getRegion());
-  if (!parts.registers.base()) {
-    co_return std::nullopt;
-  }
-  if (found.results().getHasInterrupt()) {
-    auto line = manager.interruptRequest();
-    line.setIndex(found.results().getInterrupt());
-    auto claimed = co_await line.send();
-    if (!claimed.ok()) {
-      co_return std::nullopt;
-    }
-    parts.interrupt = claimed.handles.interrupt.take();
-  }
-  co_return parts;
-}
-
-Coprocessor::Coprocessor(base::Executor &executor, std::string name, Companion mailbox, Host host)
+Coprocessor::Coprocessor(base::Executor &executor, std::string name, drivers::Companion mailbox,
+                         Host host)
     : executor_(executor), name_(std::move(name)), mailbox_(std::move(mailbox)),
       protocol_(std::move(host)) {}
 

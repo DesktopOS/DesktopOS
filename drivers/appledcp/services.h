@@ -31,6 +31,8 @@
  * DEALINGS IN THE SOFTWARE.
  */
 #pragma once
+#include "../rtkit/rings.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -41,8 +43,8 @@
 
 // How a coprocessor and its driver use each other's services, other than those of calls.h: on each
 // of some endpoints it announces services by name, and a service and the driver call each other
-// through two rings in memory they share. Without the mailbox: what arrives goes in, and what to
-// send comes out. See drivers/README.md#a-macs-hdmi-port.
+// through the endpoint's rings. Without the mailbox: what arrives goes in, and what to send comes
+// out. See drivers/README.md#a-macs-hdmi-port.
 namespace desktop::apple_dcp {
 class Services {
 public:
@@ -54,11 +56,7 @@ public:
     int64_t unit = 0;
   };
 
-  // Memory both reach, by the address here and by the coprocessor's.
-  struct Shared {
-    uint8_t *bytes = nullptr;
-    uint64_t address = 0;
-  };
+  using Shared = rtkit::Shared;
 
   struct Host {
     // Memory that stays for good, zeroed, or nothing.
@@ -85,16 +83,18 @@ public:
   // Called once a call returns, with its output, or with `returned` false if it was refused.
   using Done = std::function<void(bool returned, std::span<const uint8_t> output)>;
 
-  explicit Services(Host host) : host_(std::move(host)) {}
+  // It stays where it is made.
+  explicit Services(Host host);
+  Services(const Services &) = delete;
 
   // Starts, once the coprocessor has the endpoint running.
-  void start();
+  void start() { rings_.start(); }
 
   // Takes a message. False for one that makes no sense, after which nothing more should be sent.
-  bool take(uint64_t message);
+  bool take(uint64_t message) { return rings_.take(message); }
 
   // Whether calls can be made, and services be announced.
-  bool ready() const { return ready_; }
+  bool ready() const { return rings_.ready(); }
 
   // Calls a function of a service's, one of a group, with `size` bytes that begin with `input`. Its
   // output is no longer. False, with nothing called, while another call has not returned, or if it
@@ -106,21 +106,10 @@ public:
   static constexpr size_t kLargestCall = 0x8100;
 
   // Why the last message made no sense.
-  const std::string &failure() const { return failure_; }
+  const std::string &failure() const { return rings_.failure(); }
 
 private:
-  // A ring, whose reader and writer each say how far they are in the memory before it.
-  struct Ring {
-    uint8_t *header = nullptr;
-    uint8_t *entries = nullptr;
-    uint32_t size = 0;
-  };
-
-  struct Entry {
-    uint32_t channel = 0;
-    uint32_t kind = 0;
-    std::vector<uint8_t> bytes;
-  };
+  using Entry = rtkit::Rings::Entry;
 
   struct Call {
     uint16_t tag = 0;
@@ -131,11 +120,6 @@ private:
     Done done;
   };
 
-  bool fail(const char *why);
-  bool give(uint64_t message);
-  bool place(uint64_t message, Ring &ring);
-  bool receive();
-  bool next(std::optional<Entry> &entry);
   bool handle(const Entry &entry);
   void announce(uint32_t channel, std::span<const uint8_t> payload);
   bool finish(uint16_t tag, std::span<const uint8_t> payload);
@@ -144,12 +128,7 @@ private:
            std::span<const uint8_t> payload);
 
   Host host_;
-  std::optional<Shared> memory_;
-  size_t memorySize_ = 0;
-  uint16_t memoryTag_ = 0;
-  Ring sending_;
-  Ring receiving_;
-  bool ready_ = false;
+  rtkit::Rings rings_;
   uint16_t sequence_ = 0;
 
   // What a call is made with, and its output, and the one that has not returned.
@@ -158,6 +137,5 @@ private:
   std::optional<Call> call_;
   uint8_t calls_ = 0;
   std::vector<uint32_t> channels_;
-  std::string failure_;
 };
 } // namespace desktop::apple_dcp

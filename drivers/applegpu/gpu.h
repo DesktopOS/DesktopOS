@@ -110,7 +110,7 @@ public:
     std::vector<uint8_t> globals;
   };
 
-  Gpu(base::Executor &executor, base::DeviceRef device, Parts parts, rtkit::Companion mailbox);
+  Gpu(base::Executor &executor, base::DeviceRef device, Parts parts, drivers::Companion mailbox);
   ~Gpu();
 
   // Starts the firmware, once the GPU has power. False for the reason failure() gives.

@@ -112,17 +112,14 @@ base::Async<bool> HdmiPort::start() {
 
 base::Async<bool> HdmiPort::startPhy() {
   auto calibration = co_await phyRegisters_.describe(executor_, node_, manager_, name_.c_str());
-  auto crossbar = co_await rtkit::companion(node_, manager_, "mux-controls");
-  auto request = node_.propertyRequest();
-  request.setName("apple,dptx-phy");
-  auto number = co_await request.send();
-  if (!calibration || !crossbar || (crossbar->registers.size() < kCrossbarSize) || !number.ok() ||
-      (number.results().getValue().size() != sizeof(phyNumber_))) {
+  auto crossbar = co_await drivers::companion(node_, manager_, "mux-controls");
+  auto number = co_await drivers::cells(node_, "apple,dptx-phy");
+  if (!calibration || !crossbar || (crossbar->registers.size() < kCrossbarSize) || !number ||
+      (number->size() != 1)) {
     base::logError("%s does not have what its port needs.", name_.c_str());
     co_return false;
   }
-  std::memcpy(&phyNumber_, number.results().getValue().begin(), sizeof(phyNumber_));
-  phyNumber_ = __builtin_bswap32(phyNumber_);
+  phyNumber_ = number->front();
 
   crossbar_.registers = std::move(crossbar->registers);
   connectCrossbar(crossbar_);
