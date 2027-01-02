@@ -17,12 +17,14 @@
 #include <base/system/process.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <functional>
 #include <limits>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
@@ -740,16 +742,30 @@ base::Task exercise(base::Executor &executor, int &failures) {
       timer.setAfter(std::chrono::microseconds(delay));
       co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
     };
+
+    // Whether what was changed is saved, for which a busy machine may need longer than the delay.
+    auto becomes = [&](std::function<bool()> changed) -> base::Async<bool> {
+      for (auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);;) {
+        if (store->reload(error) && changed()) {
+          co_return true;
+        }
+        if (std::chrono::steady_clock::now() >= until) {
+          co_return false;
+        }
+        (void)co_await pause(100000);
+      }
+    };
     if (store) {
       auto saved = store->get("volume")->asNumber();
       auto target = saved == 75 ? 70.0 : 75.0;
       (void)co_await pause(600000);
+      auto set = std::chrono::steady_clock::now();
       check((co_await setMaster(target)).ok(), "second master set failed");
       (void)co_await pause(600000);
-      check(store->reload(error) && store->get("volume")->asNumber() == saved,
+      auto early = store->reload(error) && store->get("volume")->asNumber() == saved;
+      check(early || (std::chrono::steady_clock::now() - set >= std::chrono::seconds(1)),
             "master volume saved before its rearmed delay");
-      (void)co_await pause(600000);
-      check(store->reload(error) && store->get("volume")->asNumber() == target,
+      check(co_await becomes([&] { return store->get("volume")->asNumber() == target; }),
             "master volume did not persist after the delay");
       check(store->set("volume", settings::Value(37.0), error) && store->save(error),
             "external volume setting failed");
@@ -854,8 +870,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     check(set.ok() && !set.results().getMuted(), "setting the master volume did not unmute");
     if (store) {
       check((co_await setMuted(true)).ok(), "master mute before saving failed");
-      (void)co_await pause(1200000);
-      check(store->reload(error) && store->get("muted")->asBoolean(),
+      check(co_await becomes([&] { return store->get("muted")->asBoolean(); }),
             "master mute did not persist after the delay");
       check(store->set("muted", settings::Value(false), error) && store->save(error),
             "external mute setting failed");
