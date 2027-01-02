@@ -39,6 +39,24 @@ std::string boundName(rpc::DeviceRegistry::Client &devices) {
   return {};
 }
 
+// Waits for the iommu-testdev to be bound under another name than `before`, which is empty for the
+// first time. Empty, logged, if it is not. Polled, since a device whose driver ended leaves and
+// comes back in two steps a watch could see as one.
+std::string waitForName(rpc::DeviceRegistry::Client &devices, const std::string &before) {
+  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (std::chrono::steady_clock::now() < until) {
+    auto now = boundName(devices);
+    if (!now.empty() && (now != before)) {
+      return now;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+
+  base::logError("IOMMU: the iommu-testdev, %s before, was not bound%s.",
+                 before.empty() ? "not bound" : before.c_str(), before.empty() ? "" : " again");
+  return {};
+}
+
 // Ends the driver with the device holding work (IommuTest.abandon, then end) and waits for the
 // device to be bound again, which a new name shows. Returns the address the device was left, or
 // zero, logged, if either step failed.
@@ -73,20 +91,7 @@ uint64_t abandon(rpc::DeviceRegistry::Client &devices, bool pending) {
     }
   }
 
-  // Polled, since the device leaves and comes back in two steps a watch could see as one.
-  auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < until) {
-    auto now = boundName(devices);
-    if (!now.empty() && (now != before)) {
-      return address;
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-  }
-
-  base::logError("IOMMU held memory: the iommu-testdev, %s before its driver ended, was not bound "
-                 "again.",
-                 before.c_str());
-  return 0;
+  return waitForName(devices, before).empty() ? 0 : address;
 }
 
 // What IommuTest.write found, and whether the driver answered it at all.
@@ -122,6 +127,19 @@ Written write(uint64_t address) {
 int testIommu() {
   if (base::commandLineOption("iommutest") != "required") {
     return 0;
+  }
+
+  // The suite may start before the device's driver has.
+  auto registry = base::openService("devices");
+  if (!registry.ok()) {
+    base::logError("IOMMU: \"devices\" could not be opened.");
+    return 1;
+  }
+  base::rpc::Client registryTransport(registry.handles.service.take(),
+                                      rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client devices(registryTransport);
+  if (waitForName(devices, "").empty()) {
+    return 1;
   }
 
   auto opened = base::openService("iommutest");
