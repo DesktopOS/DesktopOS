@@ -731,6 +731,15 @@ apple_sound_test = executable(
 )
 test('Apple sound', apple_sound_test)
 
+# What keeps a Mac's speakers from being damaged, with speakers that are not there.
+speaker_protection_test = executable(
+  'speaker-protection-test',
+  files('speakers/heat.cpp', 'speakers/protection.cpp', 'speakers/protection_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23', '-O2'] + first_party_warning_flags,
+)
+test('Speaker protection', speaker_protection_test, timeout: 120)
+
 # How a Mac's always-on processor and its driver use each other's services, and what it is told of the
 # microphones.
 apple_aop_test = executable(

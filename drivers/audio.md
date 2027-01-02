@@ -190,9 +190,10 @@ shares their sound between programs.
 ## A Mac's sound
 
 [AppleSound](applesound/applesound.cpp) plays to what is plugged into the headphone jack of a MacBook
-Pro with an M1 Pro, and records from it if it has a microphone. The speakers are not driven: what
-keeps their amplifiers from damaging them is software, which there is none of here. No driver binds the
-amplifiers, and AppleSound uses none of their ports.
+Pro with an M1 Pro, and records from it if it has a microphone. The speakers are not driven: no driver
+binds their amplifiers, and AppleSound uses none of their ports. They can give the speakers
+far more power than those stand, and only software keeps them from it. That software is
+[speakers](speakers/README.md), which a driver for them has to play everything through.
 
 ```text
 memory ─DMA controller─> sound port ─I2S─> CS42L84 ─> jack
