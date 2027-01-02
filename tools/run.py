@@ -2274,6 +2274,11 @@ def main() -> int:
         " --hardware and N of 2 a monitor in the HDMI port; a headless test run only. See services/displays.md",
     )
     parser.add_argument(
+        "--wide-panel",
+        action="store_true",
+        help="with --mac --hardware, a built-in display known to be Display P3, which is many times slower to draw to",
+    )
+    parser.add_argument(
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
@@ -2498,6 +2503,9 @@ def main() -> int:
             "--outputs is a headless test run's: it plugs the other outputs in through VNC servers QEMU makes for them,"
             " which needs a virtio GPU and not UTM's machine. --mac --hardware has two outputs at most."
         )
+
+    if arguments.wide_panel and not (arguments.mac and arguments.hardware):
+        raise SystemExit("--wide-panel needs --mac --hardware.")
 
     if arguments.usb and arguments.headless:
         raise SystemExit(
@@ -2791,7 +2799,9 @@ def main() -> int:
         set_command_line(directory, command, line, medium)
         if arguments.mac:
             own_pcie = arguments.iommu == "dart"
-            command = macmodel.convert(command, directory, arguments.hardware, own_pcie, arguments.outputs != 1)
+            command = macmodel.convert(
+                command, directory, arguments.hardware, own_pcie, arguments.outputs != 1, arguments.wide_panel
+            )
         runtime = select_runtime(build_directory(arguments.architecture), arguments)
         temporary = tempfile.TemporaryDirectory(prefix="desktop-gpu-") if runtime else nullcontext(None)
         with temporary as private:

@@ -96,13 +96,15 @@ public:
   base::Async<bool> turnOn(const Mode &mode);
   base::Async<bool> turnOff();
 
-  // A picture of 32 bits a pixel, and the row of the display its first is on.
+  // A picture of 32 bits a pixel, in eight or ten a component, and the row of the display its first
+  // is on. What of the display it leaves out is black.
   struct Picture {
     uint64_t address = 0;
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t stride = 0;
     uint32_t top = 0;
+    bool tenBits = false;
   };
 
   // Shows a picture from the next vertical update, and returns once it is on the screen and the one

@@ -1540,16 +1540,21 @@ size, which is 3456×2234 at 120 Hz on the 16-inch model. The second output is t
   that draws a frame after each answer draws one for each update. On the 16-inch model a copy of the whole
   screen takes about 6.7 ms of the 8.3 there are, and frames that change all of it come at about 80 a
   second (2027-01-01, 120 of them timed in the driver).
-- **The camera.** The rows beside it, which the boot loader counts (`apple,notch-height`), are left black
-  and are no part of the output.
+- **The camera** takes the middle of the first rows. The boot loader counts them (`apple,notch-height`), and
+  the driver says where the camera is in the output (`OutputInfo.camera`), for
+  [the bar to be beside it](../services/windows.md#beside-a-camera). A buffer without those rows is shown
+  below them, and they are black.
 - **What the GPU drew** is shown where it is, without a copy. The [GPU](applegpu/README.md) is another
   device with another driver, so `Display.accelerator` gives a [`Gpu`](gpu.capnp) of this driver's own
   ([accelerator.h](appledcp/accelerator.h)), which only adopts and presents the other's buffers
   ([GPU devices](gpu.md#gpu-devices)). Each display that shows one has it entered in its own IOMMU then, and
   lets it go once the buffer is closed and something else is on the screen. It shows 32-bit linear ones of
-  the lit mode's size, in rows a multiple of 64 bytes apart.
-- **Color.** The pictures are sRGB, which the coprocessor converts to the panel's colors. There is no
-  cursor plane and no color transform: `setCursor`, `moveCursor` and `setColor` answer `kNoCall`.
+  the lit mode's size, with eight bits a component or ten, in rows a multiple of 64 bytes apart.
+- **Color.** The panel is a Display P3 one and has no EDID, so the driver writes one that says so
+  ([panel.h](appledcp/panel.h)), with the size the devicetree gives. Without a size there it gives none, and
+  the panel is taken as sRGB. A picture is in the panel's own colors, to which the compositor
+  [converts](../services/color.md#composition): `setColor` answers `kNoCall`, and so do `setCursor` and
+  `moveCursor`, since there is no cursor plane.
 - **Light.** The panel is lit from 2 to 500 cd/m², rising evenly with the level ([light.h](appledcp/light.h)).
   A change goes with the next picture, or alone if there is none.
 - **Blanking** turns the panel off, which takes about 0.1 s, and lighting it again about 0.2 s.
@@ -1584,9 +1589,8 @@ frame ─> coprocessor ─> crossbar ─> PHY ─DisplayPort─> converter ─HD
   coprocessor announces by name on other endpoints, each with two rings in memory it shares with the
   driver ([services.h](appledcp/services.h)).
 - **Modes** are those the coprocessor says the display and the link can do, up to 5120×2160, with the one
-  the display prefers first. Pictures are sRGB with 8 bits a channel. There is no variable refresh rate, no
-  HDR and no sound.
-- **Pictures, memory and blanking** are as the [built-in display's](#a-macs-built-in-display), which
+  the display prefers first. There is no variable refresh rate, no HDR and no sound.
+- **Pictures, color, memory and blanking** are as the [built-in display's](#a-macs-built-in-display), which
   [screen.h](appledcp/screen.h) has for both.
 
 If this coprocessor cannot be started, crashes or does not answer, its output is not there or has nothing

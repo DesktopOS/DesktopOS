@@ -86,12 +86,13 @@ static_assert(sizeof(Swap) == 1128);
 
 constexpr uint8_t kLightOn = 0x40;
 
-// 'BGRA', 32 bits with blue in the lowest byte, as a number.
+// 'BGRA' and 'l10r' as numbers: 32 bits with blue in the lowest, in eight and in ten bits a
+// component.
 constexpr uint32_t kFormatBgra = 0x42475241;
+constexpr uint32_t kFormatTenBits = 0x6c313072;
 
-// What a surface's numbers mean: sRGB, which the coprocessor converts for the panel, or the panel's
-// own, and the curve of an ordinary picture.
-constexpr uint8_t kColorsSrgb = 0;
+// What a surface's numbers mean: the display's own colors, which whoever draws converts to, and the
+// curve of an ordinary picture.
 constexpr uint8_t kColorsNative = 12;
 constexpr uint8_t kCurveOrdinary = 13;
 

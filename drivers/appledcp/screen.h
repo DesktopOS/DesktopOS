@@ -32,12 +32,12 @@ struct Connector {
   uint32_t identifier = 0;
   std::string name;
 
-  // The built-in display, whose light the coprocessor controls, and how many of its first rows are
-  // beside its camera, and left black.
+  // The built-in display, whose light the coprocessor controls, and the part of its first rows its
+  // camera is in, or empty.
   bool builtIn = false;
-  uint32_t hidden = 0;
+  Rectangle camera;
 
-  // The largest picture it is ever given to show, without the hidden rows.
+  // The largest picture it is ever given to show.
   uint32_t width = 0;
   uint32_t height = 0;
 };
@@ -54,7 +54,7 @@ public:
   void serve(base::Channel channel) { channels_.serve(executor_, std::move(channel), *this); }
 
   // What is connected and what that can show, which is what the coprocessor says without the modes
-  // too large and the hidden rows. The display's preferred mode is first. Nothing disconnects it.
+  // too large. The display's preferred mode is first. Nothing disconnects it.
   void connect(const std::vector<Mode> &modes, std::vector<uint8_t> edid);
   void disconnect();
   bool connected() const { return !modes_.empty(); }
@@ -75,12 +75,14 @@ public:
 
   // Shows what a GPU drew, in rows `stride` apart from `offset` into the buffer, in place of the
   // frame, and returns once it is on the screen. It stays there, and the buffer with it, until
-  // something else does. `owner` is who showing() takes it to be from.
+  // something else does. One without the rows beside the camera is shown below them, and they are
+  // black. `owner` is who showing() takes it to be from.
   struct Part {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t stride = 0;
     uint32_t offset = 0;
+    bool tenBits = false;
   };
   base::Async<SystemCallError> showBuffer(std::shared_ptr<GpuBuffer> buffer, Part part,
                                           const void *owner);

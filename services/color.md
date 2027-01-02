@@ -29,9 +29,10 @@ captures of November 2026):
 | Dell U2515H | 108%; each primary within 0.021 of sRGB's | yes | not given |
 | Lenovo T32p-20 | 134%; close to Display P3, a little short of its green | no | 10 |
 | The XPS 13's panel | 136%; Display P3's primaries | no | 10 |
+| The MacBook Pro's panel | 136%; Display P3's primaries, [says its driver](../drivers/README.md#a-macs-built-in-display) | no | 10 |
 
-Shown as they are, sRGB pictures and the interface look oversaturated on the Lenovo and the XPS 13
-and washed out on the laptop's panel, and only the Dell shows them about right. Conversion makes the
+Shown as they are, sRGB pictures and the interface look oversaturated on the Lenovo, the XPS 13 and
+the MacBook Pro and washed out on the laptop's panel, and only the Dell shows them about right. Conversion makes the
 wide ones right; the laptop's panel can only be made right within its gamut, with sRGB's most
 saturated colors clipped to its edge. Only the XPS 13's panel describes HDR, in a DisplayID extension
 ([Limitations](#limitations)).
@@ -48,8 +49,8 @@ saturated colors clipped to its edge. Only the XPS 13's panel describes HDR, in 
   frame in. It is **standard**, sRGB at 8 bits, or **wide**, the display's own primaries with
   sRGB's transfer function at 10 bits, for a display whose gamut is meaningfully larger than
   sRGB's: one that covers at least 97% of sRGB and whose gamut is at least a tenth larger by area
-  in u'v' (`display::color::wide`). The Lenovo and the XPS 13's panel are wide; the Dell and the
-  laptop's panel are not.
+  in u'v' (`display::color::wide`). The Lenovo, the XPS 13's panel and the MacBook
+  Pro's are wide; the Dell and the laptop's panel are not.
 - **Content is converted twice at most.**
   1. **Into the composition space**, by the compositor as it draws each window, the wallpaper and
      its own decorations. Skia does this when the images and the surface they are drawn into are
@@ -368,7 +369,7 @@ with the night light off; when it is opened and whenever its characterization ch
 between standard and wide opens the output's swapchain again, as a new mode does. The log says
 each, as `Output 1 (HDMI-A-1) composes on the GPU, in its display's own primaries in ten bits.` and
 `Output 1's display engine converts its own primaries to its display:` with the matrix. An output
-without an engine composes into a surface or swapchain tagged with the display's own space, its
+without an engine, as a Mac's, composes into a surface or swapchain tagged with the display's own space, its
 primaries or profile's matrix with sRGB's curve, warmed by the night light (`Screen::compositionSpaceOf`, `description::displaySpaceOf`), so Skia converts every
 draw to it; a display taken as sRGB with the night light off is tagged sRGB, which converts nothing
 that says nothing. A change of that space redraws the output. The GPU swapchain and workspace
@@ -400,10 +401,11 @@ Display P3 numbers; and the golden images were unchanged with neither.
 - **A wide output** composes into an A2R10G10B10 swapchain, the same size as an 8-bit one, and
   converts every window that does not draw in its space: decoding sRGB, a matrix, encoding again,
   per pixel. That is arithmetic in a pass whose cost is mostly memory traffic.
-- **On the CPU path,** which QEMU, UTM and FirmwareFb use, the raster surface is tagged with the
-  display's characterization itself, so the first conversion does the second's work too, without
-  calibration curves, which need per-channel tables. With the defaults every output there is sRGB,
-  so this costs nothing unless a person chooses another characterization.
+- **On the CPU path,** which QEMU, UTM and FirmwareFb use, and a Mac whose GPU did not start, the
+  raster surface is tagged with the display's characterization itself, so the first conversion does
+  the second's work too, without calibration curves, which need per-channel tables. With the defaults
+  every output there but the Mac's panel is sRGB, so this costs nothing unless a person chooses
+  another characterization.
 - **Showing a buffer as it is** ([windows.md](windows.md#showing-a-buffer-as-it-is)) takes only a
   buffer in the composition space, so on a wide output only a window drawing in the preferred space,
   in eight bits or ten.

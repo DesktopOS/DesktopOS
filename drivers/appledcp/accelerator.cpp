@@ -106,8 +106,10 @@ public:
     }
     auto *screen = displays_.find(asked.getOutput());
     auto format = asked.getFormat();
+    auto tenBits = format == DESKTOP_GPU_FORMAT_A2R10G10B10;
     if (!screen || (asked.getModifier() != kLinear) ||
-        ((format != DESKTOP_GPU_FORMAT_B8G8R8A8) && (format != DESKTOP_GPU_FORMAT_B8G8R8X8))) {
+        (!tenBits && (format != DESKTOP_GPU_FORMAT_B8G8R8A8) &&
+         (format != DESKTOP_GPU_FORMAT_B8G8R8X8))) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -115,7 +117,8 @@ public:
                                               {.width = asked.getWidth(),
                                                .height = asked.getHeight(),
                                                .stride = asked.getStride(),
-                                               .offset = asked.getOffset()},
+                                               .offset = asked.getOffset(),
+                                               .tenBits = tenBits},
                                               owner_);
     if (status != SystemCallError::kSuccess) {
       context.fail(status);

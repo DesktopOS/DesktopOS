@@ -117,6 +117,7 @@ struct Picture {
   uint32_t height;
   uint32_t stride;
   uint32_t top;
+  bool tenBits;
 };
 
 // One for the built-in display, which is on as the kernel starts, and one for the HDMI port.
@@ -669,15 +670,17 @@ void takePicture() {
   const auto &surface = Submitted.surfaces[0];
   const auto &source = swap.source[0];
   const auto &place = swap.destination[0];
-  Picture picture = {Submitted.addresses[0], source.width, source.height, surface.stride, place.y};
+  Picture picture = {Submitted.addresses[0], source.width, source.height,
+                     surface.stride,         place.y,      surface.format == kFormatTenBits};
   if (source.x || source.y || place.x || (place.width != source.width) ||
       (place.height != source.height) || (source.width != It->mode->width) ||
-      (place.y > It->mode->height) || (source.height > It->mode->height - place.y)) {
+      (place.y > It->mode->height) || (source.height != It->mode->height - place.y)) {
     fail("a picture that does not fit the display, high", source.height);
   }
-  if ((surface.format != kFormatBgra) || (surface.width != picture.width) ||
-      (surface.height != picture.height) || (surface.stride < picture.width * 4) ||
-      (surface.stride % 64) || (surface.size != surface.stride * surface.height) ||
+  if (((surface.format != kFormatBgra) && !picture.tenBits) || (surface.colors != kColorsNative) ||
+      (surface.width != picture.width) || (surface.height != picture.height) ||
+      (surface.stride < picture.width * 4) || (surface.stride % 64) ||
+      (surface.size != surface.stride * surface.height) ||
       (surface.planes[0].stride != surface.stride) || (surface.planeCount != 1)) {
     fail("a picture that is not as it says, with rows of", surface.stride);
   }
@@ -990,6 +993,9 @@ void drawDisplay() {
     reach(Panel.display, kPictureStream, shown.address + uint64_t{row} * shown.stride, pixels,
           sizeof(pixels), false);
     for (auto &pixel : pixels) {
+      if (shown.tenBits) {
+        break;
+      }
       auto widen = [&](uint32_t shift) {
         auto value = (pixel >> shift) & 0xff;
         return (value << 2) | (value >> 6);

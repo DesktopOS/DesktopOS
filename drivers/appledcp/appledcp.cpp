@@ -8,6 +8,7 @@
  **********************************************************/
 #include "engine.h"
 #include "hdmi.h"
+#include "panel.h"
 #include "screen.h"
 
 #include <algorithm>
@@ -227,12 +228,35 @@ private:
                                        std::move(*mailbox));
   }
 
+  // The EDID of the panel the coprocessor called `name` has, or nothing if its size is not known.
+  base::Async<std::vector<uint8_t>> describePanel(const std::string &name,
+                                                  rpc::DevicetreeNode::Client &node) {
+    auto request = node.childRequest();
+    request.setName((name + "/panel").c_str());
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      co_return {};
+    }
+    base::rpc::Client transport(executor_, opened.handles.node.take(),
+                                rpc::DevicetreeNode::kInterfaceId);
+    transport.start();
+    rpc::DevicetreeNode::Client panel(transport);
+    auto width = co_await cells(panel, "width-mm");
+    auto height = co_await cells(panel, "height-mm");
+    if (!width || width->empty() || !height || height->empty()) {
+      co_return {};
+    }
+    auto edid = panelEdid(width->front(), height->front());
+    co_return std::vector<uint8_t>(edid.begin(), edid.end());
+  }
+
   // The screen would stay as it is for good if its coprocessor was lost, and the machine restarts
   // for a display that is.
   base::Async<bool> startPanel(const std::string &name, Attached &kept,
                                std::unique_ptr<Engine> engine, std::string &reason) {
     auto &running = *(kept.engine = std::move(engine));
-    auto hidden = co_await cells(*kept.node, "apple,notch-height");
+    auto beside = co_await cells(*kept.node, "apple,notch-height");
+    auto edid = co_await describePanel(name, *kept.node);
     auto started = co_await running.wake() && co_await running.start();
     if (started && running.modes().empty()) {
       reason = "it has no mode";
@@ -243,19 +267,23 @@ private:
       co_return false;
     }
     auto mode = running.modes().front();
-    auto rows =
-        (hidden && !hidden->empty() && (hidden->front() < mode.height)) ? hidden->front() : 0;
-    base::logInfo("Took %s: %ux%u at %u mHz, of %zu modes, with %u rows hidden, at %u cd/m2.",
+    Rectangle camera;
+    if (beside && !beside->empty() && beside->front() && (beside->front() < mode.height) &&
+        (mode.width > kCameraWidth)) {
+      camera = {(mode.width - kCameraWidth) / 2, 0, kCameraWidth, beside->front()};
+    }
+    base::logInfo("Took %s: %ux%u at %u mHz, of %zu modes, with %u rows beside its camera, at %u "
+                  "cd/m2.",
                   name.c_str(), mode.width, mode.height, mode.refreshMillihertz,
-                  running.modes().size(), rows, running.nits().value_or(0));
+                  running.modes().size(), camera.height, running.nits().value_or(0));
     kept.screen = std::make_unique<Screen>(executor_, running, kept.device.duplicate(),
                                            Connector{.identifier = 0,
                                                      .name = "eDP",
                                                      .builtIn = true,
-                                                     .hidden = rows,
+                                                     .camera = camera,
                                                      .width = mode.width,
-                                                     .height = mode.height - rows});
-    kept.screen->connect({mode}, {});
+                                                     .height = mode.height});
+    kept.screen->connect({mode}, std::move(edid));
     kept.screen->alreadyOn(kept.screen->modes().front());
     displays_.add(*kept.screen);
     running.onFailure([this] { executor_.stop(); });

@@ -58,7 +58,7 @@ HdmiPort::HdmiPort(base::Executor &executor, std::string name, rpc::DevicetreeNo
               {.identifier = kIdentifier,
                .name = "HDMI-A-1",
                .builtIn = false,
-               .hidden = 0,
+               .camera = {},
                .width = kLargestWidth,
                .height = kLargestHeight}) {}
 

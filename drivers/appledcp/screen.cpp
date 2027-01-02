@@ -48,11 +48,7 @@ Screen::Screen(base::Executor &executor, Engine &engine, base::Device device, Co
 
 void Screen::connect(const std::vector<Mode> &modes, std::vector<uint8_t> edid) {
   modes_.clear();
-  for (auto mode : modes) {
-    if (mode.height <= connector_.hidden) {
-      continue;
-    }
-    mode.height -= connector_.hidden;
+  for (const auto &mode : modes) {
     auto same = [&](const Mode &each) {
       return (each.width == mode.width) && (each.height == mode.height) &&
              (each.refreshMillihertz == mode.refreshMillihertz);
@@ -122,11 +118,9 @@ base::Async<bool> Screen::light(const Mode &mode) {
   if (lit_ && !blanked_ && !co_await engine_.turnOff()) {
     co_return false;
   }
-  auto whole = mode;
-  whole.height += connector_.hidden;
   blanked_ = false;
   lightDue_ = true;
-  auto done = co_await engine_.turnOn(whole);
+  auto done = co_await engine_.turnOn(mode);
   if (done) {
     become(mode);
     done = makeRoom() && co_await present();
@@ -216,10 +210,8 @@ base::rpc::Handled Screen::blank(BlankContext context) {
     if (blanked) {
       done = co_await engine_.turnOff();
     } else {
-      auto whole = *lit_;
-      whole.height += connector_.hidden;
       lightDue_ = true;
-      done = co_await engine_.turnOn(whole) && co_await presentAgain();
+      done = co_await engine_.turnOn(Mode(*lit_)) && co_await presentAgain();
     }
     if (!done) {
       context.fail(SystemCallError::kUnexpected);
@@ -312,8 +304,7 @@ base::Async<bool> Screen::present() {
   Engine::Picture picture{.address = next.memory.address,
                           .width = lit_->width,
                           .height = lit_->height,
-                          .stride = stride_,
-                          .top = connector_.hidden};
+                          .stride = stride_};
   auto done = co_await show(picture);
   if (done) {
     front_ = !front_;
@@ -361,7 +352,8 @@ base::Async<SystemCallError> Screen::showBuffer(std::shared_ptr<GpuBuffer> buffe
   if (!lit_ || blanked_) {
     co_return SystemCallError::kNotReady;
   }
-  if ((part.width != lit_->width) || (part.height != lit_->height) ||
+  auto below = lit_->height - part.height;
+  if ((part.width != lit_->width) || (below && (below != connector_.camera.height)) ||
       (part.stride < part.width * kPixelSize) || (part.stride % kRowAlignment) ||
       (part.offset % kRowAlignment) ||
       (part.offset + uint64_t{part.stride} * part.height > buffer->size())) {
@@ -375,7 +367,8 @@ base::Async<SystemCallError> Screen::showBuffer(std::shared_ptr<GpuBuffer> buffe
                           .width = part.width,
                           .height = part.height,
                           .stride = part.stride,
-                          .top = connector_.hidden};
+                          .top = below,
+                          .tenBits = part.tenBits};
   if (!co_await show(picture)) {
     co_return SystemCallError::kUnexpected;
   }
@@ -443,6 +436,13 @@ template <typename Context> void Displays::describe(Context &context) {
       const auto &mode = screen.modes()[at];
       display::setMode(modes[static_cast<unsigned>(at)], mode.width, mode.height,
                        mode.refreshMillihertz);
+    }
+    if (const auto &camera = screen.connector().camera; camera.height) {
+      auto place = output.initCamera();
+      place.setX(camera.x);
+      place.setY(camera.y);
+      place.setWidth(camera.width);
+      place.setHeight(camera.height);
     }
     output.setLit(screen.lit().has_value());
     auto mode = screen.lit().value_or(Mode{});

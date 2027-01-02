@@ -487,11 +487,11 @@ def phy(base: int, domain: str, phandle: int) -> Node:
     )
 
 
-def display() -> list[Node]:
+def display(described: bool) -> list[Node]:
     """The coprocessors of the built-in display and the HDMI port's, which the boot loader leaves running. Each has its
     mailbox, the two IOMMUs in front of it and its display, and the register it says its need of memory's bandwidth in.
     An IOMMU's stream comes with the addresses there are for it. The HDMI port's has a PHY, the crossbar that connects
-    the two, and pins."""
+    the two, and pins. The panel is there if `described`."""
 
     def stream(unit: int, number: int) -> bytes:
         return cells(unit, number) + wide(0, 0xFC000000)
@@ -511,12 +511,19 @@ def display() -> list[Node]:
         ]
 
     def processor(
-        base: int, kind: str, domain: str, phandles: tuple[int, int, int, int], scratch: int, **more: object
+        base: int,
+        kind: str,
+        domain: str,
+        phandles: tuple[int, int, int, int],
+        scratch: int,
+        *parts: Node,
+        **more: object,
     ) -> Node:
         own, box, unit, own_unit = phandles
         return Node(
             f"dcp@{base + 0x1C00000:x}",
             Node("piodma", iommus=stream(unit, 4)),
+            *parts,
             compatible=[f"apple,t6000-{kind}", f"apple,{kind}"],
             reg=wide(base + 0x1C00000, 0x4000, base, 0x3000000, base + 0x1320000, 0x4000)
             + wide(base + 0x1344000, 0x4000, base + 0x1800000, 0x800000),
@@ -552,6 +559,7 @@ def display() -> list[Node]:
             "disp0_cpu0",
             (DISPLAY_PROCESSOR, DISPLAY_MAILBOX, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT),
             0x988,
+            *([Node("panel", compatible="apple,panel-j316", width_mm=346, height_mm=223)] if described else []),
             apple_notch_height=NOTCH_HEIGHT,
         ),
         Node(
@@ -780,11 +788,13 @@ def devicetree(
     iommu: bool,
     own_pcie: bool,
     screen: int,
+    described: bool,
     ssd: bool,
 ) -> bytes:
     """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
     devices among the Mac's, its IOMMU in front of PCIe if `iommu`, or the Mac's PCIe host in place of its own if
-    `own_pcie`, a display, keyboard and touchpad if the screen's pixels are anywhere, and its SSD if `ssd`."""
+    `own_pcie`, a display, keyboard and touchpad if the screen's pixels are anywhere, what the display's panel is if
+    `described`, and its SSD if `ssd`."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -888,7 +898,7 @@ def devicetree(
         *keyboard(bool(screen)),
         *controller(),
         *(storage() if ssd else []),
-        *(display() if screen else []),
+        *(display(described) if screen else []),
         *(pcie() if own_pcie else []),
         *(usb_port() if has_usb_port(iommu, own_pcie) else []),
         # The rest is the board's.
@@ -1027,13 +1037,19 @@ def build(output: str) -> None:
 
 
 def convert(
-    command: list[str], directory: str, panel: bool, own_pcie: bool = False, monitor: bool = False
+    command: list[str],
+    directory: str,
+    panel: bool,
+    own_pcie: bool = False,
+    monitor: bool = False,
+    wide: bool = False,
 ) -> list[str]:
     """The virt board's command, complete with its -append, made to boot the same media on the model. With `panel` it
     has the Mac's own screen in place of the board's virtio GPU, its keyboard and touchpad in place of the USB keyboard,
     and its SSD in place of an NVMe disk, if the board has one. With `own_pcie` it has the Mac's PCIe host and IOMMUs
     in place of the board's host and the USB controllers there. With `monitor` there is one in the HDMI port, which is
-    among what comes with `panel`."""
+    among what comes with `panel`. With `wide` the devicetree describes the panel, whose driver then takes it for
+    the Display P3 one it is."""
     build(os.path.join(directory, MONITOR))
 
     command = list(command)
@@ -1072,7 +1088,9 @@ def convert(
 
     with open(os.path.join(directory, DEVICETREE), "wb") as output:
         ramdisk_range = (ramdisk_at, ramdisk_size)
-        output.write(devicetree(usable, tree_at, ramdisk_range, arguments, bool(iommu), own_pcie, screen, bool(ssd)))
+        output.write(
+            devicetree(usable, tree_at, ramdisk_range, arguments, bool(iommu), own_pcie, screen, wide, bool(ssd))
+        )
 
     # The SSD's contents are after the memory the Mac has.
     disk_at = MEMORY_BASE + memory

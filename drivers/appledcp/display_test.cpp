@@ -7,10 +7,11 @@
  *   Desktop Drivers
  **********************************************************/
 // How a Mac's display coprocessor and its driver call each other, what it says of its display and
-// how the panel's light is given, on the build machine.
+// how the panel's light is given, and what the panel is said to be, on the build machine.
 #include "attributes.h"
 #include "calls.h"
 #include "light.h"
+#include "panel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -315,6 +316,23 @@ void light() {
                                       (levelOf(kBrightest) == UINT16_MAX) &&
                                       (levelOf(1600) == UINT16_MAX));
 }
+
+void panel() {
+  auto bytes = panelEdid(346, 223);
+  auto edid = display::parseEdid(bytes);
+  check("an EDID that parses", edid.has_value());
+  if (!edid) {
+    return;
+  }
+  auto shows = display::color::characterize(&edid->color, false, std::nullopt);
+  check("a panel that shows Display P3",
+        display::color::wide(shows) && (shows.source == display::color::Source::kEdid) &&
+            (display::color::coverage(shows.primaries, display::color::kDisplayP3) > 0.99));
+  check("in ten bits", edid->color.bitsPerComponent == 10);
+  check("of its size", (edid->widthMillimeters == 350) && (edid->heightMillimeters == 220));
+  check("with no timing, name or serial number",
+        edid->timings.empty() && edid->name.empty() && !edid->hasSerial());
+}
 } // namespace
 } // namespace desktop::apple_dcp
 
@@ -325,5 +343,6 @@ int main() {
   desktop::apple_dcp::attributes();
   desktop::apple_dcp::modes();
   desktop::apple_dcp::light();
+  desktop::apple_dcp::panel();
   return desktop::apple_dcp::failures ? 1 : 0;
 }

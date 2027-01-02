@@ -44,7 +44,9 @@ each other. It is no evidence that the hardware is as written.
   [What is in the port](#the-usb-c-port) changes from outside.
 - **With `--hardware`, the built-in display**, a panel of 3456×2234, in the virtio GPU's place: the
   coprocessor that runs it, which is running as the kernel starts, and the IOMMUs in front of the two, which
-  are locked. What the boot loader leaves on the screen is in memory past what the devicetree gives the
+  are locked. With `--wide-panel` the devicetree says which panel it is, as a Mac's does, and it is taken
+  for the Display P3 one that is. The compositor then converts on the CPU, in floating point that QEMU
+  emulates, so a whole screen takes seconds. What the boot loader leaves on the screen is in memory past what the devicetree gives the
   kernel, with 10 bits a channel. [What is shown](#the-display) later comes from the driver. QEMU has no
   picture of either; a `screenshot` step of `tools/drive.py --mac` does.
 - **With `--hardware`, the HDMI port**: the coprocessor that runs it, with IOMMUs of its own, the PHY it

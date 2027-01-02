@@ -311,12 +311,12 @@ base::Async<bool> Engine::show(const std::optional<Picture> &picture,
 
     auto &surface = swap->surfaces[0];
     auto size = picture->stride * picture->height;
-    surface.premultiplied = 1; // over black, which leaves out the byte that is not a color
+    surface.premultiplied = 1; // over black, which leaves out the bits that are not a color
     surface.planeCount = 1;
     surface.planeCountAgain = 1;
-    surface.format = kFormatBgra;
+    surface.format = picture->tenBits ? kFormatTenBits : kFormatBgra;
     surface.curve = kCurveOrdinary;
-    surface.colors = kColorsSrgb;
+    surface.colors = kColorsNative;
     surface.stride = picture->stride;
     surface.pixelSize = 1;
     surface.elementWidth = 1;

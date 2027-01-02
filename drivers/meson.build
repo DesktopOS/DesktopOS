@@ -691,12 +691,16 @@ apple_phy_test = executable(
 )
 test('Apple PHY', apple_phy_test)
 
-# How a Mac's display coprocessor is called, what it says of its display and how bright the panel is.
+# How a Mac's display coprocessor is called, what it says of its display, and how bright the panel is
+# and what it is said to be.
 apple_dcp_test = executable(
   'apple-dcp-test',
   files('appledcp/display_test.cpp', 'appledcp/calls.cpp', 'appledcp/attributes.cpp'),
   native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'user-include',
+  ] + first_party_warning_flags,
 )
 test('Apple display coprocessor', apple_dcp_test)
 
