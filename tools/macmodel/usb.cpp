@@ -8,6 +8,7 @@
  **********************************************************/
 #include "usb.h"
 
+#include "i2c.h"
 #include "input.h"
 #include "monitor.h"
 #include "phy.h"
@@ -34,7 +35,7 @@ bool within(uint64_t address, uint64_t base, uint64_t size) {
  *
  *   Each register is its length and then its bytes. It settles a connection by itself, and here is
  *   told what it settled. Of its registers only the two of its interrupts may be written: the
- * others are commands, some of which change the power on the port.
+ *   others are commands, some of which change the power on the port.
  **********************************************************/
 
 constexpr uint8_t kChipAddress = 0x38;
@@ -76,6 +77,9 @@ uint32_t registerLength(uint8_t number) {
 }
 
 void writeChip(const uint8_t *bytes, uint32_t length) {
+  if (length < 2) {
+    return; // which register is read next
+  }
   auto number = bytes[0];
   if ((number != kEventMask) && (number != kEventClear)) {
     fail("a register of the USB-C port's chip written,", number);
@@ -94,145 +98,19 @@ void writeChip(const uint8_t *bytes, uint32_t length) {
   }
 }
 
-/**********************************************************
- *   The I2C controller
- *
- *   What is sent is a byte with the start and stop around it, or how many bytes to read. A byte
- *   takes no time here.
- **********************************************************/
+// A read says which register with the byte written before it.
+void readChip(const uint8_t *written, uint32_t count, uint8_t *into, uint32_t wanted) {
+  auto number = count ? written[0] : uint8_t{0};
+  auto length = registerLength(number);
+  auto contents = chipRegister(number);
+  for (uint32_t i = 0; i < wanted; ++i) {
+    into[i] = !i ? static_cast<uint8_t>(length)
+                 : ((i <= length) ? static_cast<uint8_t>(contents >> (8 * (i - 1))) : 0);
+  }
+}
 
 constexpr uint64_t kI2c = 0x39b040000;
-constexpr uint32_t kI2cLine = 0x45f;
-constexpr uint32_t kFirstI2cPin = 92;
-constexpr uint32_t kLastI2cPin = 93;
-constexpr uint32_t kStart = 1u << 8;
-constexpr uint32_t kStop = 1u << 9;
-constexpr uint32_t kRead = 1u << 10;
-constexpr uint32_t kRefused = 1u << 21;
-constexpr uint32_t kDone = 1u << 27;
-constexpr uint32_t kFifo = 80;
-
-struct I2c {
-  uint32_t status = 0;
-  uint32_t interrupts = 0;
-  uint32_t control = 0;
-
-  // The transfer under way: whether the chip answered to its address, what was written to it since,
-  // and which of its registers that left selected.
-  bool addressed = false;
-  bool reading = false;
-  uint8_t written[kFifo] = {};
-  uint32_t writtenCount = 0;
-  uint8_t selected = 0;
-  uint8_t received[kFifo] = {};
-  uint32_t first = 0;
-  uint32_t count = 0;
-};
-constinit I2c Bus;
-
-void updateBus() { setLine(kI2cLine, Bus.status & Bus.interrupts); }
-
-void sendOnBus(uint32_t value) {
-  for (auto pin = kFirstI2cPin; pin <= kLastI2cPin; ++pin) {
-    if (functionOf(pin) != 1) {
-      fail("I2C data sent without the controller's pin", pin);
-    }
-  }
-  constexpr uint32_t kDivider = 0xff;
-  constexpr uint32_t kFastest = 400000;
-  if (!(Bus.control & kDivider) || (24000000 / 16 / (Bus.control & kDivider) > kFastest)) {
-    fail("I2C data sent faster than the chip takes it, with control", Bus.control);
-  }
-
-  if (value & kStart) {
-    Bus.addressed = ((value >> 1) & 0x7f) == kChipAddress;
-    Bus.reading = value & 1;
-    if (!Bus.addressed) {
-      Bus.status |= kRefused;
-    } else if (!Bus.reading) {
-      Bus.writtenCount = 0;
-    }
-  } else if (value & kRead) {
-    auto wanted = value & 0xff;
-    if (!Bus.addressed || !Bus.reading || (wanted > kFifo)) {
-      fail("an I2C read that was not begun, of", wanted);
-    }
-    auto length = registerLength(Bus.selected);
-    auto contents = chipRegister(Bus.selected);
-    for (uint32_t i = 0; i < wanted; ++i) {
-      Bus.received[(Bus.first + Bus.count++) % kFifo] =
-          !i ? static_cast<uint8_t>(length)
-             : ((i <= length) ? static_cast<uint8_t>(contents >> (8 * (i - 1))) : 0);
-    }
-  } else if (Bus.addressed) {
-    if (Bus.reading || (Bus.writtenCount == kFifo)) {
-      fail("an I2C write with nowhere to go,", value);
-    }
-    Bus.written[Bus.writtenCount++] = static_cast<uint8_t>(value);
-    Bus.selected = Bus.written[0];
-  }
-
-  if (value & kStop) {
-    if (Bus.addressed && !Bus.reading && (Bus.writtenCount > 1)) {
-      writeChip(Bus.written, Bus.writtenCount);
-    }
-    Bus.status |= kDone;
-    Bus.addressed = false;
-  }
-}
-
-uint32_t readBus(uint64_t offset) {
-  constexpr uint32_t kEmpty = 1u << 8;
-  switch (offset) {
-  case 0x04: {
-    if (!Bus.count) {
-      return kEmpty;
-    }
-    auto value = Bus.received[Bus.first];
-    Bus.first = (Bus.first + 1) % kFifo;
-    --Bus.count;
-    return value;
-  }
-  case 0x14:
-    return Bus.status;
-  case 0x18:
-    return Bus.interrupts;
-  case 0x1c:
-    return Bus.control;
-  case 0x28:
-    return 7;
-  default:
-    fail("a read of an I2C register that is not modeled,", offset);
-  }
-}
-
-void writeBus(uint64_t offset, uint32_t value) {
-  constexpr uint32_t kClearReceived = 1u << 10;
-  constexpr uint32_t kEnabled = 1u << 11;
-  switch (offset) {
-  case 0x00:
-    if (!(Bus.control & kEnabled)) {
-      fail("I2C data sent by a controller that is not enabled,", value);
-    }
-    sendOnBus(value);
-    break;
-  case 0x14:
-    Bus.status &= ~value;
-    break;
-  case 0x18:
-    Bus.interrupts = value;
-    break;
-  case 0x1c:
-    Bus.control = value;
-    if (value & kClearReceived) {
-      Bus.count = 0;
-    }
-    break;
-  default:
-    fail("a write to an I2C register that is not modeled,", offset);
-  }
-  updateBus();
-}
+constinit I2c Bus(0x45f, 92, kChipAddress, writeChip, readChip);
 
 /**********************************************************
  *   The USB controller
@@ -327,7 +205,7 @@ uint32_t readUsb(uint64_t address, uint32_t size) {
   Region region(UsbLock);
   if (within(address, kI2c, kSmallSize)) {
     needPower(kI2c0, address);
-    return readBus(address - kI2c);
+    return Bus.read(address - kI2c);
   }
   needPower(kPort0, address);
   if (isUsbHost(address)) {
@@ -343,7 +221,7 @@ void writeUsb(uint64_t address, uint32_t value) {
     {
       Region region(UsbLock);
       needPower(kI2c0, address);
-      writeBus(address - kI2c, value);
+      Bus.write(address - kI2c, value);
     }
     pinChanged();
     return;

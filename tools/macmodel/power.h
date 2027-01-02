@@ -44,6 +44,15 @@ enum DomainName : unsigned {
   kPort3,
   kPortDisplayFrontEnd,
   kPortDisplay,
+  kUart,
+  kAudio,
+  kAudioDma,
+  kAudioPort0,
+  kAudioPort1,
+  kAudioPort2,
+  kAudioPort3,
+  kSioProcessor,
+  kI2c2,
   kDomainCount
 };
 

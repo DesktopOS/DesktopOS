@@ -17,6 +17,7 @@
 #include "powerchip.h"
 #include "processors.h"
 #include "smc.h"
+#include "sound.h"
 #include "storage.h"
 #include "usb.h"
 
@@ -300,6 +301,7 @@ void loadTables() {
  *   Mac's does. Devices are in group 1, and reading the Mac's event register acknowledges one.
  **********************************************************/
 
+constexpr uint32_t kOwnTimer = 26;
 constexpr uint32_t kVirtualTimer = 27;
 constexpr uint32_t kPhysicalTimer = 30;
 
@@ -445,6 +447,33 @@ void takeSerial() {
   }
 }
 
+// This program's timer, which interrupts one processor when there is sound to move. It arrives as a
+// device's interrupt does, and is over by the time the kernel would read which.
+uint64_t TimeKeeper = ~uint64_t{0};
+
+void keepTime() {
+  auto next = advanceSound();
+  auto self = thisProcessor();
+  if (!next) {
+    return;
+  }
+  __atomic_store_n(&TimeKeeper, self, __ATOMIC_RELEASE);
+  auto now = nanoseconds();
+  auto wait = (next > now) ? next - now : 0;
+  WRITE_REGISTER("cnthp_cval_el2",
+                 READ_REGISTER("cntpct_el0") + wait * READ_REGISTER("cntfrq_el0") / 1000000000);
+  WRITE_REGISTER("cnthp_ctl_el2", 1);
+  asm volatile("isb");
+}
+
+void takeTimer() {
+  WRITE_REGISTER("cnthp_ctl_el2", 0);
+  asm volatile("isb");
+  if (__atomic_load_n(&TimeKeeper, __ATOMIC_ACQUIRE) == thisProcessor()) {
+    keepTime();
+  }
+}
+
 uint32_t acknowledgeInterrupt() {
   // Group 0 aside for a moment: while one of its interrupts is pending, the board has nothing to
   // acknowledge in group 1.
@@ -460,6 +489,11 @@ uint32_t acknowledgeInterrupt() {
 uint32_t readEvent() {
   auto interrupt = acknowledgeInterrupt();
   if (interrupt >= 1020) {
+    return 0;
+  }
+  if (interrupt == kOwnTimer) {
+    takeTimer();
+    WRITE_REGISTER("s3_0_c12_c12_1", interrupt);
     return 0;
   }
   if (interrupt == kSerialInterrupt) {
@@ -608,11 +642,12 @@ void initializeProcessorInterrupts() {
 
   auto lines = frame + 0x10000;
   write32(lines + kClearEnable, ~0u);
-  write32(lines + 0x80, 0);
+  write32(lines + 0x80, bitOf(kOwnTimer));
   for (uint32_t interrupt = 0; interrupt < 32; interrupt += 4) {
     write32(lines + 0x400 + interrupt, 0x40404040);
   }
-  write32(lines + kSetEnable, bitOf(0) | bitOf(kVirtualTimer) | bitOf(kPhysicalTimer));
+  write32(lines + kSetEnable,
+          bitOf(0) | bitOf(kOwnTimer) | bitOf(kVirtualTimer) | bitOf(kPhysicalTimer));
 
   // The GIC's system registers for this program alone.
   WRITE_REGISTER("s3_4_c12_c9_5", 7);
@@ -639,8 +674,8 @@ void interruptProcessor(uint64_t affinity) {
 /**********************************************************
  *   Watchdog
  *
- *   Nothing interrupts this program, so it looks at the deadline whenever some processor brings it
- *   here. A machine none of whose processors does is not reset.
+ *   No interrupt tells this program of it, so it looks at the deadline whenever some processor
+ *   brings it here. A machine none of whose processors does is not reset.
  **********************************************************/
 
 constexpr uint64_t kWatchdogRate = 24000000;
@@ -846,13 +881,15 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
   auto storage = isStorage(address);
   auto smc = isSmc(address);
   auto display = isDisplay(address);
+  auto sound = isSound(address);
   auto pcie = isPcie(address);
   auto cluster = isCluster(address);
   auto size = 1u << ((syndrome >> 22) & 3);
   auto wide = size == 8;
   auto hidden = isHiddenFunction(address);
   if (!(syndrome & kValid) ||
-      !(((size == 4) && !cluster) || (wide && (iommu || storage || smc || display || cluster)) ||
+      !(((size == 4) && !cluster) ||
+        (wide && (iommu || storage || smc || display || sound || cluster)) ||
         (!wide && (hidden || isPcieConfiguration(address) || (isUsbHost(address) && !write))))) {
     fail("an access that is not one register's, at", address);
   }
@@ -889,6 +926,11 @@ void handleDevice(uint64_t *registers, uint32_t syndrome) {
     write ? writeStorage(address, whole, wide) : void(result = readStorage(address, wide));
   } else if (display) {
     write ? writeDisplay(address, whole, wide) : void(result = readDisplay(address, wide));
+  } else if (sound) {
+    write ? writeSound(address, whole, wide) : void(result = readSound(address, wide));
+    if (write) {
+      keepTime();
+    }
   } else if (pcie) {
     write ? writePcie(address, size, value) : void(result = readPcie(address, size));
   } else if (cluster) {

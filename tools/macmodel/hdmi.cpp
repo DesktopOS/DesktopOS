@@ -12,6 +12,7 @@
 #include "monitor.h"
 #include "phy.h"
 #include "power.h"
+#include "rings.h"
 #include "smc.h"
 
 namespace desktop::macmodel {
@@ -44,34 +45,15 @@ bool crossed() {
 /**********************************************************
  *   Services
  *
- *   Each endpoint has a ring for either side in memory the driver gives it. An entry has a header
- *   for what the ring needs, one for which entry it is and one for what it is about.
+ *   An entry has a header for which one it is and what it is about.
  **********************************************************/
 
-constexpr uint64_t kHello = 0x80;
-constexpr uint64_t kWantMemory = 0x89;
-constexpr uint64_t kDriversRing = 0x8a;
-constexpr uint64_t kOwnRing = 0x8b;
-constexpr uint64_t kMemory = 0xa1;
-constexpr uint64_t kStart = 0xa3;
-constexpr uint64_t kWrote = 0xa2;
-
-constexpr uint64_t kTag = 0xcafe;
-constexpr uint32_t kRingSize = 0x4000;
-constexpr uint32_t kRingHeader = 0xc0;
-constexpr uint32_t kEntries = kRingSize - kRingHeader;
-constexpr uint32_t kRead = 0x40;
-constexpr uint32_t kWritten = 0x80;
 constexpr uint32_t kMagic = 0x20504f49;
 constexpr uint32_t kCallMagic = 0x69706378;
 constexpr uint32_t kLongest = 0x200;
 
 #pragma pack(push, 1)
-struct Entry {
-  uint32_t magic;
-  uint32_t size;
-  uint32_t channel;
-  uint32_t kind;
+struct Header {
   uint8_t version;
   uint16_t sequence;
   uint8_t reserved0[5];
@@ -85,8 +67,7 @@ struct Entry {
   uint16_t reserved1;
   uint32_t inlineLength;
 };
-static_assert(sizeof(Entry) == 56);
-constexpr uint32_t kHeaders = sizeof(Entry) - 16;
+static_assert(sizeof(Header) == 40);
 
 struct Command {
   uint32_t failure;
@@ -120,78 +101,42 @@ constexpr uint16_t kAnnounce = 0x30;
 constexpr uint16_t kWithdraw = 0x32;
 constexpr uint16_t kFunction = 0xc0;
 
-struct Endpoint {
-  uint32_t number;
-  uint64_t memory = 0;
-  bool running = false;
-  uint16_t sequence = 0;
-};
-constinit Endpoint Endpoints[] = {
-    {.number = 0x20}, {.number = 0x23}, {.number = 0x28}, {.number = 0x2a}};
-Endpoint &Displays = Endpoints[2];
-Endpoint &Ports = Endpoints[3];
+void beginServices(Rings &endpoint);
+void hearEntry(Rings &endpoint, const Rings::Entry &entry);
+constexpr Rings::Host kHost = {reachFromPort, sayFromPort, beginServices, hearEntry};
+constinit Rings Endpoints[] = {
+    {0x20, kMagic, kHost}, {0x23, kMagic, kHost}, {0x28, kMagic, kHost}, {0x2a, kMagic, kHost}};
+Rings &Displays = Endpoints[2];
+Rings &Ports = Endpoints[3];
+uint16_t Sequence;
 
 // Where the service for a display is, and that for the port, of which there are two.
 constexpr uint32_t kDisplayChannel = 1;
 constexpr uint32_t kPortChannel = 1;
 constexpr uint32_t kOtherPortChannel = 3;
 
-uint32_t ringWord(const Endpoint &endpoint, uint32_t ring, uint32_t at) {
-  uint32_t value = 0;
-  reachFromPort(endpoint.memory + ring * kRingSize + at, &value, sizeof(value), false);
-  return value;
-}
-void setRingWord(const Endpoint &endpoint, uint32_t ring, uint32_t at, uint32_t value) {
-  reachFromPort(endpoint.memory + ring * kRingSize + at, &value, sizeof(value), true);
-}
-constexpr uint32_t kTheirs = 0;
-constexpr uint32_t kOwn = 1;
-
-// Where after an entry the next is.
-uint32_t following(uint32_t at, uint32_t size) {
-  auto after = (at + 16 + size + 63) & ~63u;
-  return (after >= kEntries) ? 0 : after;
-}
-
-void put(Endpoint &endpoint, uint32_t channel, uint32_t kind, uint8_t category, uint16_t subject,
+void put(Rings &endpoint, uint32_t channel, uint32_t kind, uint8_t category, uint16_t subject,
          uint16_t tag, const void *payload, uint32_t length) {
-  Entry entry = {};
-  entry.magic = kMagic;
-  entry.size = kHeaders + length;
-  entry.channel = channel;
-  entry.kind = kind;
-  entry.version = 2;
-  entry.sequence = endpoint.sequence++;
-  entry.length = length;
-  entry.bodyVersion = 4;
-  entry.category = category;
-  entry.subject = subject;
-  entry.tag = tag;
-  auto at = ringWord(endpoint, kOwn, kWritten);
-  auto entries = endpoint.memory + kOwn * kRingSize + kRingHeader;
-  if (at + sizeof(entry) + length > kEntries) {
-    reachFromPort(entries + at, &entry, 16, true);
-    at = 0;
-  }
-  reachFromPort(entries + at, &entry, sizeof(entry), true);
-  reachFromPort(entries + at + sizeof(entry), const_cast<void *>(payload), length, true);
-  auto after = following(at, entry.size);
-  if (after == ringWord(endpoint, kOwn, kRead)) {
-    fail("the HDMI port's services left unread, on endpoint", endpoint.number);
-  }
-  setRingWord(endpoint, kOwn, kWritten, after);
-  sayFromPort(endpoint.number, uint64_t{0x85} << 48);
+  Header header = {};
+  header.version = 2;
+  header.sequence = Sequence++;
+  header.length = length;
+  header.bodyVersion = 4;
+  header.category = category;
+  header.subject = subject;
+  header.tag = tag;
+  endpoint.put(channel, kind, &header, sizeof(header), payload, length);
 }
 
 // A service by its name alone, or described as the port's are.
 template <size_t kSize>
-void announce(Endpoint &endpoint, uint32_t channel, const char (&name)[kSize]) {
+void announce(Rings &endpoint, uint32_t channel, const char (&name)[kSize]) {
   uint8_t payload[68] = {};
   copy(payload, name, kSize);
   put(endpoint, channel, 4, 0, kAnnounce, 0, payload, sizeof(payload));
 }
 
-void describe(Endpoint &endpoint, uint32_t channel, const char *name, uint32_t nameLength,
+void describe(Rings &endpoint, uint32_t channel, const char *name, uint32_t nameLength,
               uint32_t unit) {
   uint8_t payload[kLongest] = {};
   uint32_t length = 32;
@@ -350,18 +295,18 @@ void look() {
   }
 }
 
-void hearCommand(Endpoint &endpoint, const Entry &entry, const uint8_t *payload) {
+void hearCommand(Rings &endpoint, uint32_t channel, const Header &entry, const uint8_t *payload) {
   Command command;
   copy(&command, payload, sizeof(command));
   CallHeader header;
   reachFromPort(command.input, &header, sizeof(header), false);
   auto port = &endpoint == &Ports;
-  auto known = port ? (entry.channel == kPortChannel)
-                    : ((&endpoint == &Displays) && (entry.channel == kDisplayChannel) && Linked);
+  auto known = port ? (channel == kPortChannel)
+                    : ((&endpoint == &Displays) && (channel == kDisplayChannel) && Linked);
   if (!known || (entry.length != sizeof(command)) || (header.magic != kCallMagic) ||
       (command.inputSize != sizeof(header) + header.size) ||
       (command.outputSize != command.inputSize)) {
-    fail("a call of no service of the HDMI port's, on channel", entry.channel);
+    fail("a call of no service of the HDMI port's, on channel", channel);
   }
   uint8_t input[64] = {};
   reachFromPort(command.input + sizeof(header), input,
@@ -373,11 +318,11 @@ void hearCommand(Endpoint &endpoint, const Entry &entry, const uint8_t *payload)
   reachFromPort(command.output + sizeof(header), Output,
                 (header.size < sizeof(Output)) ? header.size : sizeof(Output), true);
   command.failure = 0;
-  put(endpoint, entry.channel, 4, 0x20, kFunction, entry.tag, &command, sizeof(command));
+  put(endpoint, channel, 4, 0x20, kFunction, entry.tag, &command, sizeof(command));
   look();
 }
 
-void hearAnswer(const Entry &entry, const uint8_t *payload) {
+void hearAnswer(const Header &entry, const uint8_t *payload) {
   if (!Plugged || (Question == kQuestionCount)) {
     return; // to what it asked before the monitor was taken out
   }
@@ -409,41 +354,25 @@ void hearAnswer(const Entry &entry, const uint8_t *payload) {
   tellOfDisplay(true);
 }
 
-void hearEntries(Endpoint &endpoint) {
-  for (;;) {
-    auto at = ringWord(endpoint, kTheirs, kRead);
-    if (at == ringWord(endpoint, kTheirs, kWritten)) {
-      return;
-    }
-    auto entries = endpoint.memory + kTheirs * kRingSize + kRingHeader;
-    Entry entry;
-    reachFromPort(entries + at, &entry, 16, false);
-    if ((entry.magic == kMagic) && (at + 16 + entry.size > kEntries)) {
-      at = 0;
-    }
-    reachFromPort(entries + at, &entry, sizeof(entry), false);
-    uint8_t payload[kLongest];
-    if ((entry.magic != kMagic) || (entry.size != kHeaders + entry.length) ||
-        (entry.length > sizeof(payload))) {
-      fail("an entry for the HDMI port's services that is not one, at", at);
-    }
-    reachFromPort(entries + at + sizeof(entry), payload, entry.length, false);
-    setRingWord(endpoint, kTheirs, kRead, following(at, entry.size));
-    if ((entry.kind == 3) && (entry.category == 0x30) && (entry.subject == kFunction)) {
-      hearCommand(endpoint, entry, payload);
-    } else if ((entry.kind == 8) && (entry.category == 0x20) && (entry.subject == kFunction) &&
-               (&endpoint == &Ports) && (entry.channel == kPortChannel)) {
-      hearAnswer(entry, payload);
-    } else {
-      fail("an entry the HDMI port's services do not expect, of kind", entry.kind);
-    }
+void hearEntry(Rings &endpoint, const Rings::Entry &entry) {
+  Header header;
+  copy(&header, entry.bytes, sizeof(header));
+  if ((entry.length < sizeof(header)) || (entry.length != sizeof(header) + header.length)) {
+    fail("an entry for the HDMI port's services of another length than it says,", entry.length);
+  }
+  auto *payload = entry.bytes + sizeof(header);
+  if ((entry.kind == 3) && (header.category == 0x30) && (header.subject == kFunction)) {
+    hearCommand(endpoint, entry.channel, header, payload);
+  } else if ((entry.kind == 8) && (header.category == 0x20) && (header.subject == kFunction) &&
+             (&endpoint == &Ports) && (entry.channel == kPortChannel)) {
+    hearAnswer(header, payload);
+  } else {
+    fail("an entry the HDMI port's services do not expect, of kind", entry.kind);
   }
 }
 
-void begin(Endpoint &endpoint) {
-  endpoint.running = true;
-  sayFromPort(endpoint.number, uint64_t{0x86} << 48);
-  switch (endpoint.number) {
+void beginServices(Rings &endpoint) {
+  switch (endpoint.endpoint()) {
   case 0x20:
     announce(endpoint, 1, "system");
     announce(endpoint, 3, "powerlog-service");
@@ -460,39 +389,13 @@ void begin(Endpoint &endpoint) {
 } // namespace
 
 void hearService(uint32_t number, uint64_t message) {
-  Endpoint *endpoint = nullptr;
   for (auto &each : Endpoints) {
-    if (each.number == number) {
-      endpoint = &each;
+    if (each.endpoint() == number) {
+      each.hear(message);
+      return;
     }
   }
-  if (!endpoint) {
-    fail("a service of an endpoint the HDMI port does not have,", number);
-  }
-  auto kind = message >> 48;
-  constexpr uint64_t kUnits = kRingSize / 64;
-  if ((kind == kHello) && !endpoint->memory) {
-    sayFromPort(number, (uint64_t{0xa0} << 48) | 8);
-    sayFromPort(number, (kWantMemory << 48) | (2 * kUnits << 16) | kTag);
-  } else if ((kind == kMemory) && !endpoint->memory) {
-    endpoint->memory = message & 0xffffffffffff;
-    for (auto ring = kTheirs; ring <= kOwn; ++ring) {
-      for (uint32_t at = 0; at < kRingHeader; at += 4) {
-        if (ringWord(*endpoint, ring, at)) {
-          fail("the HDMI port's services given memory that is not cleared, at", endpoint->memory);
-        }
-      }
-      setRingWord(*endpoint, ring, 0, kEntries);
-      sayFromPort(number, ((ring ? kOwnRing : kDriversRing) << 48) | (ring * kUnits << 32) |
-                              (kUnits << 16) | kTag);
-    }
-  } else if ((kind == kStart) && endpoint->memory && !endpoint->running) {
-    begin(*endpoint);
-  } else if ((kind == kWrote) && endpoint->running) {
-    hearEntries(*endpoint);
-  } else {
-    fail("the HDMI port's services told what they do not expect,", message);
-  }
+  fail("a service of an endpoint the HDMI port does not have,", number);
 }
 
 void needLink() {

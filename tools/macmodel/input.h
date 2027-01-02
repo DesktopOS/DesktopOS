@@ -23,6 +23,10 @@ void writeInput(uint64_t address, uint32_t value);
 uint64_t drivesHighSince(uint32_t pin);
 uint32_t functionOf(uint32_t pin);
 
+// When a pin of the smaller controller's that holds a device in reset while it is low began to
+// drive high, or zero if it does not.
+uint64_t resetReleasedSince(uint32_t pin);
+
 // Notes that something else drives a pin of the larger controller's another way than it did.
 void pinChanged();
 

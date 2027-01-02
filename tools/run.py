@@ -2622,6 +2622,8 @@ def main() -> int:
             line = (line + " audiotest=" + ("recording" if recording else "required")).strip()
             if len(controllers) > 1:
                 line = (line + f" audiodevices={len(controllers)}").strip()
+        elif arguments.mac and arguments.hardware:
+            line = (line + " audiotest=recording").strip()
         # Devices with no hardware, whose drivers are in the test media: a GPU for Linux in a virtual machine
         # (drivers/testgpu), with the network a radio, and for its one test, since the line has little room, a bus
         # (drivers/testbus).

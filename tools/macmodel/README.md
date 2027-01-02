@@ -37,7 +37,7 @@ each other. It is no evidence that the hardware is as written.
   test, and a run names the ones it wants (`--tests iommu,iommuHeldMemory,useMacSmc`).
 - **Otherwise a GICv2m frame** for message interrupts, whose lines are the AIC's.
 - **Power domains, two pin controllers and an SPI controller**, those the laptop's SSD, keyboard,
-  touchpad, USB-C port and displays need.
+  touchpad, USB-C port, displays and sound need.
 - **A USB-C port**, without `--iommu`: the chip that runs it, the I2C controller the chip is on, and
   the port's PHY and USB controller. Made a host, that controller is the board's first, which the kernel
   does not see on the board's PCIe host, with everything a run plugs into it.
@@ -55,6 +55,11 @@ each other. It is no evidence that the hardware is as written.
 - **With `--hardware`, the keyboard and touchpad** on the SPI controller, in the USB keyboard's
   place. The USB tablet and mouse stay. [What they report](#the-keyboard-and-touchpad) is sent to
   them from outside.
+- **With `--hardware`, the headphone jack and the built-in microphones.** The jack has a headset in it: the
+  codec says so as it starts to watch for a plug, and its microphone hears a tone of 480 Hz. The sound port,
+  its oscillator and its DMA controller are behind it, with their IOMMUs. The always-on processor turns the
+  three microphones on, which hear the same tone, and has a DMA controller and an IOMMU of its own. Samples
+  move at 48,000 a second, by a timer that is the monitor's. What is played goes nowhere.
 - **With `--hardware`, the SSD**, in the NVMe disk's place: the controller, its coprocessor and
   mailbox, and the filter on the coprocessor's memory. The disk has blocks of 4 KB and the
   partitions of a Mac with DesktopOS installed: between Apple's, an EFI system partition, two system
@@ -103,6 +108,12 @@ does not have.
 For the HDMI port it covers an entry in a ring that is not as the coprocessor expects, a display asked for
 at another PHY or twice, a question about the lanes answered wrongly, and a mode or a picture before the
 crossbar is connected and the lanes have the rate they were given.
+
+For sound it covers a port used that is the speakers', a port or a DMA channel that runs without its clock
+or set up another way than the codec or the microphones need, the codec used before it has started or its
+clock on with neither converter, and a DMA controller given more than it holds. It covers the always-on
+processor started with other arguments than it takes, told something out of turn, and the microphones
+recorded from while they are off.
 
 For PCIe it covers a clock asked for without the port's pin, a device let out of reset or asked
 something sooner than PCI Express allows, one reset while it may make requests, configuration space
@@ -167,8 +178,8 @@ may, so memory given back without telling it stays within the device's reach and
 - EL2, which the model has for itself, and so virtual machines and the kernel's own stage 2 tables
   ([guests.md](../../kernel/guests.md#aarch64)).
 - What else an M1 Pro has and the board does not: its other power domains, pins, SPI and I2C
-  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, GPU and
-  sound.
+  controllers and USB-C ports, the wireless card, most of the SMC's keys, the rest of its power chip, its
+  GPU, and its speakers.
 - The boot loader. The tree is Linux's for the machine as far as the kernel reads it,
   written by [macmodel.py](../macmodel.py).
 - The caches. QEMU's processors see one memory, so a missing cache clean shows nothing.
@@ -190,8 +201,13 @@ may, so memory given back without telling it stays within the device's reach and
 | [pcie.cpp](pcie.cpp) | The PCIe host and the device behind it |
 | [display.cpp](display.cpp) | The coprocessors of the built-in display and the HDMI port's, and what is on the screen |
 | [hdmi.cpp](hdmi.cpp) | What else the HDMI port has: its services, the crossbar and the monitor |
+| [rings.cpp](rings.cpp) | The rings a coprocessor's services use, as the HDMI port's and the always-on processor's do |
+| [sound.cpp](sound.cpp) | The headphone jack: the codec, the port and its clock |
+| [alwayson.cpp](alwayson.cpp) | The always-on processor and the microphones |
+| [admac.cpp](admac.cpp) | An audio DMA controller, as the jack and the microphones have |
+| [i2c.cpp](i2c.cpp) | An I2C controller, as the USB-C port's chip and the codec are on |
 | [phy.cpp](phy.cpp) | The PHY of the USB-C port or the HDMI port |
-| [usb.cpp](usb.cpp) | The USB-C port's chip, the I2C controller that is on and the USB controller |
+| [usb.cpp](usb.cpp) | The USB-C port's chip and its USB controller |
 | [processors.cpp](processors.cpp) | The clusters' speeds, and the wait without power |
 | [monitor.ld](monitor.ld) | Places it in the board's own RAM, at 1 GB, which the kernel is told nothing of |
 

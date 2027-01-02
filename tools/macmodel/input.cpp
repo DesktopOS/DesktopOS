@@ -13,6 +13,7 @@
 #include "monitor.h"
 #include "power.h"
 #include "smc.h"
+#include "sound.h"
 #include "usb.h"
 
 namespace desktop::macmodel {
@@ -275,6 +276,9 @@ bool levelOf(const Pins &pins, uint32_t pin) {
   }
   if ((&pins == &Main) && (pin == kPortPin)) {
     return !portInterrupts();
+  }
+  if ((&pins == &Main) && (pin == kJackPin)) {
+    return !jackInterrupts();
   }
   auto configuration = pins.configuration[pin];
   return (modeOf(configuration) == kModeOutput) && (configuration & kPinLevel);
@@ -549,6 +553,11 @@ void deliver() {
 uint64_t drivesHighSince(uint32_t pin) {
   Region region(InputLock);
   return Main.highSince[pin];
+}
+
+uint64_t resetReleasedSince(uint32_t pin) {
+  Region region(InputLock);
+  return Nub.highSince[pin];
 }
 
 void pinChanged() {

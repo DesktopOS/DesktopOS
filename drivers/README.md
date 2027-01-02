@@ -1327,8 +1327,8 @@ standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md), which tests the UEFI display handoff
 without relying on a QEMU-specific display driver. The virt board keeps virtio-gpu. The
 [Mac model](../tools/macmodel/README.md) has its built-in display with the coprocessor that runs it, a
-MacBook's own keyboard and touchpad in place of the USB keyboard, and its SSD in place of the
-NVMe disk.
+MacBook's own keyboard and touchpad in place of the USB keyboard, its SSD in place of the
+NVMe disk, and its headphone jack and microphones.
 
 ## NVMe
 

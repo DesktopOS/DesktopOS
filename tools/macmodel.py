@@ -81,8 +81,8 @@ AIC, MESSAGES, IOMMU = 1, 2, 3
 
 # The built-in keyboard and touchpad, and what is between them and the processors, as in the tree of the 16-inch model.
 # tools/macmodel/input.cpp has the registers. Those of the power domains, the SSD, the SMC, the power chip, PCIe, the
-# USB-C port, the displays and the HDMI port are in power.cpp, storage.cpp, smc.cpp, powerchip.cpp, pcie.cpp, usb.cpp,
-# display.cpp and hdmi.cpp beside it.
+# USB-C port, the displays, the HDMI port, the headphone jack and the microphones are in power.cpp, storage.cpp,
+# smc.cpp, powerchip.cpp, pcie.cpp, usb.cpp, display.cpp, hdmi.cpp, sound.cpp and alwayson.cpp beside it.
 CLOCK, PINS, NUB_PINS, SPI_PINS = 4, 5, 6, 7
 SSD_MAILBOX, SSD_FILTER, SMC_MAILBOX = 8, 9, 10
 CHIP_VALUES = 11
@@ -90,6 +90,8 @@ SMC_PINS, PCIE_PINS, PCIE_UNITS = 20, 21, 22
 BUS_PINS, PORT_PHY, PORT_CONNECTOR, PORT_CONTROLLER = 17, 18, 19, 29
 DISPLAY_MAILBOX, DISPLAY_PROCESSOR, DISPLAY_UNIT, DISPLAY_PROCESSOR_UNIT, DISPLAY_CLOCK, DISPLAY_MANAGER = range(70, 76)
 HDMI_MAILBOX, HDMI_PROCESSOR, HDMI_UNIT, HDMI_PROCESSOR_UNIT, HDMI_PHY, HDMI_CROSSBAR = range(76, 82)
+SOUND_CLOCK, SOUND_CLOCKS, SOUND_DMA, SOUND_BUS_PINS, ALWAYS_ON_MAILBOX, ALWAYS_ON_UNIT, ALWAYS_ON_DMA = range(82, 89)
+SOUND_UNITS = (89, 90)
 
 # The speed tables' numbers, and the clusters'.
 SPEEDS, CLUSTERS = 24, 26
@@ -97,7 +99,8 @@ KEYBOARD_ENABLE_PIN, KEYBOARD_INTERRUPT_PIN = 194, 6
 LEVEL_LOW = 8
 
 # Each power manager's registers, and its domains: where each is, its name, and those it needs. One that is always on
-# is marked.
+# is marked. The sound ports' run on a clock from outside them.
+CLOCKED_DOMAINS = {"mca0", "mca1", "mca2", "mca3"}
 POWER_MANAGERS = [
     (
         0x28E080000,
@@ -135,6 +138,12 @@ POWER_MANAGERS = [
             (0x3B8, "ans2", ["afnc2_lw0"], False),
             (0x328, "disp0_fe", ["afnc2_lw0"], False),
             (0x350, "disp0_cpu0", ["disp0_fe"], False),
+            (0x230, "uart_p", ["sio"], False),
+            (0x278, "audio_p", ["sio"], False),
+            (0x280, "sio_adma", ["audio_p", "sio"], False),
+            *((0x288 + port * 8, f"mca{port}", ["audio_p", "sio_adma"], False) for port in range(4)),
+            (0x188, "sio_cpu", ["sio", "uart_p", "spi_p", "audio_p"], False),
+            (0x1B8, "i2c2", ["sio"], False),
         ],
     ),
     (
@@ -150,7 +159,8 @@ POWER_MANAGERS = [
     ),
 ]
 DOMAINS = {
-    name: 32 + index for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
+    name: 128 + index
+    for index, name in enumerate(name for _, _, domains in POWER_MANAGERS for _, name, _, _ in domains)
 }
 
 
@@ -244,6 +254,7 @@ def power_managers() -> list[Node]:
                     phandle=DOMAINS[name],
                     more={"#power-domain-cells": 0, "#reset-cells": 0}
                     | ({"apple,always-on": True} if always else {})
+                    | ({"apple,externally-clocked": True} if name in CLOCKED_DOMAINS else {})
                     | ({"power-domains": cells(*(DOMAINS[parent] for parent in parents))} if parents else {}),
                 )
                 for offset, name, parents, always in domains
@@ -296,6 +307,7 @@ def keyboard(present: bool) -> list[Node]:
             Node("spi3-pins", pinmux=cells(*(1 << 16 | pin for pin in range(52, 56))), phandle=SPI_PINS),
             Node("pcie-pins", pinmux=cells(*(1 << 16 | pin for pin in range(4))), phandle=PCIE_PINS),
             Node("i2c0-pins", pinmux=cells(1 << 16 | 92, 1 << 16 | 93), phandle=BUS_PINS),
+            Node("i2c2-pins", pinmux=cells(1 << 16 | 96, 1 << 16 | 97), phandle=SOUND_BUS_PINS),
         ),
         Node(
             "spi@39b10c000",
@@ -598,6 +610,98 @@ def display(described: bool) -> list[Node]:
     ]
 
 
+def sound() -> list[Node]:
+    """The headphone jack: its codec, the sound ports, and their DMA controller, clocks and IOMMUs. And the processor
+    the microphones are behind, with its mailbox, IOMMU and the DMA controller beside it."""
+
+    def unit(address: int, line: int, phandle: int, **more: object) -> Node:
+        return Node(
+            f"iommu@{address:x}",
+            compatible="apple,t6000-dart",
+            reg=wide(address, 0x4000),
+            interrupts=interrupt(line),
+            phandle=phandle,
+            more={"#iommu-cells": 1},
+            **more,
+        )
+
+    def mover(address: int, line: int, output: int, phandle: int, iommus: bytes, **more: object) -> Node:
+        wired = [cells(AIC) + interrupt(line) if index == output else cells(0) for index in range(4)]
+        return Node(
+            f"dma-controller@{address:x}",
+            compatible=["apple,t6000-admac", "apple,admac"],
+            reg=wide(address, 0x34000),
+            interrupts_extended=b"".join(wired),
+            iommus=iommus,
+            dma_channels=16,
+            phandle=phandle,
+            more={"#dma-cells": 1},
+            **more,
+        )
+
+    processor = DOMAINS["sio_cpu"]
+    return [
+        Node(
+            "clock-controller@28e03c000",
+            compatible=["apple,t6000-nco", "apple,nco"],
+            reg=wide(0x28E03C000, 0x14000),
+            clocks=SOUND_CLOCK,
+            phandle=SOUND_CLOCKS,
+            more={"#clock-cells": 1},
+        ),
+        unit(0x39B004000, 0x46A, SOUND_UNITS[0], power_domains=processor),
+        unit(0x39B008000, 0x46A, SOUND_UNITS[1], power_domains=processor),
+        mover(
+            0x39B400000,
+            0x45E,
+            1,
+            SOUND_DMA,
+            cells(SOUND_UNITS[0], 2, SOUND_UNITS[1], 2),
+            power_domains=DOMAINS["sio_adma"],
+            resets=DOMAINS["audio_p"],
+        ),
+        Node(
+            "mca@39b600000",
+            compatible=["apple,t6000-mca", "apple,mca"],
+            reg=wide(0x39B600000, 0x10000, 0x39B500000, 0x20000),
+            clocks=b"".join(cells(SOUND_CLOCKS, port) for port in range(4)),
+            dmas=b"".join(cells(SOUND_DMA, channel) for channel in range(16)),
+            interrupts=b"".join(interrupt(0x457 + port) for port in range(4)),
+            power_domains=cells(*(DOMAINS[name] for name in ("audio_p", "mca0", "mca1", "mca2", "mca3"))),
+            resets=DOMAINS["audio_p"],
+        ),
+        Node(
+            "i2c@39b048000",
+            Node(
+                "codec@4b",
+                compatible="cirrus,cs42l84",
+                reg=0x4B,
+                reset_gpios=cells(NUB_PINS, 4, 0),
+                interrupts_extended=cells(PINS, 180, LEVEL_LOW),
+            ),
+            compatible=["apple,t6000-i2c", "apple,i2c"],
+            reg=wide(0x39B048000, 0x4000),
+            interrupts=interrupt(0x461),
+            clocks=CLOCK,
+            pinctrl_0=SOUND_BUS_PINS,
+            pinctrl_names="default",
+            power_domains=DOMAINS["i2c2"],
+            more={"#address-cells": 1, "#size-cells": 0},
+        ),
+        mailbox(0x293408000, 0x246, ALWAYS_ON_MAILBOX),
+        unit(0x293808000, 0x255, ALWAYS_ON_UNIT),
+        mover(0x293980000, 0x258, 2, ALWAYS_ON_DMA, cells(ALWAYS_ON_UNIT, 7)),
+        Node(
+            "aop@293c00000",
+            Node("audio", compatible=["apple,t6000-aop-audio", "apple,aop-audio"], dmas=cells(ALWAYS_ON_DMA, 1)),
+            compatible="apple,t6000-aop",
+            reg=wide(0x293C00000, 0x250000, 0x293400000, 0x6C000),
+            mboxes=ALWAYS_ON_MAILBOX,
+            iommus=cells(ALWAYS_ON_UNIT, 0),
+        ),
+    ]
+
+
 # The slot of the board's PCIe host whose USB controller is behind the modeled USB-C port instead, where the kernel
 # does not see it, and the board's wired line it interrupts with.
 PORT_SLOT = 31
@@ -793,8 +897,8 @@ def devicetree(
 ) -> bytes:
     """What m1n1 would hand the kernel: Linux's tree for an M1 Pro, as far as the system reads it, with the board's
     devices among the Mac's, its IOMMU in front of PCIe if `iommu`, or the Mac's PCIe host in place of its own if
-    `own_pcie`, a display, keyboard and touchpad if the screen's pixels are anywhere, what the display's panel is if
-    `described`, and its SSD if `ssd`."""
+    `own_pcie`, a display, keyboard, touchpad and sound if the screen's pixels are anywhere, what the display's panel is
+    if `described`, and its SSD if `ssd`."""
     processors = [
         Node(
             f"cpu@{affinity:x}",
@@ -899,6 +1003,7 @@ def devicetree(
         *controller(),
         *(storage() if ssd else []),
         *(display(described) if screen else []),
+        *(sound() if screen else []),
         *(pcie() if own_pcie else []),
         *(usb_port() if has_usb_port(iommu, own_pcie) else []),
         # The rest is the board's.
@@ -942,6 +1047,13 @@ def devicetree(
             compatible="fixed-clock",
             clock_frequency=237333328,
             phandle=DISPLAY_CLOCK,
+            more={"#clock-cells": 0},
+        ),
+        Node(
+            "clock-ref-nco",
+            compatible="fixed-clock",
+            clock_frequency=1068000000,
+            phandle=SOUND_CLOCK,
             more={"#clock-cells": 0},
         ),
         soc,
@@ -1027,7 +1139,7 @@ def build(output: str) -> None:
             "pcie",
             "processors",
         )
-        parts += ("usb", "display", "phy", "hdmi")
+        parts += ("usb", "display", "phy", "hdmi", "i2c", "rings", "admac", "sound", "alwayson")
         for name in parts:
             run("clang++", target, *options, "-c", os.path.join(SOURCES, name + ".cpp"), "-o", name + ".o")
         run("clang", target, "-c", os.path.join(SOURCES, "monitor.S"), "-o", "entry.o")
