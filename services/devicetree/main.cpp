@@ -202,6 +202,7 @@ public:
   base::rpc::Handled reset(ResetContext context) override;
   base::rpc::Handled chipValue(ChipValueContext context) override;
   base::rpc::Handled setChipValue(SetChipValueContext context) override;
+  base::rpc::Handled machine(MachineContext context) override;
   base::rpc::Handled children(ChildrenContext context) override;
   base::rpc::Handled child(ChildContext context) override;
 
@@ -415,6 +416,16 @@ base::rpc::Handled NodeService::setChipValue(SetChipValueContext context) {
   if (status != SystemCallError::kSuccess) {
     context.fail(status);
     co_return;
+  }
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled NodeService::machine(MachineContext context) {
+  auto found = nodes_.tree().machine();
+  auto identifiers = context.results().initIdentifiers(static_cast<unsigned>(found.size()));
+  for (unsigned i = 0; i < found.size(); ++i) {
+    identifiers.set(i, found[i].c_str());
   }
   context.reply();
   co_return;

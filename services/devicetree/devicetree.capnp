@@ -96,6 +96,10 @@ interface DevicetreeNode {
   chipValue @10 (name :Text) -> (value :UInt64);
   setChipValue @11 (name :Text, value :UInt8) -> ();
 
+  # What the whole machine is, as its root node's identifiers, most specific first, for a driver whose
+  # device is wired another way in each.
+  machine @14 () -> (identifiers :List(Text));
+
   # The devices under this one, and the node of one of them, for the driver to pass on to its own.
   children @6 () -> (children :List(DevicetreeChild));
   child @7 (name :Text) -> (node :UInt32 $Rpc.handle(channel));

@@ -517,6 +517,18 @@ std::optional<std::string> Tree::connected(const std::string &path, uint32_t por
   return found;
 }
 
+std::vector<std::string> Tree::machine() const {
+  std::vector<std::string> identifiers;
+  forEachNode(fdt_, [&](const DevicetreeNode &node) {
+    if (node.parent()) {
+      return false;
+    }
+    identifiers = identifiersOf(node);
+    return true;
+  });
+  return identifiers;
+}
+
 std::optional<uint32_t> Tree::clock(const std::string &path, uint32_t index) const {
   std::optional<uint32_t> hertz;
   withPath(fdt_, path, [&](const DevicetreeNode &node) {

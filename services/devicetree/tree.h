@@ -139,6 +139,9 @@ public:
   // the nearest node around that end that has an address and identifiers.
   std::optional<std::string> connected(const std::string &path, uint32_t port) const;
 
+  // The root's identifiers.
+  std::vector<std::string> machine() const;
+
   std::optional<uint32_t> clock(const std::string &path, uint32_t index) const;
   std::vector<Child> children(const std::string &path) const;
 

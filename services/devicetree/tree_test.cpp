@@ -473,6 +473,7 @@ void wiring(const Tree &tree) {
         tree.connected("/soc/usb@702280000", 0) == "/soc/i2c@39b040000/usb-pd@38");
   check("a port connected to nothing", !tree.connected("/soc/usb@702280000", 1));
   check("a device with no ports", !tree.connected("/soc/spi@39b10c000", 0));
+  check("which machine it is", tree.machine() == std::vector<std::string>{"dt:apple,j316s"});
 
   auto children = tree.children("/soc/spi@39b10c000");
   check("the devices on a bus, but one that is off",

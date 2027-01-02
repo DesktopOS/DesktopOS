@@ -56,7 +56,8 @@ alone. A driver reads the properties of its own node, and names a pin or a clock
 refers to it. It gets the frequency, or the path of the pin's controller, whose driver it then opens
 by that path among the `gpio` class's devices ([gpio.h](../../drivers/gpio.h)). `connected` names
 the device at the other end of one of the node's `ports`, which is how a USB controller finds the
-chip that runs its USB-C port. A bus's driver passes a child's node on to that child's driver.
+chip that runs its USB-C port. `machine` has the root node's identifiers, for a driver whose device is
+wired another way in each machine, as a Mac's speakers are. A bus's driver passes a child's node on to that child's driver.
 
 ### Companions
 
