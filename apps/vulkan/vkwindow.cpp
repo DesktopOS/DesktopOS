@@ -203,10 +203,13 @@ void reportTiming(const Device &device, const Swapchain &chain, uint64_t asked) 
     return;
   }
   std::sort(apart.begin(), apart.end());
-  printf("Asked to be %llu us apart, they reached the screen %lld to %lld us apart, median %lld "
-         "us.\n",
-         static_cast<unsigned long long>(asked / 1000), apart.front(), apart.back(),
-         apart[apart.size() / 2]);
+  auto wanted = static_cast<long long>(asked / 1000);
+  auto kept = std::count_if(apart.begin(), apart.end(),
+                            [wanted](long long each) { return std::abs(each - wanted) <= 1000; });
+  printf("Asked to be %lld us apart, they reached the screen %lld to %lld us apart, median %lld "
+         "us, %lld of %zu within 1 ms of it.\n",
+         wanted, apart.front(), apart.back(), apart[apart.size() / 2], static_cast<long long>(kept),
+         apart.size());
 }
 
 // The frames: acquire, clear to a color that changes each frame, present; then, with `timing`, the

@@ -43,6 +43,10 @@ public:
   // nothing about the refresh.
   static constexpr uint64_t kLatency = 1'500;
 
+  // How much of the difference between how long a pass with variable refresh took to reach the
+  // screen and how long passes have been taken to is believed: one part in this many.
+  static constexpr int64_t kLagParts = 8;
+
   // The margin before any pass has been measured.
   static constexpr uint64_t kInitialMargin = 6'000;
 
@@ -85,14 +89,20 @@ public:
   uint64_t period() const { return period_; }
 
   // When the latest present was shown: the refresh predicted from the one before where its report
-  // came within kLatency after it, and otherwise the report's time. Zero before any and after
-  // clear. It may be older than kTrusted.
+  // came within kLatency after it, and otherwise, or with variable refresh, the report's time. Zero
+  // before any and after clear. It may be older than kTrusted.
   uint64_t refresh() const { return refresh_; }
 
   uint64_t maximumMargin() const { return std::max(period_ - kMaximumMarginShort, kMinimumMargin); }
 
-  // A present reached the screen, as reported at `at`.
-  void shown(uint64_t at) {
+  // A present reached the screen, as reported at `at`, drawn by a pass that was due to start at
+  // `due`, or zero where that is not known.
+  void shown(uint64_t at, uint64_t due = 0) {
+    if (variable_) {
+      measure(due, at);
+      refresh_ = at;
+      return;
+    }
     if (refresh_ && (at >= refresh_) && (at - refresh_ <= kTrusted)) {
       auto predicted = refresh_ + (at - refresh_ + period_ / 2) / period_ * period_;
       if ((at >= predicted) && (at - predicted <= kLatency)) {
@@ -109,7 +119,6 @@ public:
 
   // A pass cost `cost` from its start until it was submitted and drawn.
   void drew(uint64_t cost) {
-    measured_ = true;
     costs_[next_++ % kWindow] = cost;
     uint64_t peak = 0;
     for (auto recent : costs_) {
@@ -172,13 +181,14 @@ public:
   // enters halfway between, clear of both. With nothing predicting refreshes the commit enters at
   // the target, and its pass is shown at the refresh after it, or with `nearest` half a period
   // before it. With variable refresh a pass starts at once and is shown as it is drawn, so the
-  // commit enters what recent passes cost before the target. Never before `now`.
+  // commit enters as long before the target as a pass takes to reach the screen. Never before
+  // `now`.
   uint64_t release(uint64_t target, bool nearest, uint64_t now) const {
     auto at = target;
     if (variable_) {
-      at = target - std::min(target, cost());
+      at = target - std::min(target, lag_);
     } else if (refresh_ && (now >= refresh_) && (now - refresh_ <= kTrusted)) {
-      auto aim = nearest ? target - std::min(target, period_ / 2) : target;
+      auto aim = target - std::min(target, nearest ? period_ / 2 : tolerance());
       if (aim <= refresh_) {
         return now;
       }
@@ -190,17 +200,43 @@ public:
     return std::max(at, now);
   }
 
-  // What recent passes cost at most from their start until they were drawn, or zero before any.
-  uint64_t cost() const { return (measured_ && margin_ > kGuard) ? margin_ - kGuard : 0; }
+  // How far past a refresh a target may be and still be for it. A client counts from when a frame
+  // was shown, in the output's rate, so a time it means for a refresh can be after it by as much as
+  // a report since has moved the prediction, and by the rounding of each period between.
+  uint64_t tolerance() const { return std::min(kLatency, period_ / 4); }
+
+  // How long a pass takes from when it is due to start to the screen with variable refresh, or zero
+  // before any has been measured.
+  uint64_t lag() const { return lag_; }
 
   uint64_t margin() const { return margin_; }
 
 private:
+  // Learns from a present how long a pass takes to reach the screen. One that was due before the
+  // one before it was shown, or came as soon after it as the output's fastest rate allows, may have
+  // been held back by it, so it says something only where it took less than passes have been taken
+  // to. The average settles between the shortest and the longest a pass takes. A Mac's panel starts
+  // to show a frame only every 240th of a second, and is then given one well before the 240th that
+  // is wanted and well after the one before it.
+  void measure(uint64_t due, uint64_t at) {
+    if (!due || (at < due) || !refresh_) {
+      return;
+    }
+    auto took = static_cast<int64_t>(at - due), known = static_cast<int64_t>(lag_);
+    auto held = (due < refresh_) || (at < refresh_ + period_ + period_ / 4);
+    if (held && (took >= known)) {
+      return;
+    }
+    auto most = static_cast<int64_t>(period_);
+    lag_ = static_cast<uint64_t>(known ? known + std::clamp(took - known, -most, most) / kLagParts
+                                       : took);
+  }
+
   uint64_t period_ = kPeriod;
   bool variable_ = false;
   uint64_t refresh_ = 0;
   uint64_t margin_ = kInitialMargin;
-  bool measured_ = false;
+  uint64_t lag_ = 0;
   std::array<uint64_t, kWindow> costs_{};
   size_t next_ = 0;
   uint32_t quiet_ = 0;

@@ -386,7 +386,7 @@ gets a time of zero ([Showing a frame at a time](../../services/windows.md#showi
 
 [vkwindow](../../apps/vulkan/vkwindow.cpp) presents through it, and has run on the laptop. Where the
 device offers present timing, it then asks each of 120 frames to be shown two refreshes after the
-one before and reports how far apart they reached the screen; no GPU here has run those yet.
+one before and reports how far apart they reached the screen.
 
 ## C library
 

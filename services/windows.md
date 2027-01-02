@@ -693,12 +693,13 @@ abandoned fence.
 ### Showing a frame at a time
 
 A commit's answer gives `shown`: when the window's previous commit reached the screen, in
-microseconds on the monotonic clock. On the GPU that is when the display reported the flip that
-showed it; on the CPU, when the driver's flush returned. It is zero where that commit was not
-shown, as for a window off the screen or a dark display, and for a window's first commit. A
-frame's own time comes with the next commit's answer rather than its own, since the GPU path
-answers a commit once its pass is queued, before the frame is on the screen (see
-[Backends](#backends)), and by the next answer every earlier pass has reached it.
+microseconds on the monotonic clock. On the GPU that is the refresh that showed it, as
+[`refreshed`](#keeping-in-step-with-the-refreshes) has it; on the CPU, when the driver's flush
+returned. It is zero where that commit was not shown, as for a window off the screen or a dark
+display, and for a window's first commit. A frame's own time comes with the next commit's answer
+rather than its own, since the GPU path answers a commit once its pass is queued, before the frame
+is on the screen (see [Backends](#backends)), and by the next answer every earlier pass has reached
+it.
 
 A commit may also carry `target`: the earliest it is to be shown, on the same clock, or with
 `relative`, how long after the window's previous commit was shown. The compositor makes the
@@ -710,14 +711,19 @@ away.
 
 The compositor puts the commit in the scene where the pass for the first refresh at or after the
 target takes it, or with `nearest`, the refresh nearest it (`Pacing::release` in
-[pacing.h](compositor/pacing.h)): halfway between the start of the pass for the refresh before
-that one and the start of the pass for that one, so the time the timer wakes late and the
-prediction moving do not change the refresh it makes. Where nothing predicts refreshes, as on
-the CPU or when nothing has been shown for a while, it enters at its target, or half a period
-before it with `nearest`, and is shown by the next pass. On an output lit with variable refresh
-there are no refreshes to choose among: a pass starts at once and is shown as it is drawn, so
-the commit enters what recent passes cost before the target, and is shown about at it, no sooner
-than the output's fastest rate allows.
+[pacing.h](compositor/pacing.h)): halfway between the start of the pass for the refresh before that
+one and the start of the pass for that one, so the time the timer wakes late and the prediction
+moving do not change the refresh it makes. A target up to a millisecond and a half past a refresh,
+or a quarter of a period where that is less, is still for that refresh: a client counts from when a
+frame was shown, in the output's rate, and the prediction can have moved since
+(`Pacing::tolerance`). Where nothing predicts refreshes, as on the CPU or when nothing has been
+shown for a while, it enters at its target, or half a period before it with `nearest`, and is shown
+by the next pass. On an output lit with variable refresh there are no refreshes to choose among: a
+pass starts at once and is shown as it is drawn, so the commit enters as long before the target as
+passes take to reach the screen, and is shown about at it, no sooner than the output's fastest rate
+allows. How long they take is an average of how long after they were due to start they were shown,
+leaving out those the display may have held back (`Pacing::lag`). A Mac's panel, which starts to
+show a frame only every 240th of a second, shows one at the 240th nearest its target.
 
 A relative time counts from the time the next answer would give. Where the commit before has
 been answered but its frame is not on the screen yet, the commit waits to learn when it gets
@@ -742,16 +748,16 @@ client can start each frame a fixed time before one. With variable refresh it is
 last showed a frame, and the next refresh comes with the next present, no sooner than the fastest
 rate allows. An embedded surface is answered for its window's output.
 
-The time is when the compositor last saw one of its presents reach the output
-(`Pacing::refresh` in [pacing.h](compositor/pacing.h)): the refresh it predicted from the one
-before where the display's report came at most a millisecond and a half after it, and otherwise
-the report's own time. It can be old, since the compositor presents only when something changed:
-a client drawing every frame keeps it current with its own, and after the output has been idle a
+The time is when the compositor last saw one of its presents reach the output (`Pacing::refresh` in
+[pacing.h](compositor/pacing.h)): the refresh it predicted from the one before where the display's
+report came at most a millisecond and a half after it, and otherwise, or with variable refresh, the
+report's own time. It can be old, since the compositor presents only when something changed: a
+client drawing every frame keeps it current with its own, and after the output has been idle a
 client gets the last. Times extrapolated from it move away from the real refreshes by however far
-the configured rate is from the output's real one, which over a second is a tenth of a
-millisecond for a rate a hundred parts per million off. It is zero before the compositor has shown
-anything on the output, after the output stops composing on the GPU, and wherever it composes on
-the CPU, where a flush returning says nothing of when the screen refreshes.
+the configured rate is from the output's real one, which over a second is a tenth of a millisecond
+for a rate a hundred parts per million off. It is zero before the compositor has shown anything on
+the output, after the output stops composing on the GPU, and wherever it composes on the CPU, where
+a flush returning says nothing of when the screen refreshes.
 
 The suite's window test checks that `refreshed` answers what the compositor gives and the
 configuration's rate; `useWindows` checks, through the compositor, that the rate is the

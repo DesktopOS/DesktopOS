@@ -2497,9 +2497,9 @@ private:
 
   // Puts each commit whose time has come in the scene, which is half a period before the pass for
   // the refresh it wants starts (Pacing::release), and arms a wakeup for the next. Called when a
-  // commit's time becomes known, and by that wakeup. See services/windows.md, Showing a frame at a
-  // time.
-  void releaseTimed();
+  // commit's time becomes known, and by that wakeup, with the time it was set for. See
+  // services/windows.md, Showing a frame at a time.
+  void releaseTimed(uint64_t due = 0);
   desktop::base::Task wakeTimed();
 
   // The latest refresh of the output window `identifier` is on, zero for none (Window.refreshed):
@@ -3166,6 +3166,9 @@ private:
     // The refresh the pass aimed for, or zero, and what it cost the CPU up to submitting it.
     uint64_t refresh = 0;
     uint64_t cost = 0;
+    // When it was due to start: when a commit whose time had come was to enter the scene, or else
+    // when it did start.
+    uint64_t due = 0;
   };
 
   // Blanking for inactivity or a closed lid. The timer is armed only while watchIdle runs; input
@@ -3776,6 +3779,10 @@ private:
     desktop::compositor::Pacing pacing;
     desktop::compositor::Pacing::Plan plan;
     bool paced = false;
+
+    // When the timer that let a commit whose time had come into the scene was set for, until a pass
+    // starts, or zero.
+    uint64_t due = 0;
     desktop::base::Timer paceTimer;
 
     // The display is to blank once the queued presents are shown, since presenting to a dark
@@ -12370,6 +12377,8 @@ desktop::base::Task Screen::present(Output &output) {
     // rectangles about to be presented, and a commit arriving during a round trip belongs to the
     // next pass.
     auto began = monotonicNow();
+    auto due = std::exchange(output.due, 0);
+    due = due ? due : began;
     std::vector<Rectangle> rectangles;
     std::optional<Drawing> drawing;
     auto gpu = onGpu(output);
@@ -12469,7 +12478,7 @@ desktop::base::Task Screen::present(Output &output) {
       auto refresh = std::exchange(output.plan, {}).refresh;
       if (direct) {
         output.presentsQueued.push_back(
-            {output.gpu->scan(direct), pass.sequence, composited, pass, refresh, 0});
+            {output.gpu->scan(direct), pass.sequence, composited, pass, refresh, 0, due});
         output.onScreen = direct;
         if (output.scanning != scanned) {
           output.scanning = scanned;
@@ -12486,7 +12495,7 @@ desktop::base::Task Screen::present(Output &output) {
       } else if (drew) {
         if (auto id = output.gpu->finish()) {
           output.presentsQueued.push_back(
-              {id, pass.sequence, composited, pass, refresh, monotonicNow() - began});
+              {id, pass.sequence, composited, pass, refresh, monotonicNow() - began, due});
           gpuWorked();
           output.onScreen.reset();
           if (std::exchange(output.scanning, 0)) {
@@ -12636,18 +12645,19 @@ uint64_t Screen::refreshOf(uint32_t identifier) {
   return entry ? outputAt(entry->placedOn).pacing.refresh() : 0;
 }
 
-void Screen::releaseTimed() {
+void Screen::releaseTimed(uint64_t due) {
   auto now = monotonicNow();
   uint64_t next = 0;
   for (auto &entry : windows_) {
-    const auto &pacing = outputAt(entry.placedOn).pacing;
+    auto &output = outputAt(entry.placedOn);
     services(entry, [&](WindowService &service) {
-      auto due = service.due();
-      if (!due) {
+      auto wanted = service.due();
+      if (!wanted) {
         return;
       }
-      auto at = pacing.release(due->target, due->nearest, now);
+      auto at = output.pacing.release(wanted->target, wanted->nearest, now);
       if (at <= now) {
+        output.due = due;
         service.release();
       } else {
         next = next ? std::min(next, at) : at;
@@ -12693,7 +12703,7 @@ desktop::base::Task Screen::wakeTimed() {
     desktop::base::logWarning("Waiting to show a commit at its time failed with %ld.",
                               static_cast<long>(status));
   }
-  releaseTimed();
+  releaseTimed(timedDue_);
 }
 
 desktop::base::Task Screen::wakeHidden(uint64_t due) {
@@ -12773,21 +12783,24 @@ void Screen::shown(Output &output, uint64_t present) {
   // The GPU time Graphite reports is the newest finished frame's, which is the last of these to
   // have drawn. Passes that drew nothing share its present and have no record.
   auto gpu = output.gpu->collectGpuMicroseconds();
+  uint64_t due = 0;
   for (auto entry = done.rbegin(); entry != done.rend(); ++entry) {
     if (entry->record) {
       entry->record->gpu = gpu;
+      due = entry->due;
       break;
     }
   }
 
   // Told what reached the screen before anything is answered, so each answer's deadline is
-  // predicted from this present. A buffer the display would not show moved nothing.
+  // predicted from this present, and says when it was shown as the Pacing has it, which a time
+  // counted from it is compared with. A buffer the display would not show moved nothing.
   auto refused = output.gpu->takeRefused();
   auto at = output.gpu->shownAt();
   if (!refused && at) {
-    output.pacing.shown(at);
+    output.pacing.shown(at, due);
   }
-  auto presented = (refused || !at) ? now : at;
+  auto presented = (refused || !at) ? now : output.pacing.refresh();
 
   uint64_t upTo = 0;
   for (auto &queued : done) {

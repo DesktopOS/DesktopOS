@@ -8,6 +8,7 @@
  **********************************************************/
 #include "pacing.h"
 
+#include <math.h>
 #include <stdio.h>
 
 namespace {
@@ -27,6 +28,58 @@ void drawMany(Pacing &pacing, uint64_t cost, uint32_t passes) {
   for (uint32_t pass = 0; pass < passes; ++pass) {
     pacing.drew(cost);
   }
+}
+
+// How a display shows a frame: at the next of refreshes a period apart; as soon as it is ready; or,
+// as a Mac's panel, at a 240th of a second at least two after the one before, which it has to be
+// ready two milliseconds before.
+enum class Display { kFixed, kVariable, kMac };
+
+constexpr double kPanelStep = 1e6 / 240;
+
+double shownAt(Display display, double ready, double before, double period) {
+  switch (display) {
+  case Display::kFixed:
+    return ceil(ready / period) * period;
+  case Display::kVariable:
+    return fmax(ready + 300, before + period);
+  case Display::kMac:
+    break;
+  }
+  return fmax(ceil((ready + 2000) / kPanelStep) * kPanelStep, before + 2 * kPanelStep);
+}
+
+// Shows a client's frames that each ask to be `asked` after the one before, on a display that is a
+// little slower than it says, with timers and reports that come up to a fifth of a millisecond
+// late. Returns how many of the last 1000 were further than 0.3 ms from that.
+int framesAstray(Display display, uint32_t millihertz, uint64_t asked) {
+  constexpr int kFrames = 1100, kCounted = 1000;
+  constexpr double kPassCost = 1500;
+  auto period = 1e9 / millihertz * 1.00003;
+
+  Pacing pacing;
+  pacing.setRefresh(millihertz, display != Display::kFixed);
+  auto before = 60 * period, now = before + 100;
+  pacing.shown(static_cast<uint64_t>(now));
+  auto astray = 0;
+  for (auto frame = 0; frame < kFrames; ++frame) {
+    auto late = [&](int of) { return 20.0 + (frame * of) % 180; };
+    auto due = pacing.release(pacing.refresh() + asked, false, static_cast<uint64_t>(now));
+    now = static_cast<double>(due) + late(37);
+    auto plan = pacing.plan(static_cast<uint64_t>(now));
+    if (static_cast<double>(plan.start) > now) {
+      now = static_cast<double>(plan.start) + late(53);
+    }
+    auto shown = shownAt(display, now + kPassCost + late(71), before, period);
+    now = shown + late(91);
+    pacing.shown(static_cast<uint64_t>(now), due);
+    pacing.drew(static_cast<uint64_t>(kPassCost));
+    if (frame >= kFrames - kCounted) {
+      astray += fabs(shown - before - static_cast<double>(asked)) > 300;
+    }
+    before = shown;
+  }
+  return astray;
 }
 } // namespace
 
@@ -205,7 +258,7 @@ int main() {
     pacing.shown(kShown);
     auto margin = pacing.margin();
     auto wanted = kShown + 3 * kPeriod;
-    auto at = pacing.release(kShown + 2 * kPeriod + 1, false, kShown + 1);
+    auto at = pacing.release(kShown + 2 * kPeriod + kPeriod / 3, false, kShown + 1);
     check("a commit enters half a period before the pass for the first refresh after its target",
           at == wanted - margin - kPeriod / 2);
     check("which aims at that refresh", pacing.plan(at).refresh == wanted);
@@ -219,6 +272,12 @@ int main() {
     check("or the one after it",
           pacing.plan(pacing.release(kShown + 2 * kPeriod + 2 * kPeriod / 3, true, kShown + 1))
                   .refresh == wanted);
+    check("a target as far past a refresh as a report of it can be is for that refresh",
+          pacing.plan(pacing.release(wanted + Pacing::kLatency, false, kShown + 1)).refresh ==
+              wanted);
+    check("and one further past it for the next",
+          pacing.plan(pacing.release(wanted + Pacing::kLatency + 1, false, kShown + 1)).refresh ==
+              wanted + kPeriod);
     check("a target already shown enters at once",
           pacing.release(kShown - 1, false, kShown + 5) == kShown + 5);
     check("one too near to wait for enters at once",
@@ -230,11 +289,30 @@ int main() {
     variable.shown(kShown);
     check("with variable refresh and no pass measured a commit enters at its target",
           variable.release(kShown + 20'000, true, kShown) == kShown + 20'000);
-    drawMany(variable, 5'000, 1);
-    check("and once one is, what passes cost before it",
-          variable.release(kShown + 20'000, false, kShown) == kShown + 20'000 - variable.cost());
-    check("which is the costliest recent pass", variable.cost() == 5'000);
+    variable.shown(kShown + 8'400, kShown + 1'000);
+    check("a present that the display may have held back measures none", variable.lag() == 0);
+    variable.shown(kShown + 30'000, kShown + 8'000);
+    check("nor does one due before the one before it was shown", variable.lag() == 0);
+    variable.shown(kShown + 50'000, kShown + 45'000);
+    check("any other measures how long a pass takes to the screen", variable.lag() == 5'000);
+    check("which is how long before its target a commit then enters",
+          variable.release(kShown + 70'000, false, kShown + 50'000) == kShown + 65'000);
+    variable.shown(kShown + 70'000, kShown + 64'200);
+    check("a longer one counts in part", variable.lag() == 5'100);
+    variable.shown(kShown + 78'400, kShown + 74'100);
+    check("and a shorter one though it came as soon as it could", variable.lag() == 5'000);
+    check("the time shown is the report's", variable.refresh() == kShown + 78'400);
   }
+
+  // Frames that ask to be a time apart are shown that far apart.
+  check("two refreshes of 60 Hz", framesAstray(Display::kFixed, 60'000, 33'334) == 0);
+  check("two refreshes of 120 Hz", framesAstray(Display::kFixed, 120'000, 16'667) == 0);
+  check("ten refreshes of 240 Hz", framesAstray(Display::kFixed, 240'000, 41'667) == 0);
+  check("with variable refresh, 16.7 ms", framesAstray(Display::kVariable, 120'000, 16'667) == 0);
+  check("with variable refresh, 11 ms", framesAstray(Display::kVariable, 120'000, 11'000) == 0);
+  // A panel that takes frames at fixed times gets one late each time the average nears an edge.
+  check("on a Mac's panel, 16.7 ms", framesAstray(Display::kMac, 120'000, 16'667) <= 5);
+  check("on a Mac's panel, 41.7 ms", framesAstray(Display::kMac, 120'000, 41'667) <= 5);
 
   if (failures) {
     printf("%d pacing checks failed\n", failures);
